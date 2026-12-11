@@ -15,9 +15,17 @@ const temp = process.env.CHIEFMATE_DATA;
 
 const agents = await import('../src/agents.mjs');
 const {
-  addAgentLesson, addRunLesson, agentLessonsFile, agentMemoryLines, bigDrop, droppedFile, droppedLines, LESSONS_MAX, previousMemoryFile,
+  addAgentLesson, addRunLesson, agentLessonsFile, agentMemoryLines, bigDrop, droppedFile, droppedLines, previousMemoryFile,
   readAgentLessons, readAgentMemory, readDroppedLines, removeAgentLesson, saveAgentMemory,
 } = agents;
+
+test('agents: a memory is kept whole, past the old ceiling of 8000 characters, and the old ceiling\'s note goes', () => {
+  const long = Array.from({ length: 600 }, (_, i) => `- lesson ${i}: ${'y'.repeat(30)}`).join('\n');
+  assert.ok(long.length > 20000);
+  const saved = saveAgentMemory('whole', 'site', `${long}\n(cut at 8000 characters: condense it)`);
+  assert.deepEqual(saved, { chars: long.length, dropped: 0 });
+  assert.equal(readAgentMemory('whole', 'site'), long);
+});
 
 after(() => {
   if (own) rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -77,8 +85,8 @@ test('agents: the lessons stay out of the memory, once each, the oldest going fi
 
   for (let i = 0; i < 40; i++) addAgentLesson(key, project, `Lesson number ${i} ${'x'.repeat(80)}`);
   const kept = readAgentLessons(key, project);
-  assert.ok(kept.length <= LESSONS_MAX);
-  assert.doesNotMatch(kept, /Two claims/, 'the oldest went first');
+  assert.ok(kept.length > 2500, 'no ceiling');
+  assert.match(kept, /Two claims/, 'none goes by itself');
   assert.match(kept, /Lesson number 39/);
 
   const lines = kept.split('\n');

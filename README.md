@@ -76,7 +76,7 @@ Each agent is a Markdown file in `agents/`. Its header sets the name, model, tim
 ```
 
 - Each one joins the crew of the projects it lists and takes tasks, missions, the team lead's plans and the board's items by its id. A project's own member is known as `<member>@<project>` (such as `generalist@site`).
-- Its memory, `data/agents/<key>/memory/<project>.md`, comes in every task of that project and is returned updated at its end: short lessons (what worked, your preferences, the project's pitfalls), at most 8,000 characters, never sent to another project.
+- Its memory, `data/agents/<key>/memory/<project>.md`, comes in every task of that project and is returned updated at its end: short lessons (what worked, your preferences, the project's pitfalls), kept whole with no ceiling, never sent to another project.
 - The rank follows its record, with clear criteria for promotion and demotion: the manager proposes a change on a card in Needs you, and you decide.
 - The Crew section shows each project's org chart (who answers to whom, then the manager, the team lead and the agents), and each agent's card with its rank, record and memory, **Adjust** and **Deactivate**. The whole model, the criteria and what comes next: [docs/crew.md](docs/crew.md).
 

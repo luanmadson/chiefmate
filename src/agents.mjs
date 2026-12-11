@@ -34,8 +34,6 @@ export const RANK_RULES = {
   senior: { up: { tasks: 20, clean: 0.85, failed: 1 }, down: { tasks: 5, clean: 0.6, failed: 3 } },
   lead: { down: { tasks: 5, clean: 0.7, failed: 3 } },
 };
-/** An agent's memory in a project, at most this many characters: past it, only the start is kept. */
-export const MEMORY_MAX = 8000;
 
 const agentsDir = () => path.join(DATA, 'agents');
 const historyFile = () => path.join(agentsDir(), 'history.jsonl');
@@ -133,18 +131,11 @@ export function agentMemoryInfo(key, projectId) {
   }
 }
 
-/** The memory within its ceiling: whole lines from the start, with a note that it was cut, so the agent condenses it. */
-export function trimMemory(text, max = MEMORY_MAX) {
-  const body = String(text ?? '').trim();
-  if (body.length <= max) return { text: body, trimmed: false };
-  const note = `\n(cut at ${max} characters: condense it)`;
-  let kept = '';
-  for (const line of body.split('\n')) {
-    if ((kept ? kept.length + 1 : 0) + line.length > max - note.length) break;
-    kept += (kept ? '\n' : '') + line;
-  }
-  return { text: (kept || body.slice(0, max - note.length)) + note, trimmed: true };
-}
+/**
+ * The memory as it is kept: whole, with no ceiling (past AGENT_TEXT_MAX the daily check names it to the owner, who
+ * decides; src/dailycheck.mjs), without the note the old ceiling of 8000 characters left in it.
+ */
+export const memoryBody = text => String(text ?? '').split('\n').filter(l => !/^\(cut at \d+ characters/.test(l.trim())).join('\n').trim();
 
 // A memory's own lines, to compare two versions: no headings, no blank lines, no ceiling note; matched by their first
 // words (lowercase, the spaces and the leading dash folded), so a line moved, or with something added at its end, still
@@ -169,9 +160,8 @@ export function droppedLines(before, after) {
  */
 export const DROP_MIN = 3;
 export const bigDrop = (before, dropped) => dropped.length >= DROP_MIN && dropped.length * 2 >= memoryLines(before).length;
-/** How long the lines an agent dropped are shown to it again, and how much of them at most. */
+/** How long the lines an agent dropped are shown to it again. */
 export const DROPPED_DAYS = 7;
-export const DROPPED_MAX = 1500;
 const DAY = 24 * 60 * 60 * 1000;
 
 const sideFile = (key, projectId, kind) => agentMemoryFile(key, projectId).replace(/\.md$/, `.${kind}.md`);
@@ -197,37 +187,34 @@ export function readDroppedLines(key, projectId, { memory = readAgentMemory(key,
 }
 
 /**
- * Saves an agent's memory in a project, within its ceiling: { chars, trimmed, dropped }. The memory before it is kept
+ * Saves an agent's memory in a project, whole: { chars, dropped }. The memory before it is kept
  * (previousMemoryFile). When the new one drops most of the old lines (bigDrop), they are kept apart for DROPPED_DAYS and
  * shown to the agent at its next steps, to bring back what still helps; "dropped" says how many.
  */
 export function saveAgentMemory(key, projectId, text, { at = new Date() } = {}) {
-  const { text: body, trimmed } = trimMemory(text);
+  const body = memoryBody(text);
   const file = agentMemoryFile(key, projectId);
   ensureDir(path.dirname(file));
   const before = readAgentMemory(key, projectId);
   if (before && before !== body) writeFileSync(previousMemoryFile(key, projectId), `${before}\n`);
   const dropped = droppedLines(before, body);
   const big = bigDrop(before, dropped);
-  // What was kept apart before stays (minus what came back), with this drop's lines added, newest last, within the ceiling.
+  // What was kept apart before stays (minus what came back), with this drop's lines added, newest last.
   const stamp = at.toISOString();
   const earlier = readDroppedLines(key, projectId, { memory: body, at: at.getTime() });
   const seen = new Set(earlier.map(d => lineKey(d.line)));
-  let list = [...earlier, ...(big ? dropped.filter(l => !seen.has(lineKey(l))).map(line => ({ at: stamp, line })) : [])];
-  while (list.length && list.reduce((n, d) => n + d.line.length + 1, 0) > DROPPED_MAX) list = list.slice(1);
+  const list = [...earlier, ...(big ? dropped.filter(l => !seen.has(lineKey(l))).map(line => ({ at: stamp, line })) : [])];
   if (list.length) writeFileSync(droppedFile(key, projectId), `${list.map(d => `${d.at}\t${d.line}`).join('\n')}\n`);
   else rmSync(droppedFile(key, projectId), { force: true });
   writeFileSync(file, `${body}\n`);
-  return { chars: body.length, trimmed, dropped: big ? dropped.length : 0 };
+  return { chars: body.length, dropped: big ? dropped.length : 0 };
 }
 
 // ---------- The lessons Chiefmate keeps for it in each project: data/agents/<key>/memory/<project>.lessons.md ----------
 // What the final review had to correct in its work, the owner's words when they discard a delivery of it, and what the
 // manager records from the owner's words in the conversation (cli.mjs agents lesson). The agent reads them at every
-// step and can't change them: only the manager or the owner removes one (agents lessons --remove). The oldest go first
-// past LESSONS_MAX.
+// step and can't change them: only the manager or the owner removes one (agents lessons --remove). None goes by itself.
 
-export const LESSONS_MAX = 2500;
 export const agentLessonsFile = (key, projectId) => sideFile(key, projectId, 'lessons');
 
 /** The agent's lessons in a project, one per line ("- <date> <where from>: <what>"), or ''. */
@@ -242,8 +229,7 @@ export function addAgentLesson(key, projectId, text, { source = 'manager', at = 
   if (!key || !projectId || !what) return { added: false, chars: 0 };
   const lines = readAgentLessons(key, projectId).split('\n').filter(Boolean);
   if (lines.some(l => l.endsWith(`: ${what}`))) return { added: false, chars: lines.join('\n').length };
-  let list = [...lines, `- ${at.toISOString().slice(0, 10)} ${clip(String(source).replace(/\s+/g, ' '), 90)}: ${what}`];
-  while (list.length > 1 && list.join('\n').length > LESSONS_MAX) list = list.slice(1);
+  const list = [...lines, `- ${at.toISOString().slice(0, 10)} ${clip(String(source).replace(/\s+/g, ' '), 90)}: ${what}`];
   const file = agentLessonsFile(key, projectId);
   ensureDir(path.dirname(file));
   writeFileSync(file, `${list.join('\n')}\n`);
@@ -278,11 +264,11 @@ export function takeAgentMemory(report) {
 }
 
 /** A crew member's part of the prompt (src/runs.mjs, promptParts): its memory in this project, and how to return it. */
-export function agentMemoryLines({ memory, name, projectName, max = MEMORY_MAX, lessons = '', dropped = [] }) {
+export function agentMemoryLines({ memory, name, projectName, lessons = '', dropped = [] }) {
   return [
     ...lessonLines(lessons),
     '',
-    `## Your memory in this project (${name}'s own; ${memory.length} of ${max} characters)`,
+    `## Your memory in this project (${name}'s own; ${memory.length} characters)`,
     memory || '(empty: start it at the end of this task)',
     ...droppedMemoryLines(dropped),
     '',
@@ -290,12 +276,12 @@ export function agentMemoryLines({ memory, name, projectName, max = MEMORY_MAX, 
     '~~~agent-memory',
     '<your whole memory for this project>',
     '~~~',
-    `${MEMORY_RULE(projectName, max)} Chiefmate keeps it for you in this project only and takes the block out of your report. With nothing new to keep, return it unchanged.`,
+    `${MEMORY_RULE(projectName)} Chiefmate keeps it for you in this project only and takes the block out of your report. With nothing new to keep, return it unchanged.`,
   ];
 }
 
 /** How an agent keeps its memory, in its steps and in its live sessions alike. */
-export const MEMORY_RULE = (projectName, max = MEMORY_MAX) => `Keep in it only short, lasting lessons for all your next tasks in ${projectName}, not only for this one, one line each: what worked, the owner's preferences, the project's pitfalls and how to get around them. Add to it, never start it over: keep the lessons of earlier tasks even when this one didn't need them, and drop a line only when it is wrong or no longer true. Leave out the state of things (what waits, a pull request's or a branch's status, today's numbers): it is read fresh each time. The most important first; merge what repeats, so it stays under ${max} characters (past that, only the start is kept). Never secrets, passwords or personal data.`;
+export const MEMORY_RULE = projectName => `Keep in it only short, lasting lessons for all your next tasks in ${projectName}, not only for this one, one line each: what worked, the owner's preferences, the project's pitfalls and how to get around them. Add to it, never start it over: keep the lessons of earlier tasks even when this one didn't need them, and drop a line only when it is wrong or no longer true. Leave out the state of things (what waits, a pull request's or a branch's status, today's numbers): it is read fresh each time. The most important first; merge what repeats, so it stays easy to read. Chiefmate keeps it whole: nothing is cut. Never secrets, passwords or personal data.`;
 
 /** The lessons Chiefmate keeps for an agent, as its prompt shows them (empty when there are none). */
 export function lessonLines(lessons) {
@@ -630,7 +616,7 @@ export function agentsView({ config = loadConfig(), runs = listRuns(), agents = 
   const found = defectsBy(config, runs, defects);
   const proposals = questions.filter(q => q.status === 'open' && q.rank);
   return {
-    memoryOn: memoryOn(config), memoryMax: MEMORY_MAX, ranks: RANKS, rules: RANK_RULES, window: RANK_WINDOW,
+    memoryOn: memoryOn(config), ranks: RANKS, rules: RANK_RULES, window: RANK_WINDOW,
     list: roster(config, agents).map(a => {
       const m = a.member;
       const choice = agentTool(config, m);

@@ -1137,7 +1137,7 @@ function projectNotices(config, session, turn) {
 function workSays(id, session, text, config) {
   const kept = keepWorkMemory(config, session, text);
   if (kept.text.trim()) remember(id, { kind: 'say', text: kept.text });
-  if (kept.saved) note(id, kept.saved.trimmed ? t('{agent} updated its memory of this project, cut to its ceiling', { agent: session.memberName ?? session.member }) : t('{agent} updated its memory of this project', { agent: session.memberName ?? session.member }));
+  if (kept.saved) note(id, t('{agent} updated its memory of this project', { agent: session.memberName ?? session.member }));
   if (kept.error) note(id, t("Couldn't save the agent's memory: {error}", { error: kept.error }), { error: true });
 }
 

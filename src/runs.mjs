@@ -1903,9 +1903,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     if (taken.memory && r.ok && !waitUntil) {
       try {
         step.agentMemory = saveAgentMemory(keeper, run.project, taken.memory);
-        logAction(l, { type: 'action', text: step.agentMemory.trimmed
-          ? t('{agent} updated its memory of this project, cut to its ceiling', { agent: t(agent.name ?? step.agent) })
-          : t('{agent} updated its memory of this project', { agent: t(agent.name ?? step.agent) }) });
+        logAction(l, { type: 'action', text: t('{agent} updated its memory of this project', { agent: t(agent.name ?? step.agent) }) });
         if (step.agentMemory.dropped) logAction(l, { type: 'action', text: t('{agent} dropped {count} lines of its memory at once: Chiefmate keeps them apart and shows them to it again at its next steps', { agent: t(agent.name ?? step.agent), count: step.agentMemory.dropped }) });
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't save the agent's memory: {error}", { error: error.message }) });

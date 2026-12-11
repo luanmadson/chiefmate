@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { docsDir } from './access.mjs';
 import { moveImages, takeImages } from './attachments.mjs';
-import { agentKey, droppedMemoryLines, lessonLines, MEMORY_MAX, MEMORY_RULE, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines, saveAgentMemory, takeAgentMemory } from './agents.mjs';
+import { agentKey, droppedMemoryLines, lessonLines, MEMORY_RULE, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
 import { consultable, memberKey, ownParts } from './consult.mjs';
@@ -273,7 +273,7 @@ ${own}`);
     const lessons = lessonLines(readAgentLessons(key, projectId)).join('\n').trim();
     if (lessons) parts.push(lessons);
     const dropped = droppedMemoryLines(readDroppedLines(key, projectId, { memory })).join('\n');
-    parts.push(`## Your memory in this project (${profile.memberName}'s own; ${memory.length} of ${MEMORY_MAX} characters)
+    parts.push(`## Your memory in this project (${profile.memberName}'s own; ${memory.length} characters)
 ${memory || '(empty: start it in this session)'}${nowLine(memory, openingCites(config, projectId))}${dropped}
 
 It is the same memory your steps in the crew's runs read and update. When something lasting comes up here (a preference of ${owner}'s, a pitfall of the project, what worked) and when the work comes to an end, end that message with your whole memory updated, in a block fenced exactly like this:
