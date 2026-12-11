@@ -27,8 +27,6 @@ import { clip, DATA, ensureDir, languageName, now, WORKSPACES } from './util.mjs
 export const CONSULT_MINUTES = 5; // the longest a consulted turn may work
 export const CONSULT_CAP = 10; // an agent's own consultations an hour, per caller (the owner's are not counted)
 export const CONSULT_AT_ONCE = 3; // consultations going on at once, in all
-export const QUESTION_MAX = 4000;
-const ANSWER_MAX = 8000;
 const HOUR = 3600_000;
 const KEEP_DONE = 30 * 60_000; // a finished consultation stays here for its caller to collect
 
@@ -304,7 +302,7 @@ export async function startConsult({ from, member, question, by = 'agent', confi
   const caller = await callerOf(config, from);
   // loaded before the checks below: from them to "going.set" nothing waits, so two calls of one caller never both pass
   const limits = caller.kind === 'step' ? (await import('./spending.mjs')).effectiveLimits : null;
-  const asked = clip(String(question ?? '').trim(), QUESTION_MAX);
+  const asked = String(question ?? '').trim();
   if (!asked) throw new Error(t('Write the question for {name}.', { name: String(member ?? '').trim() || t('the member') }));
   const { member: target, error } = resolveMember(config, caller.project, member, { self: by === 'owner' ? null : caller.self });
   if (error) throw new Error(error);
@@ -357,7 +355,7 @@ export async function startConsult({ from, member, question, by = 'agent', confi
     } catch (error) {
       r = { ok: false, error: error.message };
     }
-    const answer = clip(String(r.text || said || '').trim(), ANSWER_MAX);
+    const answer = String(r.text || said || '').trim();
     const ok = !!r.ok && !!answer;
     const end = { ...entry, at: now(), status: ok ? 'done' : 'failed', ...(ok ? { answer } : { error: clip(r.error || t('no answer came'), 600) }), ms: Date.now() - Date.parse(entry.at) };
     going.delete(caller.key);

@@ -286,7 +286,6 @@ export function requestsLine(config = loadConfig()) {
 
 const RECENT_FOR = 7 * 24 * 3600_000;
 const MAX = { plan: 12, recent: 10, deliveries: 10, sessions: 8, going: 10, prs: 12 };
-const MATTERS_MAX = 9000; // characters of the whole section in the instructions
 const OPEN_SESSION = ['login', 'starting', 'open'];
 // A run still in Chiefmate's hands: in the queue, going on, paused or waiting for the plan's usage.
 const GOING = ['queued', 'running', 'waiting', 'paused'];
@@ -349,12 +348,15 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
   // A pull request named only in the item's text, closed without merging: on GitHub now, or noted on the item before.
   const closed = i => github?.prs?.find(p => p.state === 'closed' && p.follows?.includes(i.id))?.url
     ?? Object.values(i.pr_outcomes ?? {}).find(o => o.state === 'closed')?.url ?? null;
-  const plan = openItems(items, ours).slice(0, MAX.plan)
+  const open = openItems(items, ours);
+  const plan = open.slice(0, MAX.plan)
     .map(i => ({ id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged, closed) }));
   const order = ['running', 'paused', 'waiting', 'queued'];
-  const going = [...byId.values()].filter(r => GOING.includes(r.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || String(a.created).localeCompare(String(b.created)))
+  const goingAll = [...byId.values()].filter(r => GOING.includes(r.status));
+  const going = goingAll.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || String(a.created).localeCompare(String(b.created)))
     .slice(0, MAX.going).map(r => ({ run: r.id, title: r.title, status: r.status, ...goingState(r) }));
-  const deliveries = pendingDeliveries(runs.filter(r => ours(r.project))).slice(0, MAX.deliveries).map(({ run: r, waited, stale }) => ({
+  const waiting = pendingDeliveries(runs.filter(r => ours(r.project)));
+  const deliveries = waiting.slice(0, MAX.deliveries).map(({ run: r, waited, stale }) => ({
     run: r.id, title: r.title, summary: clip(r.summary || r.outcome?.change || r.result, 300), pullRequest: r.pullRequest ?? null, branch: r.branch ?? null,
     place: deliveryPlace(r), ended: r.ended, waited, stale,
     // Someone else reviews and merges it ("merge_by_owner": false): once sent, it waits for that person, not for the
@@ -362,13 +364,20 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
     byOther: config.projects?.[r.project]?.merge_by_owner === false && !awaitsSend(config, r),
     toSend: config.projects?.[r.project]?.merge_by_owner === false && awaitsSend(config, r),
   }));
-  const recent = runs.filter(r => ours(r.project) && ['done', 'failed', 'canceled'].includes(r.status) && r.ended && Date.now() - Date.parse(r.ended) <= RECENT_FOR)
+  const ended = runs.filter(r => ours(r.project) && ['done', 'failed', 'canceled'].includes(r.status) && r.ended && Date.now() - Date.parse(r.ended) <= RECENT_FOR);
+  const recent = ended
     .sort((a, b) => b.ended.localeCompare(a.ended)).slice(0, MAX.recent)
     .map(r => ({ run: r.id, title: r.title, status: r.status, merged: !!r.merged, discarded: !!r.discarded, ended: r.ended, outcome: clip(outcome(r) || r.result, 400) }));
-  const live = sessions.filter(s => ours(s.project) && !s.charge && OPEN_SESSION.includes(s.status)).slice(0, MAX.sessions)
+  const open_ = sessions.filter(s => ours(s.project) && !s.charge && OPEN_SESSION.includes(s.status));
+  const live = open_.slice(0, MAX.sessions)
     .map(s => ({ id: s.id, name: s.name, tool: s.tool, mode: s.mode === 'app' ? 'app' : 'window', started: s.started ?? s.created }));
-  return { plan, going, recent, deliveries, sessions: live, github: github ?? null };
+  // What the lists leave out past MAX, counted, so the reader knows there is more (never a silent cut).
+  const more = { plan: open.length - plan.length, going: goingAll.length - going.length, deliveries: waiting.length - deliveries.length, recent: ended.length - recent.length, sessions: open_.length - live.length };
+  return { plan, going, recent, deliveries, sessions: live, github: github ?? null, more };
 }
+
+/** A list's lines, with a last line saying how many more it leaves out (n), if any. */
+const withMore = (lines, n, what) => (n > 0 ? [...lines, `- ... and ${n} more ${what}, not listed here.`] : lines);
 
 /** A run still going, in one line. */
 const goingLine = r => `- ${r.title} [run ${r.run}]: ${r.status}${r.step ? `, ${r.step}` : ''}${r.hold ? `, ${r.hold}` : ''}.${r.note ? ` ${r.note}` : ''}`;
@@ -389,33 +398,33 @@ function githubSection(github, owner) {
   const state = p => (p.state
     ? `${p.state === 'closed' ? 'closed without merging' : p.state} on GitHub${p.at ? ` on ${formatDate(p.at)}` : ''}${['merged', 'closed'].includes(p.state) && p.record !== p.state && kept(p) ? ` (Chiefmate's record said ${p.record ?? 'nothing'}; now settled)` : ''}`
     : `${p.record ?? 'unknown'} by Chiefmate's record${p.since ? ` of ${formatDateTime(p.since)}` : ''}, not checked now`);
-  const lines = github.prs.slice(0, MAX.prs).map(p => `- ${p.url} ${of(p)}: ${state(p)}.`.replace(/ {2,}/g, ' '));
+  const lines = withMore(github.prs.slice(0, MAX.prs).map(p => `- ${p.url} ${of(p)}: ${state(p)}.`.replace(/ {2,}/g, ' ')), github.prs.length - MAX.prs, 'pull requests');
   if (github.failed) lines.unshift(`Could not check GitHub now${github.why ? ` (${clip(github.why, 160)})` : ''}: ${github.checked ? 'the ones marked "not checked now" come' : 'these come'} from Chiefmate's records, at the time each says. Before telling ${owner} one is pending, check it (gh pr view <address>).`);
   return [`### Pull requests of this project, checked on GitHub at ${at}`, lines];
 }
 
 /**
  * The open matters, in text for the instructions of the agent in charge and the first message of "Work now" and the
- * free terminal (src/worknow.mjs), capped at MATTERS_MAX characters. when: what the heading says of their date; at: when
+ * free terminal (src/worknow.mjs), whole: each list past its MAX says how many more it leaves out. when: what the heading says of their date; at: when
  * the state was read (the heading carries it); later: how later changes reach the reader (a sentence), or null.
  */
 export function mattersText(m, owner = 'the owner', { when = 'now', at = now(), later = null } = {}) {
   const none = 'None.';
   const hours = ms => `${Math.floor(ms / 3600_000)} h`;
   const sections = [
-    ['### Planning board: open items', m.plan.map(planLine)],
-    ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', (m.going ?? []).map(goingLine)],
+    ['### Planning board: open items', withMore(m.plan.map(planLine), m.more?.plan, 'open items (the planning board has them all)')],
+    ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', withMore((m.going ?? []).map(goingLine), m.more?.going, 'runs going on or queued')],
     githubSection(m.github, owner),
-    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.toSend ? `, not sent yet: someone else reviews this project's work, and it reaches them only once ${owner} allows the send on its card (Send pushes the branch and opens the pull request)` : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`)],
-    ['### Runs of the last 7 days, newest first, with their final summary', m.recent.map(r => `- ${formatDateTime(r.ended)}, ${r.title} [run ${r.run}]: ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`)],
-    [`### Live sessions open on this project (${owner} working with an agent)`, m.sessions.map(s => `- ${s.name} (${s.tool === 'codex' ? 'Codex' : 'Claude Code'}, ${s.mode === 'app' ? 'in the app' : 'in a window'}), open since ${formatDateTime(s.started)}.`)],
+    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, withMore(m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.toSend ? `, not sent yet: someone else reviews this project's work, and it reaches them only once ${owner} allows the send on its card (Send pushes the branch and opens the pull request)` : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`), m.more?.deliveries, 'deliveries waiting')],
+    ['### Runs of the last 7 days, newest first, with their final summary', withMore(m.recent.map(r => `- ${formatDateTime(r.ended)}, ${r.title} [run ${r.run}]: ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`), m.more?.recent, 'runs of the last 7 days')],
+    [`### Live sessions open on this project (${owner} working with an agent)`, withMore(m.sessions.map(s => `- ${s.name} (${s.tool === 'codex' ? 'Codex' : 'Claude Code'}, ${s.mode === 'app' ? 'in the app' : 'in a window'}), open since ${formatDateTime(s.started)}.`), m.more?.sessions, 'live sessions')],
   ].filter(Boolean);
   const text = `## The project's open matters, ${when} (read at ${formatDateTime(at)})
 
 Work already done or under way may not be on the main branch of the current folder yet: a delivery waiting for ${owner} lives on its own branch or pull request. The board can lag behind the work: an item marked WARNING may already be done. When ${owner} asks to carry on with a subject, look for it here first, and say where it stands.${later ? ` ${later}` : ''}
 
 ${sections.map(([title, lines]) => `${title}\n${lines.length ? lines.join('\n') : none}`).join('\n\n')}`;
-  return text.length > MATTERS_MAX ? `${text.slice(0, MATTERS_MAX - 1)}…` : text;
+  return text;
 }
 
 // ---------- The conversation's turns ----------
@@ -526,7 +535,6 @@ function chargeRequests(projectId, owner) {
 
 const requestState = r => [r.status, r.managerNote ?? '', r.by === 'owner' ? r.note ?? '' : '', r.run ?? '', r.runStatus ?? '', r.merged ? 'merged' : '', r.targetProject ?? ''].join('|');
 const fingerprint = text => createHash('sha1').update(text ?? '').digest('hex').slice(0, 16);
-const CHANGES_MAX = 6000;
 
 /**
  * What changed for projectId since "seen": { text (empty when nothing did), seen (the state now, for the next turn) }.
@@ -580,8 +588,8 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
     lines.push(`- Board #${id}${i ? ` ${i.title}` : ''}: off the open items${i ? ` (${i.archived ? 'archived' : i.status})` : ''}.`);
   }
   for (const n of notices) lines.push(`- Chiefmate's notice, ${formatDateTime(n.at)}: ${clip(n.text, n.news ? 1500 : 400)}`);
-  if (next.memory !== seen.memory) lines.push(memory ? `- The project's memory changed; now:\n${clip(memory, 3000)}` : "- The project's memory is now empty.");
+  if (next.memory !== seen.memory) lines.push(memory ? `- The project's memory changed; now:\n${memory}` : "- The project's memory is now empty.");
   if (!lines.length) return { text: '', seen: next };
   const text = `## What changed since your previous turn (the latest state: it replaces what you read before)\n\n${lines.join('\n')}`;
-  return { text: text.length > CHANGES_MAX ? `${text.slice(0, CHANGES_MAX - 1)}…` : text, seen: next };
+  return { text, seen: next };
 }

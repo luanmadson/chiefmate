@@ -55,11 +55,13 @@ test('agents: a memory that drops most of its lines keeps them apart, shown agai
   saveAgentMemory(key, project, ['- Header geometry: the nav gap is 18px at 1280', '- git fetch is refused in the copy (say so)', '- Simulate a signed-in reader by answering get-session'].join('\n'));
   assert.deepEqual(readDroppedLines(key, project).map(d => d.line), [LESSONS[1], LESSONS[3], LESSONS[4]]);
 
-  // A week later they go by themselves, and the file with them at the next save.
+  // A week later they are no longer shown, and at the next save they move to the archive, never deleted.
   const later = Date.now() + 8 * 24 * 60 * 60 * 1000;
   assert.deepEqual(readDroppedLines(key, project, { at: later }), []);
   saveAgentMemory(key, project, readAgentMemory(key, project), { at: new Date(later) });
   assert.equal(existsSync(droppedFile(key, project)), false);
+  const archived = readFileSync(agents.droppedArchiveFile(key, project), 'utf8').trim().split('\n').map(l => l.split('\t')[1]);
+  assert.deepEqual(archived, [LESSONS[1], LESSONS[3], LESSONS[4]], 'the ones never brought back, kept');
 });
 
 test('agents: condensing a memory or changing a line is no big drop', () => {

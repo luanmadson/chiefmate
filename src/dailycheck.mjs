@@ -15,7 +15,7 @@ export const STILL_DAYS = 7;
 export const NOTES_MAX = 25_000;
 /**
  * An agent's text in a project past this size is named to the owner: its own instructions (its role's file, the
- * installation's notes for it), the project's notes, its notes there, its memory and its lessons there. They go whole to
+ * installation's notes for it), the project's notes and memory, its notes there, its memory and its lessons there. They go whole to
  * each of its steps and live sessions, with no ceiling: only the owner shortens them, or asks the agent to condense its
  * memory.
  */
@@ -98,14 +98,15 @@ export function checkLines({ runs = [], items = [], defects = [], questions = []
  * it is that size; parts, its three largest [where, characters]. The manager's own instructions are Chiefmate's.
  */
 export async function agentTexts(config) {
-  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }, { agentKey, readAgentLessons, readAgentMemory }] = await Promise.all([
-    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'), import('./agents.mjs'),
+  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }, { agentKey, readAgentLessons, readAgentMemory }, { readMemory }] = await Promise.all([
+    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'), import('./agents.mjs'), import('./leads.mjs'),
   ]);
   const agents = loadAgents(config);
   const archived = archivedProjects(config);
   const by = new Map();
   for (const [id, project] of Object.entries(config?.projects ?? {})) {
     if (archived[id]) continue;
+    const projectMemory = readMemory(id).length;
     for (const [key, member] of Object.entries(projectCrew(config, id, agents))) {
       if (key === 'manager' || member.base === 'manager') continue;
       const note = memberNoteKey(project, key, member.base ?? key);
@@ -113,6 +114,7 @@ export async function agentTexts(config) {
         ...ownParts(member).map(p => [p.source ?? p.key, (p.text ?? '').length]),
         [`projects.${id}.notes`, (project.notes ?? '').length],
         [`projects.${id}.agent_notes.${note}`, (project.agent_notes?.[note] ?? '').length],
+        [`the project's memory (data/projects/${id}/memory.md)`, projectMemory],
         ...(() => {
           const kept = agentKey(config, id, key);
           return kept ? [[`its memory in ${id}`, readAgentMemory(kept, id).length], [`its lessons in ${id}`, readAgentLessons(kept, id).length]] : [];

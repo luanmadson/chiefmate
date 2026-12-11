@@ -19,7 +19,6 @@ export const MAX_TASKS = 3;
 export const MAX_ROUNDS = 2;
 /** For every review that runs the checks: the crew's scratch folder is not part of the work. */
 export const SCRATCH_NOT_WORK = "Files in `.tmp/` are the crew's scratch, not the delivery: a check that fails only on them is not a defect.";
-const MAX_MEMORY = 20_000;
 
 // ---------- The project's memory (data/projects/<id>/memory.md) ----------
 
@@ -48,13 +47,14 @@ export function saveMemory(projectId, text) {
   const file = memoryFile(projectId);
   ensureDir(path.dirname(file));
   const body = String(text).trim();
-  writeFileSync(file, `${body.length > MAX_MEMORY ? `${body.slice(0, MAX_MEMORY)}\n\n(cut at ${MAX_MEMORY} characters)` : body}\n`);
+  writeFileSync(file, `${body}\n`);
 }
 
 /**
  * In a project with no team lead, the manager keeps the project's memory: the lasting decisions and facts of the project
  * (what the owner decided, what was tried and failed, where things are), one dated line each, appended with
- * `project-memory add`. Every step of the project reads it. { added, chars }; refused past MAX_MEMORY, to condense first.
+ * `project-memory add`. Every step of the project reads it, whole: no ceiling (past AGENT_TEXT_MAX, counted with each
+ * agent's texts, the daily check names it to the owner, src/dailycheck.mjs). { added, chars }.
  */
 export function addMemoryLine(projectId, text, { source = null, at = new Date() } = {}) {
   const what = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -63,7 +63,6 @@ export function addMemoryLine(projectId, text, { source = null, at = new Date() 
   if (before.split('\n').some(l => l.includes(what))) return { added: false, chars: before.length };
   const line = `- ${at.toISOString().slice(0, 10)} ${clip(what, 400)}${source ? ` (${clip(String(source).replace(/\s+/g, ' ').trim(), 120)})` : ''}`;
   const body = before ? `${before}\n${line}` : line;
-  if (body.length > MAX_MEMORY) throw new Error(`The memory of ${projectId} would pass ${MAX_MEMORY} characters: condense it first (project-memory remove <n>, or rewrite ${memoryFile(projectId)}).`);
   saveMemory(projectId, body);
   return { added: true, chars: body.length };
 }
