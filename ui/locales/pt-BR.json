@@ -4174,5 +4174,7 @@
   "Move down and up the screen's rows": "Descem e sobem pelas linhas da tela",
   "Open the row in focus": "Abre a linha em foco",
   "Go up: from a task to its matter, from a matter to its project": "Volta um nível: da tarefa ao assunto, do assunto ao projeto",
-  "These keys": "Mostra estas teclas"
+  "These keys": "Mostra estas teclas",
+  "Chiefmate's manager: {text}": "Gerente do Chiefmate: {text}",
+  "sent: pull request {url} opened": "enviada: pull request {url} aberto"
 }

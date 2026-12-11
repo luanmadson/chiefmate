@@ -19,7 +19,7 @@ export function runMark(r) {
   return {
     status: r.status, hold: r.onHold ? `${r.onHold.by ?? ''}|${r.onHold.reason ?? ''}` : '', merged: r.merged?.at ?? '', discarded: r.discarded?.at ?? '',
     failedMerge: r.mergeFailed?.at ?? '', edits: r.edits?.length ?? 0, retries: r.retries?.length ?? 0,
-    guided: (r.talk ?? []).filter(m => m.who === 'manager').length, moved: r.movedAt ?? '', level: r.level ?? null,
+    guided: (r.talk ?? []).filter(m => m.who === 'manager').length, moved: r.movedAt ?? '', level: r.level ?? null, sent: r.pullRequest ?? '',
   };
 }
 
@@ -44,6 +44,8 @@ export function runChanges(before, mark, run, owner = 'the owner') {
     else if (s === 'canceled') parts.push(t('canceled'));
     else if (s === 'done' && !mark.merged) parts.push(run.pullRequest || run.delivered ? t('finished: its delivery waits for {owner}{pr}', { owner, pr: run.pullRequest ? ` (${run.pullRequest})` : '' }) : t('finished'));
   }
+  // A delivery sent after it ended (a local one, on the owner's OK: src/localpr.mjs): its pull request opened.
+  if (mark.sent && before.sent != null && mark.sent !== before.sent && before.status === mark.status) parts.push(t('sent: pull request {url} opened', { url: mark.sent }));
   if (mark.merged && mark.merged !== before.merged) parts.push(t('merged {who}', { who: whoDid(run.merged?.by, owner) }));
   if (mark.discarded && mark.discarded !== before.discarded) {
     parts.push(run.discarded?.replacedBy ? t('its pull request closed {who}, replaced by run {run}', { who: whoDid(run.discarded.by, owner), run: run.discarded.replacedBy }) : t('its delivery discarded {who}', { who: whoDid(run.discarded?.by, owner) }));

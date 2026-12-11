@@ -205,6 +205,11 @@ test('what a run, a board item and a pull request say, and a burst gathered into
   assert.deepEqual(news.runChanges(mark(running), mark(step2), step2, owner), []);
   const done = { ...running, status: 'done', pullRequest: 'https://github.com/acme/shop/pull/3' };
   assert.deepEqual(news.runChanges(mark(running), mark(done), done, owner), [t('finished: its delivery waits for {owner}{pr}', { owner, pr: ' (https://github.com/acme/shop/pull/3)' })]);
+  // A local delivery sent after it ended (src/localpr.mjs): its pull request opened, told once.
+  const local = { ...running, status: 'done', delivered: 'C:/clone' };
+  const sent = { ...local, pullRequest: 'https://github.com/acme/shop/pull/9' };
+  assert.deepEqual(news.runChanges(mark(local), mark(sent), sent, owner), [t('sent: pull request {url} opened', { url: 'https://github.com/acme/shop/pull/9' })]);
+  assert.deepEqual(news.runChanges(mark(sent), mark(sent), sent, owner), []);
   const byOwner = { ...done, merged: { at: '2026-12-04T19:00:00Z', by: 'owner' } };
   assert.deepEqual(news.runChanges(mark(done), mark(byOwner), byOwner, owner), [t('merged {who}', { who: t('by {owner}', { owner }) })]);
   const failedMerge = { ...done, mergeFailed: { at: '2026-12-04T19:01:00Z', why: 'conflict in cart.js' } };

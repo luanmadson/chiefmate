@@ -183,7 +183,7 @@ function reportFailure(run, where, error, config, fixed = null) {
     : `branch ${run.branch ?? '?'} into ${base} in ${where?.dir ?? run.delivered ?? '?'} (a local delivery, nothing on GitHub)`;
   const why = error.conflict ? `a conflict with ${base}. ${error.detail ?? ''}` : clip(error.detail ?? error.message, 500);
   const item = `${run.plan ? ` Board item #${run.plan}.` : ''} Level ${run.level ?? '?'}.`;
-  return reportEvent('merge_failed', `The owner's Approve of run ${run.id} "${run.title}" (project ${run.project}) failed: ${what}. Cause: ${error.conflict ? '' : 'not a conflict: '}${why.trim()}${item}${fixNews(fixed, error.conflict)}`, { config, urgent: true });
+  return reportEvent('merge_failed', `The owner's Approve of run ${run.id} "${run.title}" (project ${run.project}) failed: ${what}. Cause: ${error.conflict ? '' : 'not a conflict: '}${why.trim()}${item}${fixNews(fixed, error.conflict)}`, { config, urgent: true, project: run.project });
 }
 
 /**
@@ -306,7 +306,7 @@ export async function mergeRun(id, { by = 'owner', savePending = false, ownerSai
   // The manager knows what it merged itself: only a merge from the app is news to it.
   if (run.merged.by === 'owner') {
     const what = where.kind === 'pr' ? `pull request ${where.url}` : `branch ${where.branch} into ${where.base} in ${where.dir} (nothing sent to GitHub)`;
-    reportEvent('merged', `The owner merged run ${run.id} "${run.title}" (project ${run.project}) from the app: ${what}.${saved?.commit ? ` ${savedLine(saved, where.dir)}` : ''}${copies.skipped.length ? ` Not updated after it: ${copies.skipped.join(' ')}` : ''}`);
+    reportEvent('merged', `The owner merged run ${run.id} "${run.title}" (project ${run.project}) from the app: ${what}.${saved?.commit ? ` ${savedLine(saved, where.dir)}` : ''}${copies.skipped.length ? ` Not updated after it: ${copies.skipped.join(' ')}` : ''}`, { project: run.project });
   }
   return { run: run.id, ...where, merged: run.merged, saved, savedNote: saved?.commit ? savedLine(saved, where.dir) : '', copies, copiesNote: copies.skipped.join(' ') };
 }
@@ -392,7 +392,7 @@ export async function closeReplaced(id, replacedBy, { by = 'owner' } = {}, confi
   run.discarded = { at: now(), by: who, how: 'pr', replacedBy: p.replacedBy };
   saveRun(run);
   // The manager knows what it closed itself: only the owner's is news to it.
-  if (who === 'owner') reportEvent('owner_decided', `The owner closed pull request ${p.url} of run ${p.run} "${p.title}" (project ${p.project}): replaced by ${p.newUrl} (run ${p.replacedBy}).`, { config });
+  if (who === 'owner') reportEvent('owner_decided', `The owner closed pull request ${p.url} of run ${p.run} "${p.title}" (project ${p.project}): replaced by ${p.newUrl} (run ${p.replacedBy}).`, { config, project: p.project });
   return { ...p, discarded: run.discarded };
 }
 

@@ -1150,7 +1150,7 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
 // ---------- The owner's click ----------
 
 /** Tells the manager; "ref" lets an undo take the news back while it waits. Returns the ref when told, else null. */
-const tell = (text, ref = null, urgent = false, routine = false) => (reportEvent('owner_decided', text, { ref, urgent, routine }) && ref) || null;
+const tellNews = (text, ref = null, urgent = false, routine = false, project = null) => (reportEvent('owner_decided', text, { ref, urgent, routine, project }) && ref) || null;
 
 /**
  * The owner decides a card from the app: { card (its id), action: approve | later ("Not now": it stays, left for
@@ -1177,6 +1177,8 @@ export async function decide({ card, action, option, note, reason, rev, head, pr
   }
   const about = `${c.label} "${c.title}"`;
   const ref = randomUUID().slice(0, 8);
+  // Told with the card's project: the owner at work on it live hears of it at once (src/news.mjs, liveWork).
+  const tell = (text, newsRef = null, urgent = false, routine = false) => tellNews(text, newsRef, urgent, routine, c.project);
   // On record: who, when, from where, from what to what, and what undoing it needs (none: it can't be undone). The
   // record's id goes back to the app only when it can be undone, for its Undo band ("logged").
   const log = (fields, news = null) => {
@@ -1365,7 +1367,7 @@ async function decideSessionPr(c, { action, head, reason, via, about, log }, { g
     }
     for (const item of c.items ?? []) await decideItem(item, 'discard', { reason: clip(reason, 200) || 'Discarded by the owner', by: 'owner', via, undoable: false }).catch(() => null);
     settlePr(c.pr, 'closed', config);
-    tell(`The owner discarded ${about} from the app: pull request ${p.url} closed on GitHub, its branch ${p.branch} stays.`);
+    tellNews(`The owner discarded ${about} from the app: pull request ${p.url} closed on GitHub, its branch ${p.branch} stays.`, null, false, false, c.project);
     log({ to: 'discarded' });
     return { card: c.id, done: 'discarded' };
   }
@@ -1497,7 +1499,7 @@ export function undoDecision(id, { by = 'owner', via = 'app' } = {}) {
   // Its news, not read yet, goes back; already read (or a permission given), the manager hears of the change.
   const withdrawn = withdrawNews(entry.news);
   if (!withdrawn && (allowed || entry.news)) {
-    tell(allowed
+    tellNews(allowed
       ? `The owner took back, from the app, the permission they gave for ${entry.label} "${entry.title}": don't do it; it waits for their decision again.`
       : `The owner undid, from the app, their decision on ${entry.label} "${entry.title}" (${entry.from} → ${entry.to}): it is back to ${entry.from}, waiting for their new decision. Ignore the earlier news about it.`, null, allowed);
   }

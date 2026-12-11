@@ -9549,3 +9549,45 @@ test("a step ended by an error of the API stops the run: never delivered as done
   assert.equal(stopAfterStep({ ...review, status: 'done' }, { finalReview: true }), null);
   assert.equal(stopAfterStep(review), null, "a crew member's step that failed is not the final review");
 });
+
+test("the owner at work live on a project hears of its events at once, and the manager's answer reaches that session", async () => {
+  // reportEvent in a child, on records of its own (later: kept on disk only), with CHIEFMATE_TEST off for it.
+  const data = mkdtempSync(path.join(temp, 'live-'));
+  mkdirSync(path.join(data, 'sessions'), { recursive: true });
+  const at = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const session = (id, project, fields = {}) => writeFileSync(path.join(data, 'sessions', `${id}.json`), JSON.stringify({ id, project, mode: 'app', status: 'open', work: { copy: false }, started: at(3), lastTurn: { at: at(0.5) }, ...fields }));
+  session('s-site', 'site');
+  session('s-old', 'old', { started: at(30), lastTurn: { at: at(8) } });
+  session('s-ended', 'gone', { status: 'ended' });
+  const report = (project) => {
+    const script = `import(${JSON.stringify(pathToFileURL(path.resolve('src/news.mjs')).href)}).then(m => console.log(JSON.stringify(m.reportEvent('owner_decided', 'The owner discarded a card.', { config: { owner: 'Ana', projects: {} }, later: true, project: ${JSON.stringify(project)} }))))`;
+    const env = { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_TEST: '' };
+    delete env.CHIEFMATE_SMOKE;
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    const e = JSON.parse(out.stdout);
+    return [e.class, e.live ?? null];
+  };
+  assert.deepEqual(report('site'), ['now', 's-site'], 'a live session used half an hour ago');
+  assert.deepEqual(report('old'), ['quiet', null], 'used 8 hours ago: not live');
+  assert.deepEqual(report('gone'), ['quiet', null], 'an ended session');
+  assert.deepEqual(report(null), ['quiet', null], 'no project');
+  // The manager is asked to tell it now, in a line or two.
+  const live = { kind: 'owner_decided', text: 'The owner discarded a card.', at: '2026-12-10T21:40:00Z', class: 'now', project: 'site', live: 's-site' };
+  const text = newsMessage('Ana', [live], false, null, [480, 1080]);
+  assert.match(text, /owner_decided \(live: site\): The owner discarded a card\./);
+  assert.match(text, /Ana is working on that project right now, in a live session/);
+  assert.doesNotMatch(text, /summary of the day/);
+  // Its answer goes to that session too, as a note its agent reads; one with no live event, nowhere.
+  const { liveAnswer } = await import('../src/manager.mjs');
+  const { sessionHistory } = await import('../src/sessions.mjs');
+  const id = `live-${Date.now()}`;
+  mkdirSync(path.join(DATA, 'sessions'), { recursive: true });
+  writeFileSync(path.join(DATA, 'sessions', `${id}.json`), JSON.stringify({ id, project: 'site', mode: 'app', status: 'open', work: { copy: false }, created: new Date().toISOString() }));
+  assert.deepEqual(liveAnswer([{ from: 'chiefmate', events: [{ ...live, live: id }] }], 'Reopened AP-693: tracking the IDECAN site is still to do.'), [id]);
+  const notes = sessionHistory(id).items.filter(e => e.kind === 'note');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /Reopened AP-693/);
+  assert.equal(notes[0].notice, true, 'its agent reads it at its next turn');
+  assert.deepEqual(liveAnswer([{ from: 'chiefmate', events: [{ ...live, live: undefined }] }], 'Nothing live.'), []);
+});

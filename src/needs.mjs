@@ -145,7 +145,7 @@ export async function askOwner({ run: runId, step, what, url, wait = false, chec
   const waits = !request.wait ? '. The step goes on meanwhile.'
     : away ? '. The owner is away: the step does not wait for them and goes on with what it can; the request stays open.'
     : request.options ? '. The step waits for the owner to choose in the app.' : '. The step waits until the owner clicks "I did it" in the app.';
-  reportEvent('needs_you', `${request.agent ?? 'A step'} in run ${run.id} "${run.title}" (project ${run.project}) needs the owner: ${clip(request.what, 500)}${request.options ? ` (options: ${request.options.join(' | ')}${request.recommend ? `; recommends ${request.recommend}` : ''})` : ''}${request.url ? ` (address: ${request.url}, opened in the owner's browser)` : ''}${waits}`);
+  reportEvent('needs_you', `${request.agent ?? 'A step'} in run ${run.id} "${run.title}" (project ${run.project}) needs the owner: ${clip(request.what, 500)}${request.options ? ` (options: ${request.options.join(' | ')}${request.recommend ? `; recommends ${request.recommend}` : ''})` : ''}${request.url ? ` (address: ${request.url}, opened in the owner's browser)` : ''}${waits}`, { project: run.project });
   if (away) callOnDuty(run, request, 'away');
   if (request.url) {
     const browser = await openForOwner(request.url).then(opened => ({ opened }), error => ({ openError: error.message }));
@@ -447,7 +447,7 @@ export function parkRun(runId, { by = 'manager', request: requestId = null } = {
   run.parked = { request: request.id, at: now(), by };
   request.parked = now();
   saveRun(run);
-  if (by !== 'manager') reportEvent('run_parked', `Run ${run.id} "${run.title}" (project ${run.project}) was parked${by === 'away' ? ' by away mode' : ' by the owner'}: it waited for the owner (${clip(request.what, 500)}). Its project's next run takes the turn; it resumes first once the owner answers.`);
+  if (by !== 'manager') reportEvent('run_parked', `Run ${run.id} "${run.title}" (project ${run.project}) was parked${by === 'away' ? ' by away mode' : ' by the owner'}: it waited for the owner (${clip(request.what, 500)}). Its project's next run takes the turn; it resumes first once the owner answers.`, { project: run.project });
   return { run: run.id, request: request.id, parked: run.parked };
 }
 
