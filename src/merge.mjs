@@ -603,7 +603,7 @@ export async function mergePr(text, { by = 'owner', head = '', ownerSaid = null 
   settle(p.project);
   const copies = await refreshCopies({ project: p.project, base: p.base }, p, config);
   // The manager knows what it merged itself.
-  if (who === 'owner') reportEvent('merged', `The owner merged pull request ${p.url} "${p.title}" (project ${p.project}, no run of Chiefmate's).${copies.skipped.length ? ` Not updated after it: ${copies.skipped.join(' ')}` : ''}`, { config });
+  if (who === 'owner') reportEvent('merged', `The owner merged pull request ${p.url} "${p.title}" (project ${p.project}, no run of Chiefmate's).${copies.skipped.length ? ` Not updated after it: ${copies.skipped.join(' ')}` : ''}`, { config, project: p.project });
   return { ...p, merged: { at: now(), by: who, how: 'pr' }, copies, copiesNote: copies.skipped.join(' ') };
 }
 
@@ -781,7 +781,7 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
         if (fixed.queued) nudgeQueue();
         if (!result.clean && !known) {
           const files = result.files.length ? ` (files in conflict: ${clip(result.files.join(', '), 300)})` : '';
-          reportEvent('conflict', `Pull request ${fresh.pullRequest} of run ${fresh.id} "${fresh.title}" (project ${id}, level ${fresh.level ?? '?'}) no longer merges cleanly into ${base}${files}, after ${base} moved. Its card in "${t('Needs you')}" shows it in conflict, with no Approve.${fixNews(fixed, true)}`, { config });
+          reportEvent('conflict', `Pull request ${fresh.pullRequest} of run ${fresh.id} "${fresh.title}" (project ${id}, level ${fresh.level ?? '?'}) no longer merges cleanly into ${base}${files}, after ${base} moved. Its card in "${t('Needs you')}" shows it in conflict, with no Approve.${fixNews(fixed, true)}`, { config, project: fresh.project });
         }
         found.push({ run: fresh.id, clean: result.clean, files: result.files, fix: fixed.fix?.id ?? null, queued: !!fixed.queued });
       }

@@ -509,7 +509,7 @@ export async function closeUnreplaced({ run, pr, reason, ownerSaid } = {}, { by 
     const label = t('PR #{number} of {project}', { number: p.number, project: p.projectName });
     recordDecision({ kind: 'merge', ref: p.run ?? p.url, label, title: p.title || p.url, from: 'pending', to: 'discarded', answer: said ?? p.comment, by: who, via });
   }
-  if (who === 'owner' && !fromCard) reportEvent('owner_decided', `The owner closed pull request ${p.url}${p.run ? ` of run ${p.run}` : ''} "${p.title}" (${p.project ? `project ${p.project}` : p.projectName}) with nothing to replace it: ${p.comment}`, { config });
+  if (who === 'owner' && !fromCard) reportEvent('owner_decided', `The owner closed pull request ${p.url}${p.run ? ` of run ${p.run}` : ''} "${p.title}" (${p.project ? `project ${p.project}` : p.projectName}) with nothing to replace it: ${p.comment}`, { config, project: p.project ?? null });
   return { ...p, discarded };
 }
 
@@ -1394,7 +1394,7 @@ async function decideSessionPr(c, { action, head, reason, via, about, log }, { g
     if (!['refused', 'waiting'].includes(error.why)) throw plain(error);
     const why = error.why === 'waiting' ? plain(error).message : error.detail || error.message;
     notePr(c.pr, { failed: { at: now(), why: clip(why, 300) } });
-    reportEvent('merge_failed', `The owner approved ${about} (${c.url}, no run of Chiefmate's) from the app, and GitHub did not merge it: ${error.message} Its card shows it, with "Try again". See what it needs.`, { urgent: true });
+    reportEvent('merge_failed', `The owner approved ${about} (${c.url}, no run of Chiefmate's) from the app, and GitHub did not merge it: ${error.message} Its card shows it, with "Try again". See what it needs.`, { urgent: true, project: c.project });
     throw plain(error);
   }
 }
