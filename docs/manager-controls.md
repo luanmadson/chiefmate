@@ -46,7 +46,7 @@ Each line is something left standing, with what to do and its command:
 - **Defects.** Open defects with nothing new for over 7 days.
 - **Questions.** Questions to the owner open for over 7 days.
 - **Notes.** The manager's notes (`data/manager/notes.md`) past 25,000 characters. They go whole into each renewed conversation.
-- **Agents' texts.** An agent whose text in a project passes 30,000 characters: its role's file, the installation's notes for it, the project's notes, its notes there, its memory and its lessons there. They go whole to each of its steps and live sessions, with no cut, and the memory and lessons are kept whole too; the check gives the largest parts, and only the owner shortens them (a memory: they may ask its agent to condense it).
+- **Agents' texts.** An agent whose text in a project passes 30,000 characters: its role's file, the installation's notes for it, the project's notes and memory, its notes there, its memory and its lessons there. They go whole to each of its steps and live sessions, with no cut, and the memory and lessons are kept whole too; the check gives the largest parts, and only the owner shortens them (a memory: they may ask its agent to condense it).
 
 The manager first does its part, quietly, then gives the check one line in the summary: what it did, and what waits for the owner.
 
@@ -76,7 +76,7 @@ node src/cli.mjs project-memory add <project> "<decision or fact>" [--source "<w
 node src/cli.mjs project-memory remove <project> <n>
 ```
 
-- **Ceiling.** At most 20,000 characters. A line that would pass it is refused until the memory is condensed.
+- **No ceiling.** Kept whole, and every step of the project reads it whole. Past 30,000 characters, counted with each agent's texts in the project (see "Agents' texts"), the daily check names it to the owner, who decides whether it is condensed. Until 2026-12-10 it had a ceiling of 20,000 characters, past which a new line was refused.
 - **No repeats.** A line already there is not added again.
 - **Who.** Only the manager and the owner write it: the manager in its conversation and in its own final review of a run of the project (the step after the crew's), which is told to record what the run taught. Any other step of the crew is refused and says it in its report.
 

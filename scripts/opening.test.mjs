@@ -314,3 +314,15 @@ test("deliveries of a project someone else reviews: a local branch not sent yet 
   assert.ok(!line('Bancas tracked').includes("someone else's review"), line('Bancas tracked'));
   assert.match(line('Agency name'), /for someone else's review \(nothing for the owner to approve\)/, text);
 });
+
+test('the open matters cut nothing: each list past its size says how many more it leaves out, and the text is whole', () => {
+  const { key, config } = project();
+  const items = Array.from({ length: 15 }, (_, i) => ({ id: 900 + i, project: key, title: `Item ${i} ${'w'.repeat(900)}`, status: 'todo', priority: 'medium', run: null }));
+  const m = openMatters(config, key, { runs: [], items, github: null });
+  assert.equal(m.plan.length, 12);
+  assert.equal(m.more.plan, 3);
+  const text = mattersText(m, 'Ana');
+  assert.match(text, /- \.\.\. and 3 more open items \(the planning board has them all\), not listed here\./);
+  assert.ok(text.length > 9000 && !text.endsWith('…'), 'no ceiling on the whole text');
+  assert.doesNotMatch(mattersText(openMatters(config, key, { runs: [], items: items.slice(0, 2), github: null }), 'Ana'), /more open items/, 'none left out, nothing said');
+});

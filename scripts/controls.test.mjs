@@ -193,10 +193,9 @@ test('project memory with no team lead: dated lines, no repeats, within its ceil
   assert.equal(leads.readMemory(blank), '# Decisions\n\n- one\n\n- three');
   assert.match(leads.removeMemoryLine(id, 1), /Planos/);
   assert.equal(leads.removeMemoryLine(id, 5), null);
-  assert.throws(() => {
-    for (let i = 0; i < 60; i++) leads.addMemoryLine(id, `Fact ${i} ${'x'.repeat(380)}`);
-  }, /would pass 20000 characters: condense it first/);
-  assert.ok(leads.readMemory(id).length <= 20_000, 'what was there stays whole');
+  for (let i = 0; i < 60; i++) leads.addMemoryLine(id, `Fact ${i} ${'x'.repeat(380)}`);
+  const whole = leads.readMemory(id);
+  assert.ok(whole.length > 20_000 && whole.includes('Fact 0 ') && whole.includes('Fact 59 '), 'no ceiling: every line kept');
 });
 
 test("the daily check names an agent's text past its size, for the owner to shorten; one under it, not", async () => {

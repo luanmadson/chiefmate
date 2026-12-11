@@ -169,6 +169,8 @@ const sideFile = (key, projectId, kind) => agentMemoryFile(key, projectId).repla
 export const previousMemoryFile = (key, projectId) => sideFile(key, projectId, 'prev');
 /** The lines dropped in a big drop: "<date>\t<line>" each, until the agent brings them back or DROPPED_DAYS pass. */
 export const droppedFile = (key, projectId) => sideFile(key, projectId, 'dropped');
+/** The dropped lines past DROPPED_DAYS that never came back: no agent reads them, and none is deleted (the owner's). */
+export const droppedArchiveFile = (key, projectId) => sideFile(key, projectId, 'dropped-old');
 
 const readText = file => {
   try {
@@ -199,6 +201,11 @@ export function saveAgentMemory(key, projectId, text, { at = new Date() } = {}) 
   if (before && before !== body) writeFileSync(previousMemoryFile(key, projectId), `${before}\n`);
   const dropped = droppedLines(before, body);
   const big = bigDrop(before, dropped);
+  // What was kept apart past DROPPED_DAYS and never came back goes to the archive, never deleted.
+  const back = keptIn(body);
+  const old = readText(droppedFile(key, projectId)).split('\n').map(l => [l.slice(0, l.indexOf('\t')), l.slice(l.indexOf('\t') + 1)])
+    .filter(([when, line]) => when && line && at.getTime() - Date.parse(when) >= DROPPED_DAYS * DAY && !back(line));
+  if (old.length) appendFileSync(droppedArchiveFile(key, projectId), `${old.map(([when, line]) => `${when}\t${line}`).join('\n')}\n`);
   // What was kept apart before stays (minus what came back), with this drop's lines added, newest last.
   const stamp = at.toISOString();
   const earlier = readDroppedLines(key, projectId, { memory: body, at: at.getTime() });
