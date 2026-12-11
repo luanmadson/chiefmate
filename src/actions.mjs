@@ -5,6 +5,7 @@
 // What the manager asks the owner to do outside the app (cli.mjs ask-owner --todo) is an action too, built from its
 // question (src/decisions.mjs), with "I did it". What only informs stays a notice, with no card.
 import { t } from './i18n.mjs';
+import { taskRef } from './matters.mjs';
 
 // The buttons of each kind of notice (actButton in ui/app.js): what the app already has for it, the main one first.
 const ACTS = {
@@ -69,9 +70,11 @@ export const setCardsReader = fn => { readState = fn; };
 
 /**
  * The manager's line: what waits for the owner in "Needs you" now, as the app counts it, with what was left for later;
- * '' when it can't be read. "state" stands in for the server's in the tests.
+ * '' when it can't be read. "state" stands in for the server's in the tests. A card of a board item is named by its
+ * code first (codes: projectCodes of src/matters.mjs, as AP-693), the one the app shows on it in every list: the
+ * title can differ between them (a delivery's own in "Your turn", its item's in the notices).
  */
-export function openCardsLine(owner = 'the owner', state = undefined) {
+export function openCardsLine(owner = 'the owner', state = undefined, codes = {}) {
   let now;
   try {
     now = state ?? readState?.();
@@ -83,6 +86,6 @@ export function openCardsLine(owner = 'the owner', state = undefined) {
   const left = (now.decisions ?? []).filter(c => c.seen && !c.standing).length;
   const later = left ? ` ${left} left for later: don't ask again today.` : '';
   if (!open.length) return `Open cards in "${t('Needs you')}": none waits for ${owner}.${later}`;
-  const one = i => `${CALL_KINDS.includes(i.kind) ? `${i.kind} (already ${owner}'s to answer)` : i.kind} "${clipTitle(i.title)}"${i.project ? ` (${i.project})` : ''}`;
-  return `Open cards in "${t('Needs you')}" (${open.length}; ${owner} already sees each with its buttons: check them before you ask, and in the conversation only point there): ${open.slice(0, 12).map(one).join('; ')}${open.length > 12 ? `; and ${open.length - 12} more` : ''}.${later}`;
+  const one = i => `${CALL_KINDS.includes(i.kind) ? `${i.kind} (already ${owner}'s to answer)` : i.kind} ${i.item != null ? `${taskRef({ id: i.item, project: i.project }, codes)} ` : ''}"${clipTitle(i.title)}"${i.project ? ` (${i.project})` : ''}`;
+  return `Open cards in "${t('Needs you')}" (${open.length}; ${owner} already sees each with its buttons: check them before you ask, and in the conversation only point there, by the card's code first when it has one, as the app shows it on the card in every list, then its title): ${open.slice(0, 12).map(one).join('; ')}${open.length > 12 ? `; and ${open.length - 12} more` : ''}.${later}`;
 }

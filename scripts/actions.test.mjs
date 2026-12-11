@@ -411,3 +411,14 @@ test('the manager points to the section instead of listing it again', () => {
   assert.match(prompt, /never ask for a yes in the conversation for it/);
   assert.ok(!/put it in the summary|keep those questions for later/.test(prompt));
 });
+
+test("the manager's cards line names a board item's card by its code first, as the app shows it in every list", async () => {
+  const { projectCodes } = await import('../src/matters.mjs');
+  const codes = projectCodes({ site: { name: 'Atlas Site' } });
+  const state = { decisions: [], pulse: { projects: [{ id: 'site', needs: { items: [{ kind: 'merge', title: 'IDECAN: still needed?', item: 693 }, { kind: 'question', title: 'No item', item: null }] } }], other: { items: [] } } };
+  const line = openCardsLine('Ana', state, codes);
+  assert.ok(line.includes(`merge ${codes.site}-693 "IDECAN: still needed?" (site)`), line);
+  assert.match(line, /question "No item" \(site\)/, 'a card with no item keeps its title alone');
+  assert.match(line, /by the card's code first/);
+  assert.match(openCardsLine('Ana', state), /merge #693 "IDECAN/, 'with no codes, its number');
+});
