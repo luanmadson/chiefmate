@@ -1386,7 +1386,7 @@ async function agentsCommand() {
     for (const [p, s] of Object.entries(a.record.byProject)) console.log(`  in ${p}: ${recordLine(s)}`);
     for (const x of a.record.byLevels ?? []) console.log(`  on ${x.model ?? 'default'} · ${x.effort ?? 'default'}: ${x.count} task(s), ${percent(x)} approved with no correction, mean ${minutes(x.meanMs)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens`);
     for (const x of a.record.latest) console.log(`  - ${formatDateTime(x.at)} ${x.project}: ${x.task} (${x.status}${x.corrected ? `, corrected${x.note ? `: ${x.note}` : ''}` : ''}) [${x.run}]`);
-    for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} of ${v.memoryMax} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
+    for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
     for (const e of agents.agentHistory({ agent: a.key }).slice(-5)) console.log(`  ${formatDateTime(e.at)} ${e.by}: ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`);
     return;
   }
@@ -1434,7 +1434,7 @@ async function agentsCommand() {
     const text = positional.slice(2).join(' ').trim();
     if (!text) throw new Error('Use: node src/cli.mjs agents lesson <key> --project <id> "<the lesson>"');
     const done = agents.addAgentLesson(a.key, where, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
-    console.log(done.added ? `Lesson recorded for ${a.name} in ${where} (${done.chars} of ${agents.LESSONS_MAX} characters).` : 'That lesson is already there.');
+    console.log(done.added ? `Lesson recorded for ${a.name} in ${where} (${done.chars} characters).` : 'That lesson is already there.');
     return;
   }
   if (action === 'history') {

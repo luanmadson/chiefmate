@@ -15,8 +15,9 @@ export const STILL_DAYS = 7;
 export const NOTES_MAX = 25_000;
 /**
  * An agent's text in a project past this size is named to the owner: its own instructions (its role's file, the
- * installation's notes for it), the project's notes and its notes there. They go whole to each of its steps and live
- * sessions; only the owner shortens them.
+ * installation's notes for it), the project's notes, its notes there, its memory and its lessons there. They go whole to
+ * each of its steps and live sessions, with no ceiling: only the owner shortens them, or asks the agent to condense its
+ * memory.
  */
 export const AGENT_TEXT_MAX = 30_000;
 const LIST = 6;
@@ -85,7 +86,7 @@ export function checkLines({ runs = [], items = [], defects = [], questions = []
 
   const big = agentTexts.filter(a => a.chars > AGENT_TEXT_MAX);
   if (big.length) {
-    lines.push(`- Agents' texts past ${AGENT_TEXT_MAX} characters, which go whole to each of their steps and live sessions: ${big.slice(0, LIST).map(a => `${a.name} (${a.agent}) in ${a.projects.join(', ')}: ${a.chars} (the largest parts: ${a.parts.map(([where, n]) => `${where} ${n}`).join(', ')})`).join('; ')}${more(big)}. Only the owner shortens them: tell them in the summary, with these numbers; don't condense them yourself.`);
+    lines.push(`- Agents' texts past ${AGENT_TEXT_MAX} characters, which go whole to each of their steps and live sessions: ${big.slice(0, LIST).map(a => `${a.name} (${a.agent}) in ${a.projects.join(', ')}: ${a.chars} (the largest parts: ${a.parts.map(([where, n]) => `${where} ${n}`).join(', ')})`).join('; ')}${more(big)}. Only the owner shortens them (an agent's memory: they may ask the agent to condense it): tell them in the summary, with these numbers; don't condense them yourself.`);
   }
   if (notesChars > NOTES_MAX) lines.push(`- Your notes (data/manager/notes.md) have ${notesChars} characters, past ${NOTES_MAX}: condense them, and move what is done to an archive file beside them.`);
   return lines;
@@ -97,8 +98,8 @@ export function checkLines({ runs = [], items = [], defects = [], questions = []
  * it is that size; parts, its three largest [where, characters]. The manager's own instructions are Chiefmate's.
  */
 export async function agentTexts(config) {
-  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }] = await Promise.all([
-    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'),
+  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }, { agentKey, readAgentLessons, readAgentMemory }] = await Promise.all([
+    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'), import('./agents.mjs'),
   ]);
   const agents = loadAgents(config);
   const archived = archivedProjects(config);
@@ -112,6 +113,10 @@ export async function agentTexts(config) {
         ...ownParts(member).map(p => [p.source ?? p.key, (p.text ?? '').length]),
         [`projects.${id}.notes`, (project.notes ?? '').length],
         [`projects.${id}.agent_notes.${note}`, (project.agent_notes?.[note] ?? '').length],
+        ...(() => {
+          const kept = agentKey(config, id, key);
+          return kept ? [[`its memory in ${id}`, readAgentMemory(kept, id).length], [`its lessons in ${id}`, readAgentLessons(kept, id).length]] : [];
+        })(),
       ].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
       const chars = parts.reduce((sum, [, n]) => sum + n, 0);
       const was = by.get(key);

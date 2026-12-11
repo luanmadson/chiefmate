@@ -46,7 +46,7 @@ Each line is something left standing, with what to do and its command:
 - **Defects.** Open defects with nothing new for over 7 days.
 - **Questions.** Questions to the owner open for over 7 days.
 - **Notes.** The manager's notes (`data/manager/notes.md`) past 25,000 characters. They go whole into each renewed conversation.
-- **Agents' texts.** An agent whose text in a project passes 30,000 characters: its role's file, the installation's notes for it, the project's notes and its notes there. They go whole to each of its steps and live sessions, with no cut; the check gives the largest parts, and only the owner shortens them.
+- **Agents' texts.** An agent whose text in a project passes 30,000 characters: its role's file, the installation's notes for it, the project's notes, its notes there, its memory and its lessons there. They go whole to each of its steps and live sessions, with no cut, and the memory and lessons are kept whole too; the check gives the largest parts, and only the owner shortens them (a memory: they may ask its agent to condense it).
 
 The manager first does its part, quietly, then gives the check one line in the summary: what it did, and what waits for the owner.
 

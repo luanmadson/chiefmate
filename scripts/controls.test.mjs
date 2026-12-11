@@ -219,4 +219,10 @@ test("the daily check names an agent's text past its size, for the owner to shor
   assert.deepEqual(daniel.projects, ['site'], 'at its largest, in the project with the most');
   assert.ok(daniel.chars > AGENT_TEXT_MAX + 2200, String(daniel.chars));
   assert.deepEqual(daniel.parts.map(([where]) => where).slice(0, 2), ['crew.generalist.extra_instructions', 'projects.site.notes']);
+  // Its memory in the project counts too: kept whole, it may grow past what it had.
+  const { agentKey, saveAgentMemory } = await import('../src/agents.mjs');
+  saveAgentMemory(agentKey(config, 'site', 'generalist'), 'site', `- ${'m'.repeat(998)}`);
+  const [again] = (await agentTexts(config)).filter(a => a.agent === 'generalist');
+  assert.equal(again.chars, daniel.chars + 1000);
+  assert.deepEqual(again.parts[2], ['its memory in site', 1000]);
 });
