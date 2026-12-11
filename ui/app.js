@@ -4621,13 +4621,15 @@ function livePhaseLine(x) {
   if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
   // Your own "@Name" question going on: the agent waits for you meanwhile.
   if (x.consulting && x.phase === 'waiting') return t('{name} is answering your question: the answer shows in the conversation. Meanwhile you can write to the agent.', { name: x.consulting.name });
-  return {
+  // Its answer given, the agent left something running in the background (a local site): a message stops it first.
+  const left = ['waiting', 'permission'].includes(x.phase) && x.turn?.background ? ` ${t('What it left running in the background (a local site, for example) is still on: your message or your answer stops it, and the agent starts it again if it still needs it.')}` : '';
+  return `${{
     working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),
     permission: t('The agent asks your permission for something: see below.'),
     waiting: t('Your turn: the agent waits for your message.'),
     ended: x.resumable ? t('Ended. Resume, or simply write: it carries on in the same conversation.') : t('Ended.'),
-  }[x.phase] ?? '';
+  }[x.phase] ?? ''}${left}`;
 }
 
 function liveFeedHtml(x) {

@@ -733,12 +733,13 @@ export function sessionHistory(id, from = null, limit = 400) {
 /**
  * What the app shows of a turn going on: since when, its last action, "waiting" ({ since, action, said }) while
  * everything under way is a wait the agent set up (src/claude.mjs isWaitAction: a sign-in, a page, a build), and
- * "reaching" when messages are on their way into it (reachTurn).
+ * "reaching" when messages are on their way into it (reachTurn), and "background" once it answered, its process kept
+ * only by what the agent left running in the background (freeTurn).
  */
 export const turnOf = id => {
   const l = live.get(id);
   if (!l) return null;
-  return { since: l.since, last: l.last, ...(l.midTurn ? { reaching: true } : {}), ...(waitingOf(l) ? { waiting: waitingOf(l) } : {}) };
+  return { since: l.since, last: l.last, ...(l.midTurn ? { reaching: true } : {}), ...(waitingOf(l) ? { waiting: waitingOf(l) } : {}), ...(l.answered ? { background: true } : {}) };
 };
 
 /** A turn's wait (see turnOf), or null: the calls under way are all waits; since the first one, with the agent's last words. */
@@ -755,9 +756,24 @@ export function waitingOf(turn) {
  * on. Claude Code only: a turn of Codex can't stop that way, and the queue waits for its end. Returns whether it was asked.
  */
 function reachTurn(turn) {
+  // A turn that already answered (freeTurn): it ends now, and the message goes as the next turn; so too when the
+  // message reached it as it went on, and the answer came first.
+  if (turn?.answered) return freeTurn(turn, 'message') && false;
   if (!turn || turn.midTurn) return !!turn?.midTurn;
   if (turn.pausing || turn.ending || turn.interrupted || !turn.interrupt({ cutWaits: true })) return false;
   return (turn.midTurn = true);
+}
+
+/**
+ * A turn that already answered, its Claude Code kept alive only by the commands the agent left running in the
+ * background (a local site for the owner to look at): Chiefmate ends it now, those commands with it, so that the
+ * owner's message or an update gets through (CH-807). why: "message" or the pause's ("update", "reboot", "stop").
+ * Returns whether it ended it.
+ */
+function freeTurn(turn, why) {
+  if (!turn.answered || turn.freed || turn.ending || turn.interrupted || !turn.interrupt()) return false;
+  turn.freed = why;
+  return true;
 }
 
 function appSession(id) {
@@ -910,6 +926,7 @@ function turnText(config, session, items) {
   const owner = config.owner || 'the owner';
   const parts = [];
   if (session.interrupted) parts.push(`${owner} interrupted your previous turn at ${formatDateTime(session.interrupted)}. What you were doing then may be half done: check it before you carry on.`);
+  if (session.leftRunning) parts.push(leftRunningText(owner, session.leftRunning));
   if (session.paused) parts.push(`Chiefmate paused your previous turn at ${formatDateTime(session.paused)}, at a safe point (once the actions under way had finished), to install an update of itself, and has restarted. Carry on where you left off.`);
   // The owner's @Name consultations since the previous turn: context for this one, never a turn of their own.
   const consulted = consultNewsText(owner, session.consultNews ?? []);
@@ -1012,7 +1029,9 @@ export function deliverSession(id) {
   const items = session.queue ?? [];
   const config = loadConfig();
   // calls: the actions under way (their id: { at, text, wait }); said: the agent's last words in this turn.
-  const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false, midTurn: false, calls: new Map(), said: null };
+  // answered: Claude Code gave its answer, its process kept only by the commands the agent left in the background
+  // (background: those commands); freed: why Chiefmate stopped them then ("message", "update", ...; see freeTurn).
+  const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false, midTurn: false, calls: new Map(), said: null, answered: false, background: [], freed: null };
   live.set(id, turn);
   for (const m of items) {
     if (m.by === 'system') note(id, m.text, { by: m.by, notice: m.id, sent: m.at, error: m.error });
@@ -1023,9 +1042,20 @@ export function deliverSession(id) {
   // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
   const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
   const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, consultNews: null, ...(folder ? { configDir: folder } : {}) });
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, consultNews: null, leftRunning: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
+    // Claude Code going on after its answer: a turn of its own (a command it left in the background ended)
+    // (a stop asked meanwhile is asked again at its next answer)
+    if (event.type === 'say' || event.type === 'action') [turn.answered, turn.freed] = [false, null];
+    // The refusals reach the owner as cards at once, not when the process ends (it may live on for a local site).
+    if (event.type === 'denied') askPermissions(id, event.denials);
+    if (event.type === 'answered') {
+      turn.answered = true;
+      // A message of the owner's (or the manager's) that could not reach the turn while it went on goes now.
+      if ((readSession(id)?.queue ?? []).some(m => m.by !== 'system') && !held() && !turn.pausing) reachTurn(turn);
+    }
+    if (event.type === 'action' && event.background) turn.background = [...turn.background, clip(event.command ?? event.text, 160)].slice(-5);
     takeBrowser(event, sessionBrowser(session));
     if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(session.work ? withoutMemory(event.text) : event.text, 300) };
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
@@ -1075,6 +1105,8 @@ export function deliverSession(id) {
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
       spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
+      // once answered, a message or an update ends it at once, with what it left running (freeTurn)
+      stopLingering: true,
     });
     Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: options => run.interrupt(options) });
     return run.promise.then(r => {
@@ -1175,6 +1207,11 @@ function chargeSays(id, session, text, config) {
 export function pauseSessionTurns(why = 'update') {
   const asked = [];
   for (const [id, turn] of live) {
+    // Its answer given: nothing to carry on after the restart, only what it left running to stop.
+    if (turn.answered) {
+      freeTurn(turn, why);
+      continue;
+    }
     if (turn.pausing || turn.ending || turn.interrupted || !turn.interrupt()) continue;
     turn.pausing = true;
     note(id, why === 'reboot' ? t('Pausing at a safe point: the computer is restarting, and the agent carries on by itself once Chiefmate is back.') : why === 'stop' ? t('Pausing at a safe point: Chiefmate is shutting down, and the agent carries on by itself at the next start.') : t('Pausing at a safe point for an update of Chiefmate: the agent carries on by itself after the restart.'));
@@ -1183,8 +1220,11 @@ export function pauseSessionTurns(why = 'update') {
   return asked;
 }
 
-/** Whether a turn of a live session is going on. */
-export const sessionTurnsGoingOn = () => live.size > 0;
+/**
+ * Whether a turn of a live session is going on: one that answered and only keeps what it left running in the
+ * background is not, until Chiefmate stops it (freeTurn) and it ends.
+ */
+export const sessionTurnsGoingOn = () => [...live.values()].some(turn => !turn.answered || turn.freed);
 
 /** After an update that did not go in, or after the restart: the sessions' turns and queues go on. */
 export function resumeSessions() {
@@ -1217,7 +1257,14 @@ function finishTurn(id, turn, r) {
   // A turn that got to start counts: the next one resumes its session (Codex's thread, or Claude Code's own id).
   const started = session.tool === 'codex' ? r.session : turn.started || r.session ? session.toolSession : null;
   Object.assign(session, { working: null, lastTurn: { at: now(), ok: !!r.ok }, ...(started ? { toolSession: started, turns: (session.turns ?? 0) + 1, ...(turn.seen ? { seen: turn.seen } : {}) } : {}) });
-  if (turn.pausing && r.interrupted && !turn.ending && !turn.interrupted) {
+  // Ended by Chiefmate after its answer, for what it had left running in the background (freeTurn), or by the time
+  // limit then: no error, and the agent hears of it in its next turn (turnText).
+  const freed = r.leftRunning ? turn.freed ?? 'message' : turn.answered && r.canceled && !turn.interrupted && !turn.ending ? 'time' : null;
+  if (freed) {
+    session.lastTurn.ok = true;
+    session.leftRunning = { at: now(), why: freed, commands: turn.background };
+    note(id, leftRunningNote(freed, turn.background));
+  } else if (turn.pausing && r.interrupted && !turn.ending && !turn.interrupted) {
     // Paused for an update: the next turn carries on by itself (see deliverSession), after the restart.
     session.paused = now();
   } else if (turn.midTurn && r.interrupted && !turn.ending && !turn.interrupted) {
@@ -1229,25 +1276,62 @@ function finishTurn(id, turn, r) {
   } else if (!r.ok && !turn.ending && r.error) {
     note(id, t('The turn ended with an error: {error}', { error: clip(r.error, 600) }), { error: true });
   }
-  // What Claude Code refused for lack of permission: one request each, for the owner to allow or refuse. The agent in
-  // charge has nothing to ask permission for: it only reads, and sends requests to the manager.
+  // What Claude Code refused for lack of permission: those not asked yet as the turn went on (askPermissions).
   const refused = r.denials ?? [];
   if (session.charge && refused.length) note(id, t('The agent in charge tried to change something, which it never does: what is to be done goes to the manager as a request.'));
-  for (const d of session.charge ? [] : refused) {
+  addPermissions(id, session, refused);
+  saveSession(session);
+  rested(session);
+  // "Work now": the crew's runs pause once the session answered, never when it couldn't (src/worknow.mjs)
+  if (session.work?.pauseAfter?.length) pauseCrew(id, r).catch(error => console.error('Work now:', error.message));
+  deliverSession(id);
+}
+
+/**
+ * What Claude Code refused for lack of permission, as requests on the session's record (saved by the caller): one each,
+ * for the owner to allow or refuse. Each refusal once (its call's id, "use"), and none for a rule already asked and
+ * still open. The agent in charge has nothing to ask permission for: it only reads, and sends requests to the manager.
+ */
+function addPermissions(id, session, denials) {
+  if (session.charge) return;
+  for (const d of denials ?? []) {
+    if (d?.tool_use_id && (session.requests ?? []).some(x => x.kind === 'permission' && x.use === d.tool_use_id)) continue;
     const ask = permissionOf(d, session.cwd);
     if ((session.requests ?? []).some(x => x.kind === 'permission' && x.status === 'open' && x.rule === ask.rule)) continue;
-    const request = { id: randomUUID().slice(0, 8), kind: 'permission', ...ask, status: 'open', at: now() };
+    const request = { id: randomUUID().slice(0, 8), kind: 'permission', ...ask, ...(d?.tool_use_id ? { use: d.tool_use_id } : {}), status: 'open', at: now() };
     (session.requests ??= []).push(request);
     remember(id, { kind: 'permission', request: request.id, status: 'open', text: request.what });
     // "Work now": what is about to leave the computer is a milestone the manager hears of.
     if (session.work) milestone(loadConfig(), session, `the agent asks the owner's permission to: ${clip(request.explain?.summary ?? request.what, 200)}`, { kind: `ask:${request.rule}` });
     notify(t('Needs you: {title}', { title: session.name }), t('The agent asks to: {what}', { what: request.explain?.summary ?? request.what }), 'chiefmate:operations', { urgent: true });
   }
-  saveSession(session);
-  rested(session);
-  // "Work now": the crew's runs pause once the session answered, never when it couldn't (src/worknow.mjs)
-  if (session.work?.pauseAfter?.length) pauseCrew(id, r).catch(error => console.error('Work now:', error.message));
-  deliverSession(id);
+}
+
+/**
+ * The refusals of a turn still going on, as requests at once (runClaude's "denied"): its process may live on long
+ * after its answer, for a command the agent left running in the background (CH-807).
+ */
+function askPermissions(id, denials) {
+  const session = readSession(id);
+  if (!session || session.charge) return;
+  const before = (session.requests ?? []).length;
+  addPermissions(id, session, denials);
+  if ((session.requests ?? []).length > before) saveSession(session);
+}
+
+/** What the agent reads in its next turn of what Chiefmate stopped after its answer (session.leftRunning, freeTurn). */
+export function leftRunningText(owner, left) {
+  const commands = left.commands?.length ? ` (started in that turn: ${left.commands.map(c => clip(c, 120)).join('; ')})` : '';
+  const why = { message: `so that ${owner}'s message reached you`, time: `after ${TURN_MINUTES / 60} hours`, update: 'for an update of Chiefmate', reboot: 'before the computer restarted', stop: 'before Chiefmate shut down' }[left.why] ?? 'when your turn was ended';
+  return `After your previous turn had ended, what you left running in the background was still running${commands}. Chiefmate stopped it at ${formatDateTime(left.at)}, ${why}, with everything it had started (a local site, a watcher). Start it again if you still need it, for instance a local site ${owner} is to look at, and say so.`;
+}
+
+/** What the owner reads when Chiefmate stopped what a turn that answered had left running in the background (freeTurn). */
+function leftRunningNote(why, commands) {
+  const list = commands.length ? ` (${commands.map(c => clip(c, 80)).join('; ')})` : '';
+  if (why === 'message') return t('Chiefmate stopped what the agent had left running in the background{list}, so that your message reaches it: the agent starts it again if it still needs it.', { list });
+  if (why === 'time') return t('Chiefmate stopped what the agent had left running in the background{list}, after {hours} hours: the agent starts it again if it still needs it.', { list, hours: TURN_MINUTES / 60 });
+  return t('Chiefmate stopped what the agent had left running in the background{list}, before it paused for an update or a restart: the agent starts it again if it still needs it.', { list });
 }
 
 /** A refused tool use, as a request: what it would do and the rule that allows it. */
@@ -1619,7 +1703,8 @@ function appPhase(s) {
   if (s.status === 'ended') return 'ended';
   if (s.status === 'login') return 'login';
   if (live.get(s.id)?.pausing || s.paused) return 'paused';
-  if (live.has(s.id)) return 'working';
+  // a turn that answered, kept only by what it left running in the background, is not at work (freeTurn)
+  if (live.has(s.id) && !live.get(s.id).answered) return 'working';
   if ((s.requests ?? []).some(r => r.status === 'open' && r.kind === 'permission')) return 'permission';
   return 'waiting';
 }
