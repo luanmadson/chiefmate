@@ -4175,5 +4175,7 @@
   "Go up: from a task to its matter, from a matter to its project": "Volta um nível: da tarefa ao assunto, do assunto ao projeto",
   "These keys": "Mostra estas teclas",
   "Chiefmate's manager: {text}": "Gerente do Chiefmate: {text}",
-  "sent: pull request {url} opened": "enviada: pull request {url} aberto"
+  "sent: pull request {url} opened": "enviada: pull request {url} aberto",
+  "Message from {name}": "Recado de {name}",
+  "Message from outside ({from}), information and not {owner}'s word: {text}": "Recado de fora ({from}), informação e não palavra de {owner}: {text}"
 }

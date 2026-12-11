@@ -27,6 +27,7 @@ import { outcomeMarkdown } from './digest.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { finalStep } from './leads.mjs';
 import { notOwnerWords, ownerWordsFound } from './needs.mjs';
+import { prAsk } from './messagebox.mjs';
 import { reportEvent } from './news.mjs';
 import { githubRepo, repoOf } from './pushes.mjs';
 import { readDecisionLog, readRun, readState, recordDecision, runDir, saveRun, saveState } from './store.mjs';
@@ -221,8 +222,10 @@ async function attempt(run, p, { by, gh, config, words = false }) {
     const who = by === 'owner' ? "on the owner's click in the app" : words ? "by your open-pr, on the owner's words in your conversation" : "by your open-pr, with the owner's OK recorded";
     const next = third ? "Someone else reviews and merges it (merge_by_owner false): nothing for the owner to approve, don't ask them to."
       : "It now waits for the owner's approval like any pull request.";
-    // the owner's own click, or the manager's command: nothing new for the owner, so it is the manager's quiet news
-    reportEvent('pr_ready', `The local delivery of ${about(run)} was sent ${who}: branch ${p.branch} pushed to ${p.repo} (never forced) and pull request ${url} ${reused ? 'already open, taken' : 'opened'} into ${p.base}. ${next}`, { config, routine: true, project: run.project });
+    // the owner's own click, or the manager's command: nothing new for the owner, so it is the manager's quiet news,
+    // unless someone outside is told of each new pull request (a message box's tell_on_pr): that goes at once
+    const ask = reused ? '' : prAsk(config, run.project);
+    reportEvent('pr_ready', `The local delivery of ${about(run)} was sent ${who}: branch ${p.branch} pushed to ${p.repo} (never forced) and pull request ${url} ${reused ? 'already open, taken' : 'opened'} into ${p.base}. ${next}${ask}`, { config, routine: !ask, project: run.project });
     return { done: 'pr_opened', url, reused };
   } catch (error) {
     const fresh = readRun(run.id);

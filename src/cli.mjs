@@ -11,7 +11,7 @@ import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notify } from './notify.mjs';
 import { forAgent, ownerHeaders } from './owner.mjs';
 import { listRuns, readRun, stepsOf } from './store.mjs';
-import { DATA, clip, ensureDir } from './util.mjs';
+import { DATA, ROOT, clip, ensureDir } from './util.mjs';
 
 const [command, ...rest] = process.argv.slice(2);
 const option = name => {
@@ -2363,6 +2363,20 @@ async function main() {
     case 'reminders':
       await remindCommand();
       return;
+    case 'message-box': {
+      // The projects' message boxes (src/messagebox.mjs): "check [<project>]" reads them now, "sound" plays the sound.
+      const [action, project] = words();
+      if (action === 'sound') {
+        const { playSound } = await import('./sound.mjs');
+        console.log(playSound(project ?? 'uh-oh', { root: ROOT }) ? 'Playing.' : 'No sound here (not Windows, away, or "off").');
+        return;
+      }
+      if (action !== 'check') throw new Error('Usage: node src/cli.mjs message-box check [<project>] | sound [<file.wav>]');
+      const { checkBoxes } = await import('./messagebox.mjs');
+      const found = await checkBoxes({ force: true, only: project ?? null });
+      console.log(found.length ? `${found.length} new message(s), told to the manager.` : 'No new message.');
+      return;
+    }
     case 'project-memory': {
       // The memory of a project with no team lead, kept by the manager (src/leads.mjs, addMemoryLine); a lead keeps its
       // project's own. Anyone reads it; the manager and the owner write it.

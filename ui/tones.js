@@ -21,6 +21,8 @@ export const EVENT_TONES = {
   owner_decided: 'info', push_allowed: 'info', cleanup_allowed: 'info', owner_request: 'info', power: 'info',
   owner_working: 'info', defect: 'info', focus: 'info', session_spare: 'info', lead_forward: 'info', agent_message: 'info',
   window_reset: 'info', question_closed: 'info', pr_accepted: 'info', send_unblocked: 'info', reminder: 'needs',
+  // A message from a project's message box: someone outside wrote, for the owner to know at once; the box itself failing.
+  external_message: 'needs', message_box: 'failure',
 };
 
 /** The one that comes first in RANK, or null. */
