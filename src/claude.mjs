@@ -543,6 +543,11 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * then has "interrupted" and no error. interrupt({ patient: true }) sets no 2-minute cap: the actions under way always
  * finish first. Once the agent's final result is in, there is nothing left to interrupt:
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
+ * stopLingering: once that final result is in with no input to come, the process may live on for the commands the
+ * agent left running in the background (a development server: Claude Code waits for them, and may start a turn of its
+ * own when one ends); interrupt() then stops it at once, with all it started, and the call ends with that result,
+ * "leftRunning" on it. Each result's refusals not reported before reach onEvent at once: "denied" ({ denials }); and
+ * "answered" says a final result came in with no input to come (a new "say" or "action" says Claude Code went on).
  * nextTurn(ended): with it, the process stays alive between turns (--input-format stream-json), so the programs the agent
  * started (the browser of its MCP server, commands in the background) live on. At the end of each turn it gives the
  * text of the next one, or null to let the process end ("ended": { error, limit, stopped } of the turn that ended;
@@ -658,12 +663,30 @@ export function runClaude(options) {
   // nothing is under way, so an interruption stops the process at once (idleCut), the session kept for --resume.
   let idle = false;
   let idleCut = false;
+  // The final result in, no input to come and nothing said since: the process lives on only for the commands the agent
+  // left running in the background (stopLingering).
+  const stopLingering = !!options.stopLingering;
+  let lingering = false;
+  let answeredAt = 0;
+  let lingerTimer = null;
+  let lingerStopped = false;
   // Nothing under way that the interruption waits for.
   const settled = () => [...inFlight.values()].every(wait => cutWaits && wait);
   function interrupt(options = {}) {
     if (idle && !cancelReason && !idleCut && child.exitCode === null) {
       idleCut = true;
       stop(child);
+      return true;
+    }
+    if (stopLingering && lingering && !cancelReason && child.exitCode === null) {
+      // a process ending by itself right after its result is let end: only one still there is stopped
+      if (!lingerTimer) {
+        lingerTimer = setTimeout(() => {
+          if (!lingering || cancelReason || child.exitCode !== null) return;
+          lingerStopped = true;
+          stop(child);
+        }, Math.max(0, answeredAt + 2000 - Date.now()));
+      }
       return true;
     }
     if (cancelReason || interrupting || child.exitCode !== null || final) return false;
@@ -740,6 +763,10 @@ export function runClaude(options) {
       onEvent({ type: 'compact', trigger: event.compact_metadata?.trigger ?? 'auto', before: event.compact_metadata?.pre_tokens ?? null });
     } else if (event.type === 'assistant') {
       begun = true;
+      lingering = false;
+      // Claude Code went on by itself: a stop asked meanwhile waits for its next answer (asked again then)
+      clearTimeout(lingerTimer);
+      lingerTimer = null;
       if (account.api && event.message?.id) {
         const a = answers.get(event.message.id) ?? { written: 0 };
         a.written += JSON.stringify(event.message.content ?? '').length;
@@ -811,9 +838,18 @@ export function runClaude(options) {
       sum.output += usage.output_tokens ?? 0;
       sum.cacheRead += usage.cache_read_input_tokens ?? 0;
       sum.cacheWrite += usage.cache_creation_input_tokens ?? 0;
-      // each refusal once, should a later turn list it again
+      // each refusal once, should a later turn list it again; told at once, not when the process ends
+      const denied = [];
       for (const d of Array.isArray(event.permission_denials) ? event.permission_denials : []) {
-        if (!d?.tool_use_id || !sum.denials.some(x => x.tool_use_id === d.tool_use_id)) sum.denials.push(d);
+        if (!d?.tool_use_id || !sum.denials.some(x => x.tool_use_id === d.tool_use_id)) denied.push(d);
+      }
+      sum.denials.push(...denied);
+      if (denied.length) onEvent({ type: 'denied', denials: denied });
+      // No input to come: the call has its answer, and the process lives on only for what runs in the background.
+      if (!inputOpen) {
+        [lingering, answeredAt] = [true, Date.now()];
+        inFlight.clear(); // the model's turn is over: nothing of it is under way
+        onEvent({ type: 'answered' });
       }
       const models = event.modelUsage ?? {};
       const reported = models[mainModel]?.contextWindow ?? Math.max(0, ...Object.values(models).map(m => m?.contextWindow || 0));
@@ -868,12 +904,14 @@ export function runClaude(options) {
       clearInterval(timer);
       clearTimeout(interrupting);
       clearTimeout(cap);
+      clearTimeout(lingerTimer);
       resolve({ ok: false, error: t("Couldn't start Claude Code: {error}", { error: error.message }) });
     });
     child.on('close', code => {
       clearInterval(timer);
       clearTimeout(interrupting);
       clearTimeout(cap);
+      clearTimeout(lingerTimer);
       logStream?.end();
       const interrupted = !cancelReason && (idleCut || ((!!interrupting || cut) && !final) || !!final?.ourStop);
       const result = {
@@ -891,6 +929,8 @@ export function runClaude(options) {
         end: final?.subtype ?? null,
         // The tool uses refused for lack of permission: { tool_name, tool_use_id, tool_input }.
         denials: sum.denials,
+        // stopped after its result, with the commands it had left running in the background (stopLingering)
+        ...(lingerStopped ? { leftRunning: true } : {}),
       };
       // The final result in the warning's words: Claude Code's, unless the call ended well with the agent's own answer.
       const ended = typeof final?.result === 'string' ? final.result.trim() : '';
