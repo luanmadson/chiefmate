@@ -265,6 +265,22 @@ test('the agents the app offers: the active crew, the agent in charge first, wit
   assert.deepEqual(work.callableAgents(config, 'nowhere'), []);
 });
 
+test("the first answer follows the owner's rules on form: no fixed count of lines in its order", () => {
+  const { key, config } = project();
+  config.crew.generalist = { extra_instructions: 'WRITING TO MIRA: one lettered subject per matter (A., B.), its points numbered (A1, A2).' };
+  const where = { dir: clone, copy: false, crew: [] };
+  const plain = work.workContext(config, key, work.workProfile(config, key), where);
+  const called = work.workContext(config, key, work.workProfile(config, key), { ...where, about: 'The manager hit an error.' });
+  for (const text of [plain, called]) {
+    const now = text.slice(text.lastIndexOf('## Now'));
+    assert.ok(text.indexOf('WRITING TO MIRA') < text.lastIndexOf('## Now'), 'the rule comes before the order');
+    assert.match(now, /answer Mira briefly/);
+    assert.match(now, /The rules above on how to write to Mira, their layout included, hold for this answer too\./);
+    assert.ok(!/\b(five|\d+) (short )?lines\b/.test(now), now);
+  }
+  assert.match(plain, /answer Mira briefly: where the project stands and what is open\. The rules above .+ Then wait for what Mira wants to do\.$/);
+});
+
 test('the first message carries the instructions, the notes and the memory whole, however long, as the steps get them', () => {
   const { key, config } = project();
   const long = (words, last) => `${'Keep the pages short and the links plain. '.repeat(words)}${last}`;

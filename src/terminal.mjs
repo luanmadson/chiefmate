@@ -24,7 +24,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { conversationFile, newestConversation } from './resume.mjs';
 import { readRun } from './store.mjs';
 import { clip, DATA, languageName, now, readJson, ROOT, WORKSPACES } from './util.mjs';
-import { historyDigest, projectSections, saveWorkNote, tellManager } from './worknow.mjs';
+import { historyDigest, openingAnswer, projectSections, saveWorkNote, tellManager } from './worknow.mjs';
 import { installationNote } from './update.mjs';
 import { noTrace } from './workspace.mjs';
 
@@ -101,7 +101,7 @@ ${where.chiefmate ? `Chiefmate's installation folder, the copy of Chiefmate that
   parts.push(`## When the window closes
 Chiefmate reads this conversation and gives its manager a summary: what was done, the commits and files, what ${owner} decided and what is left open. You don't need to report the end yourself.`);
   parts.push(`## Now
-Read the documentation's index (when there is one) and what you need of the above, then answer ${owner} in at most five short lines: where ${name} stands and what is open. Then wait for what ${owner} wants to do.`);
+Read the documentation's index (when there is one) and what you need of the above, then ${openingAnswer(owner, `where ${name} stands and what is open`)} Then wait for what ${owner} wants to do.`);
   return parts.join('\n\n');
 }
 

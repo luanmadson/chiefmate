@@ -7555,7 +7555,9 @@ test("the free terminal's first message: who it is, where, the rules that always
     '## You: Claude Code, working freely with Sam', 'No guard of Chiefmate checks your commands here', "Sam's own clone of Site: C:\\code\\site",
     '"Fix the menu" (paused at a safe point while this window is open', 'no run of the crew starts in Site', 'carries no trace of Chiefmate',
     'never goes into a public repository', "## The project's notes\nA site.", '## When the window closes',
+    'answer Sam briefly: where Site stands and what is open. The rules above on how to write to Sam, their layout included, hold for this answer too.',
   ]) assert.ok(site.includes(piece), piece);
+  assert.ok(!/short lines/.test(site), 'a fixed count of lines overrules the rules on form');
   assert.ok(!site.includes('running installation'));
   // Chiefmate itself: its installation folder, how to see how it is, and no change left there uncommitted.
   const own = terminalContext(terminalConfig, 'chiefmate', { dir: ROOT, chiefmate: true, crew: [] }, { cli: 'node C:/chiefmate/src/cli.mjs' });

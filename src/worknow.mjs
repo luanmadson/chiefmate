@@ -190,6 +190,13 @@ export function docsIndex(dir) {
 }
 
 /**
+ * What a session's opening asks of its first answer to the owner: short, about "what", and in the form the rules above
+ * it ask for writing to the owner. A fixed count of lines here, the last and narrowest order of the message, had won
+ * over those rules (an owner's own layout for the messages to them, say).
+ */
+export const openingAnswer = (owner, what = '') => `answer ${owner} briefly${what ? `: ${what}` : ''}. The rules above on how to write to ${owner}, their layout included, hold for this answer too.`;
+
+/**
  * The project's context, for the session's first message: who the agent is, where it works, the rules that still
  * hold, the personal documentation (its index first), the notes, the memory, the project's open matters (openMatters
  * in src/charge.mjs: the board, the deliveries waiting, the week's runs, the live sessions) and the subjects left open
@@ -235,10 +242,10 @@ ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detach
   parts.push(...memberSections(config, projectId, profile));
   parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions }));
   parts.push(where.about
-    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and answer ${owner} in at most five short lines.`
+    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and ${openingAnswer(owner)}`
     : fresh?.message ? `## Now\nRead the documentation's index (when there is one) and what you need of the above, then answer the message from ${owner} that comes right after this one.`
     : `## Now
-Read the documentation's index (when there is one) and what you need of the above, then answer ${owner} in at most five short lines: where the project stands and what is open. Then wait for what ${owner} wants to do.`);
+Read the documentation's index (when there is one) and what you need of the above, then ${openingAnswer(owner, 'where the project stands and what is open')} Then wait for what ${owner} wants to do.`);
   return parts.join('\n\n');
 }
 
