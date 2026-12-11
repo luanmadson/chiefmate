@@ -832,9 +832,12 @@ export const namesChiefmate = text => TRACE_COMMIT.test(String(text ?? ''));
  * What in the run's work names Chiefmate: commit messages and authors, file names and added lines. Only the run's own
  * work counts: commits already on a branch of origin (such as the main branch's, merged in during the run) and the
  * lines they brought are someone else's. "branch": a branch to read instead of the one checked out (a delivery in the
- * owner's clone, src/localpr.mjs).
+ * owner's clone, src/localpr.mjs). The base is fetched from origin first: in a clone not fetched for a while, the
+ * commits merged there since (someone else's, brought in when the run's branch went onto the newer base) would count as
+ * the run's own (CH-800); with origin out of reach, it goes on with what the clone has.
  */
 export async function traces(dir, base, branch = null) {
+  await run('git', ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], dir, { maxMinutes: 1 }).catch(() => null);
   const head = branch ? `refs/heads/${branch}` : 'HEAD';
   branch ??= await git(dir, 'branch', '--show-current');
   // The run's branch itself may already be on origin (a pull request that failed after the push).

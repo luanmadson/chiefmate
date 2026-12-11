@@ -16,13 +16,15 @@ export function kindOf(c) {
 }
 
 /**
- * The cards in the section's order: the urgent first, then by kind (a run's and a session's deliveries together), as
- * they came within each. { now, held }: "held" has no Approve now (a failed Approve, a conflict) and isn't counted.
+ * The cards in the section's order: the urgent first, then the newest first (the owner's ask, 11/12: an older card
+ * never above a new one of the same urgency); by kind (a run's and a session's deliveries together) when they came at
+ * the same time or carry no time. { now, held }: "held" has no Approve now (a failed Approve, a conflict) and isn't counted.
  */
 export function needsOrder(cards) {
   const deliveries = ['session-pr', 'delivery'];
   const rank = c => ORDER.indexOf(deliveries.includes(kindOf(c)) ? deliveries[0] : kindOf(c));
-  const sorted = [...cards].sort((a, b) => Number(b.level === 'urgent') - Number(a.level === 'urgent') || rank(a) - rank(b));
+  const when = c => Date.parse(c.created ?? c.at ?? '') || 0;
+  const sorted = [...cards].sort((a, b) => Number(b.level === 'urgent') - Number(a.level === 'urgent') || when(b) - when(a) || rank(a) - rank(b));
   return { now: sorted.filter(c => !c.hold), held: sorted.filter(c => c.hold) };
 }
 

@@ -2090,12 +2090,13 @@ const requestWhy = q => (q?.options?.length && (q.recommend || q.why)
   ? `<span class="request-why">${esc([q.recommend ? t('Recommends: {what}', { what: q.recommend }) : '', q.why ?? ''].filter(Boolean).join('. '))}</span>`
   : '');
 
-/** A request's buttons: a step's (requestButtons), "I did it" (Codex to sign in), or Allow and See (a session's permission). */
+/** A request's buttons: a step's (requestButtons), "I did it" (Codex to sign in), or Allow, Refuse and See (a session's permission). */
 function needsButtons(n, size, card = false) {
   if (n.kind === 'permission') {
     const see = `<a class="button secondary${size}" href="${esc(sessionHash({ id: n.session, project: n.project }))}">${esc(card ? t('Open the session') : t('See'))}</a>`;
+    const refuse = `<button type="button" class="button secondary${size}" data-needs-refuse="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('Refuse'))}</button>`;
     const allow = `<button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('Allow'))}</button>`;
-    return card ? allow + see : `<span class="compose-buttons">${see}${allow}</span>`;
+    return card ? allow + refuse + see : `<span class="compose-buttons">${see}${refuse}${allow}</span>`;
   }
   if (n.session) return `<button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('I did it'))}</button>`;
   return requestButtons(n.run, n, size);
@@ -2151,7 +2152,7 @@ function assistButton(i) {
 function attnNotice(i, brief = false) {
   const r = i.request;
   // an account's alarm or switch the manager handles (src/attention.mjs) says so: it comes after what needs the owner
-  const where = [i.manager ? t('The manager handles it') : '', r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? relative(i.at) : ''].filter(Boolean).join(' · ');
+  const where = [i.manager ? t('The manager handles it') : '', r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? cameWhen(i.at) : ''].filter(Boolean).join(' · ');
   const links = [
     r?.url ? `<a href="${esc(appPath(r.url) ?? r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '',
     r?.openError ? esc(r.openError) : '',
@@ -2828,11 +2829,16 @@ function outcomesHtml(rows, button, top = '', more = '') {
   return html || top || more ? `${top}<div class="opts">${html}${more}</div>` : '';
 }
 
+/** When something came: its time (with the day, before today) and how long ago ("21:25 · 5 minutes ago"). */
+function cameWhen(at, asked = false) {
+  const time = new Date(at).toDateString() === new Date(Date.now() + skew).toDateString() ? clockTime(at) : shortDate(at);
+  return `${time} · ${asked ? t('asked {when}', { when: relative(at) }) : relative(at)}`;
+}
 /** When a card came, brought up to date without drawing it again (agesNow). */
-const ageHtml = (at, asked = false) => (at ? `<time data-age="${esc(at)}"${asked ? ' data-asked' : ''} title="${esc(shortDate(at))}">${esc(asked ? t('asked {when}', { when: relative(at) }) : relative(at))}</time>` : '');
+const ageHtml = (at, asked = false) => (at ? `<time data-age="${esc(at)}"${asked ? ' data-asked' : ''} title="${esc(shortDate(at))}">${esc(cameWhen(at, asked))}</time>` : '');
 function agesNow(box) {
   for (const x of box.querySelectorAll('[data-age]')) {
-    const text = 'asked' in x.dataset ? t('asked {when}', { when: relative(x.dataset.age) }) : relative(x.dataset.age);
+    const text = cameWhen(x.dataset.age, 'asked' in x.dataset);
     if (x.textContent !== text) x.textContent = text;
   }
 }
@@ -10084,7 +10090,7 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', menuKey, true); // Escape and the arrows in an open menu (ui/choose.js)
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-needs-refuse],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -10278,6 +10284,9 @@ document.addEventListener('click', async event => {
       if (r?.logged) showUndo(r.logged, sent ? t('answered "{answer}"', { answer: sent }) : t('marked as done'), firstLine(r.what ?? ''));
       else toast(sent ? t('Answer sent: {answer}. The crew goes on.', { answer: sent }) : t('Marked as done. The crew goes on.'));
       if (selectedRun === target.dataset.needsDone) await refreshDetail(true);
+    } else if (target.dataset.needsRefuse) {
+      await api('/api/session/permission', { id: target.dataset.needsRefuse, request: target.dataset.request, allow: false });
+      toast(t('Refused. Tell the agent what to do instead, if you like.'));
     } else if (target.dataset.needsSession) {
       const permission = (state.needs ?? []).some(n => n.id === target.dataset.request && n.kind === 'permission');
       await api('/api/needs-you/done', { session: target.dataset.needsSession, id: target.dataset.request });
