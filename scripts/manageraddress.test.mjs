@@ -268,3 +268,15 @@ test("Claude Code's rules as Chiefmate reads them: words, quotes and patterns", 
   assert.ok(ruleCovers('Bash(gh api* -X*)', 'gh api x "-X" POST') && ruleCovers('Bash(gh api* -X*)', 'gh api -XPOST x') && !ruleCovers('Bash(gh api* -X*)', 'gh api repos/o/my-Xy'));
   assert.ok(ruleCovers('Bash', 'anything') && !ruleCovers('Read', 'gh pr view 1'));
 });
+
+test("a send in a live session: the app's card is the owner's yes, asked once for the whole send; a permission already given asks in the conversation", () => {
+  const config = { owner: 'Lia', language: 'en', projects: { acme: { name: 'Acme', about: 'A made-up shop.' } } };
+  const fresh = sessions.appInstructions(config, { id: 's-acme', project: 'acme', tool: 'claude' }, { servers: {} });
+  assert.match(fresh, /on a card that shows the command: that card is Lia's yes/);
+  assert.match(fresh, /don't ask for it in the conversation first/);
+  assert.match(fresh, /every part of one send in a single command/);
+  assert.match(fresh, /without asking Lia to tell you/);
+  assert.ok(!fresh.includes('already allowed'), 'with nothing allowed yet, nothing is said of it');
+  const given = sessions.appInstructions(config, { id: 's-acme', project: 'acme', tool: 'claude', allowed: ['Bash(git push:*)', 'Bash(gh pr edit:*)'] }, { servers: {} });
+  assert.match(given, /In this session Lia already allowed "git push", "gh pr edit": those run with no card, so before one of them sends something Lia has not seen in this conversation, show it and wait for their yes here\./);
+});
