@@ -148,7 +148,7 @@ export function noteAccepted(id, accepted, config) {
   saveRun(run);
   if (accepted?.how === 'comment') {
     const name = config?.projects?.[run.project]?.name ?? run.project;
-    reportEvent('pr_accepted', `Read from the closing of ${run.pullRequest} (run ${run.id} "${clip(run.title, 120)}", project ${name}): @${accepted.by} took it in through their own flow, merge ${accepted.commit}: "${accepted.said}". Until that commit is in GitHub's main, its card says it was accepted and is still outside it; then it is merged. If that reading is wrong: node src/cli.mjs pr-accepted ${run.pullRequest} --not, or --commit <sha> for another merge.`, { config });
+    reportEvent('pr_accepted', `Read from the closing of ${run.pullRequest} (run ${run.id} "${clip(run.title, 120)}", project ${name}): @${accepted.by} took it in through their own flow, merge ${accepted.commit}: "${accepted.said}". Until that commit is in GitHub's main, its card says it was accepted and is still outside it; then it is merged. If that reading is wrong: node src/cli.mjs pr-accepted ${run.pullRequest} --not, or --commit <sha> for another merge.`, { config, project: run.project });
   }
   return run;
 }
@@ -325,7 +325,7 @@ export function waitsRead(url, state, ids, config) {
     const about = `run ${run.id} "${clip(run.title, 120)}" (project ${name}, branch ${run.branch})`;
     reportEvent('send_unblocked', state === 'merged'
       ? `${url}, which the send of ${about} waited for, is in its base on GitHub. Bring the delivery up to date with it, then write its preview: node src/cli.mjs open-pr ${run.id} --title "<title>" --body-file <file.md> --dry-run. From that preview on, the send is the owner's.`
-      : `${url}, which the send of ${about} waits for, was closed on GitHub without going in. Decide what the send waits for now: node src/cli.mjs pr-wait ${run.id} --clear, or pr-accepted ${url} --commit <sha> if the reviewer took it in.`, { config });
+      : `${url}, which the send of ${about} waits for, was closed on GitHub without going in. Decide what the send waits for now: node src/cli.mjs pr-wait ${run.id} --clear, or pr-accepted ${url} --commit <sha> if the reviewer took it in.`, { config, project: run.project });
   }
 }
 

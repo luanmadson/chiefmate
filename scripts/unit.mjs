@@ -9591,3 +9591,21 @@ test("the owner at work live on a project hears of its events at once, and the m
   assert.equal(notes[0].notice, true, 'its agent reads it at its next turn');
   assert.deepEqual(liveAnswer([{ from: 'chiefmate', events: [{ ...live, live: undefined }] }], 'Nothing live.'), []);
 });
+
+test("every event about a project's run, card, item or pull request passes its project, so the owner at work on it live hears of it", () => {
+  // Left out: the events with no project of their own (the computer, the accounts, the update, the autopilot across
+  // projects, the manager's own), and the ones a live session sends itself (its requests), which go now anyway.
+  const without = new Set(['power', 'update_blocked', 'update_installed', 'focus', 'quarantine', 'defect', 'watchdog', 'account_signin', 'account_identity', 'owner_working', 'session_ended', 'reminder', 'away', 'back', 'question_closed', 'lead_forward', 'push_allowed', 'cleanup_allowed', 'idle', 'autopilot_report', 'owner_request', 'needs_you']);
+  const missing = [];
+  for (const file of readdirSync('src').filter(n => n.endsWith('.mjs') && n !== 'news.mjs')) {
+    const text = readFileSync(path.join('src', file), 'utf8');
+    for (const m of text.matchAll(/reportEvent\('([a-z_]+)'/g)) {
+      if (without.has(m[1])) continue;
+      // the call's options: up to its end, the first ");" at the end of a line
+      const rest = text.slice(m.index);
+      const end = rest.search(/\);\s*(\r?\n|$)/);
+      if (!/\bproject\b(: |,| \})/.test(rest.slice(0, end))) missing.push(`${file}: ${m[1]}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});

@@ -322,15 +322,15 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
     for (const o of fresh) prSettled(item.project, { url: o.url }, o.state);
     if (item.status === 'done') {
       itemChanged(before, item, 'outside');
-      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: the pull request it names, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config });
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: the pull request it names, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config, project: item.project });
     } else if (merged.length) {
       // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work. With a run of
       // its own, the item follows that run.
       const why = item.run ? ` (it follows its run, ${item.run})` : '';
-      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}. Its status stays as it was${why}: see whether it is done.`, { routine: true, config });
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}. Its status stays as it was${why}: see whether it is done.`, { routine: true, config, project: item.project });
     }
     if (closed.length) {
-      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${closed.map(o => `${o.url}, closed on GitHub without merging${on(o)}`).join('; ')}. Its status stays as it was: see whether it still applies (update it, discard it or link it to the pull request that carries the work).`, { routine: true, config });
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${closed.map(o => `${o.url}, closed on GitHub without merging${on(o)}`).join('; ')}. Its status stays as it was: see whether it still applies (update it, discard it or link it to the pull request that carries the work).`, { routine: true, config, project: item.project });
     }
   }
   return told.map(x => x.item);
@@ -615,7 +615,7 @@ export function proposeItem({ project, title, summary, agent, priority, matter, 
   board.next = Math.max(board.next, item.id) + 1;
   saveBoard(board);
   if (item.proposed_by !== 'manager') {
-    reportEvent('plan_proposed', `New proposal on the planning board: #${item.id} ${item.project}: "${item.title}" (proposed by ${item.proposed_by}${item.proposed_run ? ` in run ${item.proposed_run}` : ''}${item.agent ? `, suggested agent ${item.agent}` : ''}, ${item.priority} priority)${item.description ? `. ${clip(item.description, 200)}` : ''}`, { routine: item.priority === 'low' });
+    reportEvent('plan_proposed', `New proposal on the planning board: #${item.id} ${item.project}: "${item.title}" (proposed by ${item.proposed_by}${item.proposed_run ? ` in run ${item.proposed_run}` : ''}${item.agent ? `, suggested agent ${item.agent}` : ''}, ${item.priority} priority)${item.description ? `. ${clip(item.description, 200)}` : ''}`, { routine: item.priority === 'low', project: item.project });
   }
   return item;
 }
