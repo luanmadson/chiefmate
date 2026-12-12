@@ -112,6 +112,27 @@ export function requestAddress(url, config = loadConfig()) {
   return `http://127.0.0.1:${port}/api/files/raw?${new URLSearchParams({ path: file.replace(/\\/g, '/') })}`;
 }
 
+/**
+ * How an agent gives the owner a file of this computer, for the instructions of the live sessions, the agent in charge
+ * and the steps: the app's own link to it (as requestAddress writes it), which opens wherever the owner opened the app,
+ * and the files of the project the owner gives back by attaching them to a conversation ("returns", src/returns.mjs).
+ * Defects: an agent told the owner, away from home, that Chiefmate couldn't send a file and to fetch it on GitHub, and
+ * offered to put a returned file in place by hand.
+ */
+export function fileRule(config, projectId = null) {
+  const owner = config.owner || 'the owner';
+  const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
+  const link = `http://127.0.0.1:${port}/api/files/raw?path=`;
+  const lines = [`To give ${owner} a file of this computer (a document, a PDF, an image: they may be away, on their phone), write its link: ${link}<its full path, with forward slashes and each space as %20>, as in ${link}C:/Users/me/Documents/Book/Main%20draft.docx. The app opens it from wherever ${owner} opened it, the remote access on a phone too, for the files of the project's folders (${owner}'s clone, the crew's working copy), the libraries and the folders of the app's file viewer. Never tell ${owner} that Chiefmate can't send a file, nor ask them to fetch it on GitHub.`];
+  const returns = projectId ? config.projects?.[projectId]?.returns : null;
+  const files = (Array.isArray(returns?.files) ? returns.files : []).filter(f => typeof f === 'string' && f.trim());
+  if (files.length) {
+    const branch = typeof returns.branch === 'string' && returns.branch ? returns.branch : 'main';
+    lines.push(`Files of this project ${owner} edits elsewhere and gives back: ${files.map(f => `\`${f}\``).join(', ')}. Give ${owner} the link to one; when they attach an edited copy to any conversation of the app, with the file's name, Chiefmate sends it by itself to the branch ${branch} on GitHub (beside the file, under another name, when the file changed meanwhile). Don't put it in place by hand, nor suggest another way (OneDrive, e-mail).`);
+  }
+  return lines.join('\n');
+}
+
 /** Records a request from a step and lets the owner know. Returns the request, with the longest wait. */
 export async function askOwner({ run: runId, step, what, url, wait = false, check = null, options = null, recommend = null, why = null }) {
   const text = String(what ?? '').trim();

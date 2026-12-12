@@ -332,6 +332,7 @@ export async function terminalSummary(config, session, talk, ask) {
 Done: <what was done, one to three sentences, with the commits and files that matter>
 Decided: <what ${owner} decided, one or two sentences, or "none">
 Open: <what was left open or still to decide, one to three sentences, or "none">
+Take every fact (commits, pull requests, branches, files) only from the session below: name none it doesn't name.
 
 ${facts}
 

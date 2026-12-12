@@ -2,10 +2,11 @@
 // ("What was done", "What changes for you", "Needs you?"). Titles, summaries and a run's final summary come from the
 // lightest model ("quick_model", Haiku by default: one short call, no tools), with the instruction's first sentence
 // (or the steps' own summaries) when it is off or fails.
+import os from 'node:os';
 import path from 'node:path';
 import { runClaude } from './claude.mjs';
 import { t } from './i18n.mjs';
-import { clip, DATA, ensureDir, languageName } from './util.mjs';
+import { clip, ensureDir, languageName } from './util.mjs';
 
 export const TITLE_MAX = 60;
 
@@ -42,6 +43,13 @@ export function shortSummary(text) {
   return clip(out, 220);
 }
 
+/**
+ * Where the short calls run: a folder of the system's temporary files, outside any git repository. In Chiefmate's own
+ * folder (data/quick), Claude Code gave the model Chiefmate's latest commits, and a session's summary of another project
+ * named one of them as that project's last commit.
+ */
+export const quickFolder = (temp = os.tmpdir()) => path.join(temp, 'chiefmate-quick');
+
 // The short calls go one at a time: a burst of new (or old) runs never starts many processes at once.
 let chain = Promise.resolve();
 
@@ -51,7 +59,7 @@ export function askQuick(prompt, config) {
   if (!model) return Promise.resolve(null);
   const call = async () => {
     const r = await runClaude({
-      dir: ensureDir(path.join(DATA, 'quick')), prompt, model, noTools: true, tools: [], disallowed: [], maxMinutes: 2,
+      dir: ensureDir(quickFolder()), prompt, model, noTools: true, tools: [], disallowed: [], maxMinutes: 2,
       attribution: config.attribution !== false,
     }).promise;
     return r.ok && r.text.trim() ? r.text.trim() : null;

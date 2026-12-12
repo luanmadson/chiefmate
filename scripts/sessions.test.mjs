@@ -176,3 +176,24 @@ test('what no permission in the app would release is a note, once, never a card:
   await turn(s.id, 'Go on.');
   assert.ok(turnsOf(s.id).at(-1).prompt.includes('no permission given in the app releases it'), "the agent is not told that the app can't release it");
 });
+
+// ---------- The opening and the standing instructions ----------
+
+test("an opening that asks nothing ends saying so (defect: the agent answered with a question in the owner's words, then took it as the owner's)", () => {
+  const config = { owner: 'Lia', language: 'en', projects: { site: { name: 'Site', about: 'A site.', local_clone: work } } };
+  const { prompt } = sessions.planSession(config, 'project-site-claude');
+  assert.ok(prompt.blocksGiven);
+  assert.ok(prompt.text.endsWith(sessions.waitLine(config)), prompt.text);
+  assert.match(sessions.waitLine(config), /answer only that you are ready, in one short line, and wait for theirs\. Never write a message in Lia's place, nor guess what they will ask\.$/);
+  // A prompt written in the app, or a profile of the settings, keeps its own end.
+  assert.equal(sessions.planSession(config, 'project-site-claude', { prompt: 'Review the page.' }).prompt.text, 'Review the page.');
+  const told = { ...config, sessions: { review: { project: 'site', tool: 'claude', instructions: 'Review the home page.' } } };
+  assert.ok(!sessions.planSession(told, 'review').prompt.text.includes('## Now'));
+});
+
+test("a live session's standing instructions say how to give the owner a file of this computer", () => {
+  const config = { owner: 'Lia', port: 4747, projects: { book: { name: 'Book', returns: { files: ['Main.docx'] } } } };
+  const text = sessions.managerSystem(config, { id: 's-book', project: 'book' });
+  assert.ok(text.includes('## Files for Lia\n\nTo give Lia a file of this computer') && text.includes('`Main.docx`'), text);
+  assert.ok(!sessions.managerSystem(config, { id: 's-none', project: null }).includes('gives back'));
+});

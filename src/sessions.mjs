@@ -20,6 +20,7 @@ import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, tak
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
 import { checkBeforeStating, commandParts, commandWords, GH_API_WRITES, GH_READS, GH_WRITES, ruleCovers } from './ghrules.mjs';
+import { fileRule } from './needs.mjs';
 import { loadConfig } from './config.mjs';
 import { cancelConsults, consultable, consultAddress, consulting, consultNewsText } from './consult.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -252,9 +253,10 @@ export function managerAddress(config, id, { project = null, member = null } = {
  * The manager's address as the session's instructions carry it on every turn (Claude Code's appended system prompt,
  * Codex's developer instructions), with the rule to check where work stands before stating it (checkBeforeStating):
  * Claude Code records them on the first turn and renders them again after each summary of the conversation, so they
- * hold for the whole session. The agent in charge has its own (chargeSystem).
+ * hold for the whole session; and how to give the owner a file of this computer (fileRule, src/needs.mjs). The agent in
+ * charge has its own (chargeSystem).
  */
-export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}\n\n${checkBeforeStating(config.owner || 'the owner')}`;
+export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}\n\n${checkBeforeStating(config.owner || 'the owner')}\n\n## Files for ${config.owner || 'the owner'}\n\n${fileRule(config, session.project ?? null)}`;
 
 /** The first message's line on the manager: the command, and where the rest is (managerSystem), said once. */
 export function managerPointer(config, id) {
@@ -344,8 +346,17 @@ export function planSession(config, profileId, { prompt: written = null } = {}) 
   // The conversation with the agent in charge starts with the owner's first message: its role comes every turn.
   if (profile.charge) return { profile, folder, prompt: { text: `# ${profile.name}`, blocks: [], missing: [], unresolved: [], blocksGiven: false } };
   const prompt = text ? { text, blocks: [], missing: [], unresolved: [], blocksGiven: true, written: true } : sessionPrompt(config, profile, folder);
+  // An automatic profile's opening (the project's context, its blocks) asks nothing, and says so: one had its agent
+  // answer with a question in the owner's words, then take it as the owner's. A profile of the settings keeps its own.
+  if (!text && profile.auto && prompt.blocksGiven) prompt.text = `${prompt.text}\n\n${waitLine(config)}`;
   return { profile, folder, prompt };
 }
+
+/** The end of a session's first message that asks nothing: the agent says it is ready and waits for the owner. */
+export const waitLine = config => {
+  const owner = config.owner || 'the owner';
+  return `## Now\nThis opening asks nothing. With no message from ${owner} after it, answer only that you are ready, in one short line, and wait for theirs. Never write a message in ${owner}'s place, nor guess what they will ask.`;
+};
 
 /**
  * What a "Work now" session would open (src/worknow.mjs): its profile, the folder chosen (the owner's clone or a
