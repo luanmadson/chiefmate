@@ -1,4 +1,4 @@
-// Tests of the crew's memory in five drawers (src/memory.mjs): the owner's decisions (for every project or one), the
+// Tests of the crew's memory in five drawers (src/memory.mjs): the owner's decisions (for every project, one or several), the
 // project's technical notes, the agent's craft, its pitfalls and its fronts of work; an agent says only what changed, each
 // line goes to its drawer with the date, what it drops or closes goes to the archive, and a memory given back whole (the
 // old form) only adds what no drawer has. Everything is made up, in its own data folder: CHIEFMATE_DATA when given, else
@@ -59,6 +59,25 @@ test('memory: the decisions a project reads are those for every project and its 
   assert.doesNotMatch(readDecisions('shop'), /banner stays blue/);
   assert.doesNotMatch(readDecisions('site'), /only books/);
   assert.equal(readDecisions(null).split('\n').length, 3, 'all of them, with no project');
+});
+
+test('memory: a decision for several projects holds in each of them and in no other', () => {
+  addDecision('Mira: "prices in reais"', { project: ['shop', 'site'], by: 'manager', at });
+  addDecision('Mira: "no ads"', { project: 'site, blog', by: 'manager', at });
+  addDecision('Mira: "explain in plain words"', { project: ['shop', 'all'], by: 'manager', at });
+  const lines = readDecisions(null).split('\n');
+  const prices = lines.find(l => l.includes('prices in reais'));
+  assert.equal(prices, '- 2026-12-12 [shop, site] Mira: "prices in reais" (manager)');
+  assert.deepEqual(memory.scopesOf(prices), ['shop', 'site']);
+  assert.match(lines.find(l => l.includes('plain words')), /\[all\]/, '"all" among the projects is every project');
+  assert.match(readDecisions('shop'), /prices in reais/);
+  assert.match(readDecisions('site'), /prices in reais/);
+  assert.match(readDecisions('blog'), /no ads/);
+  assert.doesNotMatch(readDecisions('blog'), /prices in reais/);
+  assert.doesNotMatch(readDecisions('other'), /prices in reais|no ads/);
+  assert.equal(memory.holdsIn('- 2026-12-01 [shop,site] x', 'site'), true, 'with or without the space');
+  assert.equal(memory.holdsIn('- a line with no scope', 'other'), true, 'with no scope, everywhere');
+  assert.equal(memory.holdsIn('- [shopping] x', 'shop'), false, 'a whole id, never a part of one');
 });
 
 test('memory: a front is replaced by its name, closed to the archive, and what matches nothing is said', () => {

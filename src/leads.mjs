@@ -52,7 +52,7 @@ export function saveMemory(projectId, text) {
 
 /**
  * In a project with no team lead, the manager keeps the project's memory: the lasting decisions and facts of the project
- * (what the owner decided, what was tried and failed, where things are), one dated line each, appended with
+ * (what the owner decided, what was tried and failed, where things are), one dated line each, kept whole, appended with
  * `project-memory add`. Every step of the project reads it, whole: no ceiling (past AGENT_TEXT_MAX, counted with each
  * agent's texts, the daily check names it to the owner, src/dailycheck.mjs). { added, chars }.
  */
@@ -61,7 +61,7 @@ export function addMemoryLine(projectId, text, { source = null, at = new Date() 
   if (!what) throw new Error('What should the project remember?');
   const before = readMemory(projectId);
   if (before.split('\n').some(l => l.includes(what))) return { added: false, chars: before.length };
-  const line = `- ${at.toISOString().slice(0, 10)} ${clip(what, 400)}${source ? ` (${clip(String(source).replace(/\s+/g, ' ').trim(), 120)})` : ''}`;
+  const line = `- ${at.toISOString().slice(0, 10)} ${what}${source ? ` (${clip(String(source).replace(/\s+/g, ' ').trim(), 120)})` : ''}`;
   const body = before ? `${before}\n${line}` : line;
   saveMemory(projectId, body);
   return { added: true, chars: body.length };

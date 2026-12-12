@@ -306,7 +306,7 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs project-memory <project> | add <project> "<fact>" [--source ".."] | remove <project> <n>
                                                 the technical notes of a project (its memory): its lasting facts, one
                                                 dated line each; every step and live session of it reads them
-  node src/cli.mjs decisions [--project <id>] | decision add "<decision>" [--project <id>] [--source ".."] | decision remove <n>
+  node src/cli.mjs decisions [--project <id>] | decision add "<decision>" [--project <id>[,<id>...]] [--source ".."] | decision remove <n>
                                                 the owner's decisions, with the date and their words: for every project,
                                                 or one with --project; every crew member reads those that hold for it
   node src/cli.mjs check                         the daily check now: what has been left standing and asks for your
@@ -2456,11 +2456,13 @@ async function main() {
       const config = loadConfig();
       const [first, ...more] = words();
       const action = ['add', 'remove'].includes(first) ? first : 'list';
-      const project = option('--project');
-      if (project && !config.projects?.[project]) throw new Error(`Unknown project: ${project}`);
+      // --project names one project or several, comma-separated: a decision that holds in some projects only.
+      const projects = (option('--project') ?? '').split(',').map(s => s.trim()).filter(Boolean);
+      const unknown = projects.filter(p => !config.projects?.[p]);
+      if (unknown.length) throw new Error(`Unknown project: ${unknown.join(', ')}`);
       if (action === 'list') {
         const lines = memory.readDecisions(null).split('\n').filter(l => l.trim());
-        const shown = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !project || ['all', project].includes(memory.scopeOf(l)));
+        const shown = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !projects.length || projects.some(p => memory.holdsIn(l, p)));
         console.log(shown.map(([n, l]) => `${String(n).padStart(3)}. ${l}`).join('\n') || 'No decision recorded yet.');
         return;
       }
@@ -2472,10 +2474,10 @@ async function main() {
         console.log(`To the archive: ${gone}`);
         return;
       }
-      if (!more.join(' ').trim()) throw new Error('Use: node src/cli.mjs decision add "<the decision, with the owner\'s words>" [--project <id>] [--source "<where from>"]');
+      if (!more.join(' ').trim()) throw new Error('Use: node src/cli.mjs decision add "<the decision, with the owner\'s words>" [--project <id>[,<id>...]] [--source "<where from>"]');
       const source = option('--source');
-      const r = memory.addDecision(more.join(' '), { project: project ?? 'all', by: source ? `${by}, ${source}` : by });
-      console.log(r.added ? `Recorded for ${project ?? 'every project'}: every crew member there reads it.` : 'That decision is already recorded.');
+      const r = memory.addDecision(more.join(' '), { project: projects.length ? projects : 'all', by: source ? `${by}, ${source}` : by });
+      console.log(r.added ? `Recorded for ${projects.join(', ') || 'every project'}: every crew member there reads it.` : 'That decision is already recorded.');
       return;
     }
     case 'check': {
