@@ -80,3 +80,11 @@ test("the manager's own final review of a run adds to the project's memory; no o
     assert.equal(reviewKeepsMemory('shop', () => ({ ...run, review }), env), false, JSON.stringify(review));
   }
 });
+
+test("a fact for the project's memory is kept whole, however long (nothing of the memory is cut)", async () => {
+  const { addMemoryLine, readMemory } = await import('../src/leads.mjs');
+  const fact = `Riffdex in maintenance: fixes only, new features only on the owner's word. ${'This replaces the earlier rule. '.repeat(20)}End of the fact.`;
+  assert.ok(fact.length > 600);
+  assert.equal(addMemoryLine('whole', fact, { source: 'owner, 11/12', at: new Date('2026-12-11T12:00:00Z') }).added, true);
+  assert.equal(readMemory('whole'), `- 2026-12-11 ${fact.trim()} (owner, 11/12)`);
+});

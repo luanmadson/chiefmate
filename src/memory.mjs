@@ -55,21 +55,33 @@ const holds = (text, line) => {
 // ---------- 1. The owner's decisions ----------
 
 const SCOPE = /^[-*•]\s*(?:\d{4}-\d{2}-\d{2}\s+)?\[([^\]]+)\]/;
-/** Where a decision holds: "all" or a project's id (a line with no scope holds everywhere). */
+/** Where a decision holds, as written: "all", a project's id, or several, comma-separated (a line with no scope holds everywhere). */
 export const scopeOf = line => (SCOPE.exec(String(line ?? '').trim())?.[1] ?? 'all').trim();
+/** The projects a decision holds in, one each: ["all"], or the ids of its scope ("[shop, site]" gives both). */
+export const scopesOf = line => {
+  const ids = scopeOf(line).split(',').map(s => s.trim()).filter(Boolean);
+  return ids.length ? ids : ['all'];
+};
+/** Whether a decision holds in a project: one for every project does, and one that names it among its projects. */
+export const holdsIn = (line, projectId) => scopesOf(line).some(s => s === 'all' || s === projectId);
 
-/** The owner's decisions that hold in a project (those for every project and its own), oldest first; all of them with no project. */
+/** The owner's decisions that hold in a project (those for every project and those naming it), oldest first; all of them with no project. */
 export function readDecisions(projectId = null) {
   return readText(decisionsFile()).split('\n').filter(l => l.trim())
-    .filter(l => !projectId || ['all', projectId].includes(scopeOf(l))).join('\n');
+    .filter(l => !projectId || holdsIn(l, projectId)).join('\n');
 }
 
-/** Records a decision of the owner's: "- <date> [<project or all>] <what> (<who recorded it>)". { added, chars }. */
+/**
+ * Records a decision of the owner's: "- <date> [<project, several comma-separated, or all>] <what> (<who recorded it>)";
+ * `project` is an id, several (a list, or comma-separated) or "all". { added, chars }.
+ */
 export function addDecision(text, { project = 'all', by = null, at = new Date() } = {}) {
   const what = String(text ?? '').replace(/\s+/g, ' ').trim();
   const before = readText(decisionsFile());
   if (!what || holds(before, what)) return { added: false, chars: before.length };
-  const line = `- ${day(at)} [${project || 'all'}] ${what}${by ? ` (${String(by).replace(/\s+/g, ' ').trim()})` : ''}`;
+  const ids = [project ?? 'all'].flat().flatMap(p => String(p).split(',')).map(s => s.trim()).filter(Boolean);
+  const scope = !ids.length || ids.includes('all') ? 'all' : [...new Set(ids)].join(', ');
+  const line = `- ${day(at)} [${scope}] ${what}${by ? ` (${String(by).replace(/\s+/g, ' ').trim()})` : ''}`;
   const body = before ? `${before}\n${line}` : line;
   writeText(decisionsFile(), body);
   return { added: true, chars: body.length };
@@ -243,7 +255,7 @@ function dropLine(words, { key, projectId, at, by }) {
   const wanted = norm(words);
   if (wanted.length < 8) return null;
   const find = test => files.flatMap(([drawer, file]) => readText(file).split('\n').map((l, i) => ({ drawer, file, i, l }))
-    .filter(x => x.l.trim() && !x.l.trim().startsWith('#') && (drawer !== 'decisions' || ['all', projectId].includes(scopeOf(x.l))) && test(norm(x.l))));
+    .filter(x => x.l.trim() && !x.l.trim().startsWith('#') && (drawer !== 'decisions' || holdsIn(x.l, projectId)) && test(norm(x.l))));
   let found = find(n => n.startsWith(wanted));
   if (!found.length) found = find(n => n.includes(wanted));
   if (found.length !== 1) return null;
