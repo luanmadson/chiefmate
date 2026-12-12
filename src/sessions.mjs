@@ -41,6 +41,7 @@ import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
+import { memoryChangeWords } from './memory.mjs';
 import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
@@ -1186,11 +1187,15 @@ function projectNotices(config, session, turn) {
   }
 }
 
-/** What a "Work now" agent says: its text, with its memory of the project saved at once (keepWorkMemory, src/worknow.mjs). */
+/** What a "Work now" agent says: its text, with what changed in its memory put in its drawers at once (keepWorkMemory, src/worknow.mjs). */
 function workSays(id, session, text, config) {
   const kept = keepWorkMemory(config, session, text);
   if (kept.text.trim()) remember(id, { kind: 'say', text: kept.text });
-  if (kept.saved) note(id, t('{agent} updated its memory of this project', { agent: session.memberName ?? session.member }));
+  if (kept.saved) {
+    const changes = memoryChangeWords(kept.saved);
+    const agent = session.memberName ?? session.member;
+    note(id, changes ? t('{agent} updated its memory: {changes}', { agent, changes }) : t('{agent} sent its memory: nothing new in it', { agent }));
+  }
   if (kept.error) note(id, t("Couldn't save the agent's memory: {error}", { error: kept.error }), { error: true });
 }
 

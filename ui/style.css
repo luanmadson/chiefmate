@@ -2157,6 +2157,18 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .context-member { margin-top: 16px; }
 .context-member h3 { margin: 0; font-size: 1.154rem; color: var(--strong); }
 .context-member h3 .hint { font-size: 0.923rem; font-weight: 400; margin-left: 8px; }
+/* The map at the top of a member's context: four groups, each part with its size and who changes it. */
+.context-map { margin: 12px 0 4px; }
+.context-map-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0; border: 1px solid var(--line-strong); }
+.context-map-group { padding: 10px 12px; border-right: 1px solid var(--line); }
+.context-map-group:last-child { border-right: 0; }
+.context-map-group > .hint { margin: 2px 0 8px; }
+.context-map-group ul { list-style: none; margin: 0; padding: 0; }
+.context-map-group li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; padding: 5px 0; border-top: 1px solid var(--line); }
+.context-map-name { color: var(--strong); }
+.context-map-who { grid-column: 1 / -1; font-size: 0.846rem; color: var(--muted); }
+.context-map-live { margin: 8px 0 0; max-width: 900px; }
+.context-detail-label { margin-top: 18px; }
 .context-heading { display: flex; justify-content: space-between; gap: 12px; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line-strong); font-size: 0.808rem; font-weight: 600; color: var(--muted); }
 .context-heading .num { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .context-part { border-bottom: 1px solid var(--line); }

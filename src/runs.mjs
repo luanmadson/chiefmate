@@ -8,7 +8,8 @@ import path from 'node:path';
 import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
-import { addAgentLesson, agentKey, agentMemoryLines, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines, saveAgentMemory, takeAgentMemory } from './agents.mjs';
+import { addAgentLesson, agentKey, memoryOn } from './agents.mjs';
+import { applyMemory, memoryChangeWords, ownMemoryLines, readDecisions, takeMemoryBlock } from './memory.mjs';
 import { compactEnv, compactWindow, contextWindow, NETWORK_ERROR, runClaude, signInBeforeStep } from './claude.mjs';
 import { closingState, closingTurn, closingWatch } from './compaction.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
@@ -1125,6 +1126,14 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   // crew, the memory to read, the lead's latest answers and whom they answer to.
   const lead = agents?.[LEAD] ?? null;
   const memorySource = `data/projects/${run.project}/memory.md`;
+  const keeper = memoryKeeper(config, run, step, finalReview);
+  // The owner's decisions that hold in this project (src/memory.mjs, the first drawer): every step and review reads them.
+  const decisions = readDecisions(run.project);
+  if (decisions) {
+    const owner = config.owner || 'the owner';
+    add('decisions', 'data/owner-decisions.md', ['', `## ${owner}'s decisions (recorded with the date and ${owner}'s own words; for the whole crew)`, decisions, '',
+      finalReview ? 'Check the work against them too.' : 'Follow them: where one disagrees with an older text, the newest decision holds.']);
+  }
   if (lead && step.agent === LEAD) {
     const inbox = openInbox(run.project);
     const lines = leadLines({ run, step, agents, memory: readMemory(run.project), base, project, owner: config.owner || 'the owner', lang: prLanguage, inbox });
@@ -1134,22 +1143,18 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   } else if (lead && !finalReview) {
     add('memory', memorySource, memberLines({ run, step, lead, memory: readMemory(run.project), answers: answerLines(run.project, lead) }));
   } else if (!lead) {
-    // With no team lead, the manager keeps it (cli.mjs project-memory add): every step and review of the project reads it.
+    // With no team lead, the project's memory is its technical notes (src/memory.mjs, the second drawer): every step and
+    // review of the project reads them; the crew adds to them from its memory block, the manager with project-memory add.
     const memory = readMemory(run.project);
     if (memory) {
-      add('memory', memorySource, ['', '## Project memory (the lasting decisions and facts of this project, kept by the manager; read only)', memory, '',
-        finalReview ? 'Check the work against it too. Record what the project should remember from this run: node src/cli.mjs project-memory add <project> "<decision>" --source "run <id>".' : "Follow it. If you learn something lasting about the project (a decision of the owner's, a pitfall, where something is), say it in your report: the manager records it."]);
+      add('memory', memorySource, ['', `## The technical notes of ${project.name ?? run.project} (the project's memory: for everyone working on it)`, memory, '',
+        finalReview ? 'Check the work against them too. Record what the project should remember from this run: node src/cli.mjs project-memory add <project> "<fact>" --source "run <id>".'
+          : keeper ? 'Follow them. What you learn that anyone working on the project needs goes in your memory block below, as a "note:".'
+            : "Follow them. If you learn something lasting about the project (a pitfall, where something is), say it in your report: the manager records it."]);
     }
   }
-  // Each crew member's own memory in this project (src/agents.mjs): read here, returned updated at the end of its step.
-  const keeper = memoryKeeper(config, run, step, finalReview);
-  if (keeper) {
-    const memory = readAgentMemory(keeper, run.project);
-    add('agent-memory', `data/agents/${keeper}/memory/${run.project}.md`, agentMemoryLines({
-      memory, name: agents?.[step.agent]?.name ?? step.agent, projectName: project.name ?? run.project,
-      lessons: readAgentLessons(keeper, run.project), dropped: readDroppedLines(keeper, run.project, { memory }),
-    }));
-  }
+  // Each crew member's own drawers in this project (src/memory.mjs): read here; what changed in them comes back at the end of its step.
+  if (keeper) add('agent-memory', `data/agents/${keeper}/memory/${run.project}.md`, ownMemoryLines(config, { key: keeper, projectId: run.project, name: agents?.[step.agent]?.name ?? step.agent }));
   if (project.playbook && run.kind === 'mission') {
     add('playbook', `projects.${run.project}.playbook`, ['', `This mission's playbook is \`${project.playbook}\`. Read it before you start: your step is the part of it that "Your part" says, the other steps do theirs.`]);
   }
@@ -1899,18 +1904,18 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const cleared = file => logAction(l, { type: 'action', text: clearedLine(file) });
   const lost = !waitUntil && !l.cancelRequest && !r.canceled ? await lostFile(writtenSuspects(writes, commands, dir), { cleared }).catch(() => null) : null;
   if (lost) return quarantined(lost);
-  // The memory a crew member returned at the end of its last message (src/agents.mjs): saved once its step is done,
-  // and never left in its report.
+  // What a crew member said of its memory at the end of its last message (src/memory.mjs): put in its drawers once its
+  // step is done, and never left in its report.
   let said = r.text || '';
   const keeper = memoryKeeper(config, run, step, finalReview);
   if (keeper) {
-    const taken = takeAgentMemory(said);
+    const taken = takeMemoryBlock(said);
     said = taken.report;
     if (taken.memory && r.ok && !waitUntil) {
       try {
-        step.agentMemory = saveAgentMemory(keeper, run.project, taken.memory);
-        logAction(l, { type: 'action', text: t('{agent} updated its memory of this project', { agent: t(agent.name ?? step.agent) }) });
-        if (step.agentMemory.dropped) logAction(l, { type: 'action', text: t('{agent} dropped {count} lines of its memory at once: Chiefmate keeps them apart and shows them to it again at its next steps', { agent: t(agent.name ?? step.agent), count: step.agentMemory.dropped }) });
+        step.agentMemory = applyMemory(config, { key: keeper, projectId: run.project, body: taken.memory, by: agent.name ?? step.agent });
+        const changes = memoryChangeWords(step.agentMemory);
+        logAction(l, { type: 'action', text: changes ? t('{agent} updated its memory: {changes}', { agent: t(agent.name ?? step.agent), changes }) : t('{agent} sent its memory: nothing new in it', { agent: t(agent.name ?? step.agent) }) });
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't save the agent's memory: {error}", { error: error.message }) });
       }

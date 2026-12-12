@@ -98,8 +98,8 @@ export function checkLines({ runs = [], items = [], defects = [], questions = []
  * it is that size; parts, its three largest [where, characters]. The manager's own instructions are Chiefmate's.
  */
 export async function agentTexts(config) {
-  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }, { agentKey, readAgentLessons, readAgentMemory }, { readMemory }] = await Promise.all([
-    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'), import('./agents.mjs'), import('./leads.mjs'),
+  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }, { agentKey, readAgentLessons, readAgentMemory }, { readMemory }, { readCraft, readDecisions, readNow }] = await Promise.all([
+    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'), import('./agents.mjs'), import('./leads.mjs'), import('./memory.mjs'),
   ]);
   const agents = loadAgents(config);
   const archived = archivedProjects(config);
@@ -107,6 +107,7 @@ export async function agentTexts(config) {
   for (const [id, project] of Object.entries(config?.projects ?? {})) {
     if (archived[id]) continue;
     const projectMemory = readMemory(id).length;
+    const decisions = readDecisions(id).length;
     for (const [key, member] of Object.entries(projectCrew(config, id, agents))) {
       if (key === 'manager' || member.base === 'manager') continue;
       const note = memberNoteKey(project, key, member.base ?? key);
@@ -114,10 +115,11 @@ export async function agentTexts(config) {
         ...ownParts(member).map(p => [p.source ?? p.key, (p.text ?? '').length]),
         [`projects.${id}.notes`, (project.notes ?? '').length],
         [`projects.${id}.agent_notes.${note}`, (project.agent_notes?.[note] ?? '').length],
-        [`the project's memory (data/projects/${id}/memory.md)`, projectMemory],
+        [`the project's technical notes (data/projects/${id}/memory.md)`, projectMemory],
+        [`the owner's decisions that hold in ${id} (data/owner-decisions.md)`, decisions],
         ...(() => {
           const kept = agentKey(config, id, key);
-          return kept ? [[`its memory in ${id}`, readAgentMemory(kept, id).length], [`its lessons in ${id}`, readAgentLessons(kept, id).length]] : [];
+          return kept ? [[`its pitfalls in ${id}`, readAgentMemory(kept, id).length], [`its fronts of work in ${id}`, readNow(kept, id).length], ['its craft', readCraft(kept).length], [`its lessons in ${id}`, readAgentLessons(kept, id).length]] : [];
         })(),
       ].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
       const chars = parts.reduce((sum, [, n]) => sum + n, 0);

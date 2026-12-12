@@ -5339,10 +5339,10 @@ function memoryHtml(a, project) {
   const info = a.memory?.[project] ?? null;
   const id = `${a.key}|${project}`;
   const known = memoryTexts[id];
-  const label = info ? t('Memory in this project: {lines} {lines:line|lines}, updated {when}', { lines: info.lines, when: relative(info.updated) }) : t('Memory in this project: none yet');
+  const label = info ? t('Memory in this project: {lines} {lines:pitfall line|pitfall lines}, {fronts} {fronts:front|fronts} of work, updated {when}', { lines: info.lines, fronts: info.fronts ?? 0, when: relative(info.updated) }) : t('Memory in this project: none yet');
   const empty = state.agents?.memoryOn === false
     ? t('The memory is off in this installation ("agent_memory": false).')
-    : t('It starts at the end of its next task here: short lessons for the next ones (what worked, your preferences, the pitfalls). It never goes to another project.');
+    : t("It starts at the end of its next task here: its pitfalls and fronts of work in this project, which never go to another one. Your decisions and the project's notes are shared by the whole crew.");
   return `<details class="agent-memory" data-keep-open="memory:${esc(id)}" data-memory="${esc(a.key)}" data-memory-project="${esc(project)}">
       <summary>${esc(label)}</summary>
       ${info ? `<pre class="agent-memory-text">${esc(known && known.updated === info.updated ? known.text : t('Reading…'))}</pre>` : `<p class="hint">${esc(empty)}</p>`}
@@ -5599,7 +5599,8 @@ document.addEventListener('toggle', async event => {
   if (!pre || (memoryTexts[id] && pre.textContent === memoryTexts[id].text)) return;
   try {
     const m = await api(`/api/agents/memory?key=${encodeURIComponent(box.dataset.memory)}&project=${encodeURIComponent(box.dataset.memoryProject)}`);
-    memoryTexts[id] = { text: m.text || t('(empty)'), updated: m.info?.updated ?? null };
+    const drawers = [[t('Its pitfalls in this project'), m.text], [t('Its fronts of work in this project'), m.now], [t('Its craft, in every project'), m.craft]];
+    memoryTexts[id] = { text: drawers.map(([title, text]) => `${title}\n${text || t('(empty)')}`).join('\n\n'), updated: m.info?.updated ?? null };
     pre.textContent = memoryTexts[id].text;
   } catch (error) {
     pre.textContent = error.message;
@@ -7444,12 +7445,13 @@ function contextPartTitle(key) {
     case 'project-member': return t("Notes for this project's crew");
     case 'agent-identity': return t('Who the agent is (name, specialty, rank)');
     case 'agent-own': return t("The agent's own instructions");
-    case 'agent-memory': return t("The agent's memory in this project");
+    case 'agent-memory': return t('Its memory: craft, pitfalls and fronts of work');
+    case 'decisions': return t('Your decisions');
     case 'lead-role': return t("The team lead's role");
     case 'lead-notes': return t('Notes for the team lead');
     case 'header': return t('The run and the task');
     case 'additions': return t('Added by the manager');
-    case 'memory': return t('Project memory');
+    case 'memory': return t("The project's technical notes");
     case 'lead': return t('How the team lead reviews');
     case 'playbook': return t("The mission's playbook");
     case 'builder': return t('Project instructions (prompt builder)');
@@ -7545,6 +7547,76 @@ function contextDiffHtml(diff) {
   return `${head}<ul class="context-changes">${items.join('')}</ul>`;
 }
 
+// The map at the top of a member's context (CH-787): what reaches it, in four groups and in plain words, each part with
+// its size and who changes it. The parts are those of the detail below (the system prompt, the repository's files read
+// at the start, the first message), sorted by what they are rather than by where they go.
+const MAP_RULES = ['agent', 'installation', 'agent-identity', 'agent-own', 'project-member', 'lead-role', 'lead-notes', 'notes', 'agent-notes', 'builder', 'rules', 'lead'];
+const MAP_ACCESS = ['libraries', 'tool'];
+
+/** A part of the map, in plain words: [name, who changes it]. */
+function mapPart(key) {
+  switch (key) {
+    case 'agent': return [t('Its role (the manual of Chiefmate)'), t('Chiefmate, by a pull request')];
+    case 'installation': return [t('Your rules for it, in every project'), t('you, in System (or the manager, saying why)')];
+    case 'agent-identity': return [t('Who it is in the crew'), t("Chiefmate, from the crew's settings")];
+    case 'agent-own': return [t('Its own instructions'), t('you, in Crew')];
+    case 'project-member': return [t('Your notes for it in this project'), t('you, below')];
+    case 'lead-role': return [t("The team lead's role"), t('Chiefmate, by a pull request')];
+    case 'lead-notes': return [t('Your notes for the team lead'), t('you, below')];
+    case 'notes': return [t("The project's notes"), t('you, below (or the manager, saying why)')];
+    case 'agent-notes': return [t("The project's notes for it"), t('you, below')];
+    case 'builder': return [t("The prompt builder's blocks"), t('you, in the prompt builder')];
+    case 'rules': return [t('How the crew works (reports, commits, limits)'), t('Chiefmate, by a pull request')];
+    case 'lead': return [t('How the team lead plans and reviews'), t('Chiefmate, by a pull request')];
+    case 'repository': return [t("The repository's own instruction files"), t('whoever changes the repository')];
+    case 'decisions': return [t('1. Your decisions'), t('the agents and the manager write them down, with your words')];
+    case 'memory': return [t("2. The project's technical notes"), t('the agents and the manager')];
+    case 'lessons': return [t('Lessons: what reviews and you corrected'), t('Chiefmate; the manager and you')];
+    case 'craft': return [t('3. Its craft, in every project'), t('the agent itself')];
+    case 'pitfalls': return [t('4. Its pitfalls in this project'), t('the agent itself')];
+    case 'now': return [t('5. Its fronts of work in this project'), t('the agent itself')];
+    case 'header': return [t('The task: what to do now'), t('you or the manager, when the task is given')];
+    case 'additions': return [t('What the manager added'), t('the manager')];
+    case 'playbook': return [t("The mission's playbook"), t('you, in the mission')];
+    case 'review': return [t('What to review'), t('Chiefmate')];
+    case 'lead-review': return [t("The team lead's plan and opinion"), t('the team lead')];
+    case 'reports': return [t('The reports of the steps before'), t('the steps before')];
+    case 'libraries': return [t('Documentation and libraries it may read'), t("you, in the project's settings")];
+    case 'tool': return [t('The tool it runs on'), t('Chiefmate')];
+    default: return [contextPartTitle(key), ''];
+  }
+}
+
+function contextMapHtml(m) {
+  const item = (key, tokens) => {
+    const [name, who] = mapPart(key);
+    return `<li><span class="context-map-name">${esc(name)}</span><span class="num">${tokens == null ? '' : tokenCount(tokens)}</span>${who ? `<span class="context-map-who">${esc(t('changed by {who}', { who }))}</span>` : ''}</li>`;
+  };
+  const parts = [...m.system, ...m.prompt];
+  const sizeOf = key => parts.filter(p => p.key === key).reduce((n, p) => n + p.tokens, 0);
+  const repo = m.repository.files.filter(f => f.kind === 'start').reduce((n, f) => n + f.tokens, 0);
+  const rules = [...MAP_RULES.filter(k => parts.some(p => p.key === k)).map(k => item(k, sizeOf(k))), ...(repo ? [item('repository', repo)] : [])];
+  const memory = (m.memory ?? []).map(d => item(d.key === 'notes' ? 'memory' : d.key, d.tokens));
+  const memoryKeys = ['decisions', 'memory', 'agent-memory'];
+  const task = [...new Set(m.prompt.map(p => p.key))].filter(k => !MAP_RULES.includes(k) && !MAP_ACCESS.includes(k) && !memoryKeys.includes(k)).map(k => item(k, sizeOf(k)));
+  const access = [...MAP_ACCESS.filter(k => parts.some(p => p.key === k)).map(k => item(k, sizeOf(k)))];
+  const list = items => (items.length ? `<ul>${items.join('')}</ul>` : '');
+  const group = (title, what, items, extra = '') => `<div class="context-map-group"><div class="label">${esc(title)}</div><p class="hint">${esc(what)}</p>${list(items) || (extra ? '' : `<ul><li class="hint">${esc(t('None.'))}</li></ul>`)}${extra}</div>`;
+  const a = m.access;
+  const where = `<p class="hint">${esc(t('Works in {path}; {folders} more {folders:folder|folders} allowed; {tools}.', {
+    path: a.workingCopy, folders: a.addDirs.length, tools: a.tools.length ? t('{count} {count:tool|tools} allowed', { count: a.tools.length }) : t("the agent's usual tools"),
+  }))}</p>`;
+  return `<div class="context-map">
+      <div class="context-map-groups">
+        ${group(t('Its rules'), t('What it keeps in mind from start to end of the work.'), rules)}
+        ${group(t('Its memory'), t('What it knows from earlier work: five drawers, each whole, nothing cut.'), memory)}
+        ${group(t('The work order'), t('What to do now: the first message of the step.'), task)}
+        ${group(t('Where it works'), t('The folders and tools it may use.'), access, where)}
+      </div>
+      <p class="hint context-map-live">${esc(t('In a live session ("Work now"), its rules and memory go in the instructions Claude Code keeps for the whole conversation, after a summary of it too; the first message brings where the project stands and what was left open.'))}</p>
+    </div>`;
+}
+
 function contextMemberHtml(m) {
   const repo = m.repository;
   const repoItems = !repo.exists
@@ -7566,6 +7638,8 @@ function contextMemberHtml(m) {
   const list = items => (items.length ? items.map(x => `<code>${esc(x)}</code>`).join(' ') : '—');
   return `<div class="panel context-member">
       <div class="section-head"><h3>${esc(t(m.name))} <span class="hint">${esc(memberRoleLabel(m))}</span></h3><span class="num">${esc(t('Total: {tokens}', { tokens: tokenCount(m.tokens.total) }))}</span></div>
+      ${contextMapHtml(m)}
+      <div class="label context-detail-label">${esc(t('The text of each part, as it is sent'))}</div>
       <div class="context-heading"><span>${esc(t("1. System prompt, added to Claude Code's own"))}</span><span class="num">${tokenCount(m.tokens.system)}</span></div>
       ${m.system.map(p => contextPart(contextPartTitle(p.key), p.source, p.tokens, p.text)).join('')}
       <div class="context-heading"><span>${esc(t("2. The repository's instruction files"))}</span><span class="num">${esc(t('{tokens} at the start', { tokens: tokenCount(m.tokens.repository) }))}</span></div>

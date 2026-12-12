@@ -216,7 +216,7 @@ export function continuedSection({ from, asked = [], commits = null, pending = [
     "Your instructions and Chiefmate's rules from the start of this session still hold.",
     lead
       ? "- Don't change any file: what is wrong goes back to the crew. Your last message is again your review, in the same language and format as before, ending with the blocks your instructions gave, in order: ~~~chiefmate-review, ~~~crew-answers when you answer your crew, and ~~~project-memory, whole and updated."
-      : `- Commit your work; never push, switch branches or open pull requests. Your last message is again the step's report, in the same language and with the same final summary headings as before, the full report under the last one${memory ? ', ending with your ~~~agent-memory block, whole and updated' : ''}.`,
+      : `- Commit your work; never push, switch branches or open pull requests. Your last message is again the step's report, in the same language and with the same final summary headings as before, the full report under the last one${memory ? ', ending with your ~~~agent-memory block: only what changed in your memory (none when nothing did)' : ''}.`,
   );
   return lines;
 }

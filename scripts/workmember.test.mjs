@@ -162,8 +162,9 @@ test("the first message names the member chosen and its specialty; its standing 
   assert.match(text, /## Your instructions as a member of the crew/);
   assert.ok(text.includes('Installation note for the designer: mind the contrast.') && text.includes('Project note for Lia: the brand is green.'), 'its instructions miss the notes for it');
   assert.ok(text.includes('Agent note: the logo stays left.'), "the project's note for the member is missing");
-  assert.match(text, /## Your memory in this project \(Lia's own; \d+ characters\)\n- Mira prefers big buttons/);
-  assert.match(text, /~~~agent-memory/);
+  assert.match(text, /## Your memory, in five drawers \(Lia's; kept whole, nothing is cut\)/);
+  assert.match(text, /### Your pitfalls in Site \d+ \(Lia's own\)\n- Mira prefers big buttons/);
+  assert.match(text, /~~~agent-memory\ndecision: /);
   // An agent of the settings: its own identity in its instructions.
   const rosaProfile = work.workProfile(config, key, 'claude', [], 'rosa');
   assert.match(work.workContext(config, key, rosaProfile, { dir: clone, copy: false, crew: [] }), /You are Rosa, a member of Site \d+'s crew/);
@@ -172,7 +173,7 @@ test("the first message names the member chosen and its specialty; its standing 
   const plain = work.workContext(config, key, work.workProfile(config, key), { dir: clone, copy: false, crew: [] });
   assert.match(plain, /You are Teo, the agent in charge of Site/);
   assert.ok(!plain.includes('chose you'), plain.slice(0, 400));
-  assert.match(work.workStanding(config, work.workProfile(config, key)), /## Your memory in this project \(Teo's own; 0 characters\)\n\(empty/);
+  assert.match(work.workStanding(config, work.workProfile(config, key)), /### Your pitfalls in Site \d+ \(Teo's own\)\n\(empty\)/);
 });
 
 test('one session per project: another member asks first ({ switch }); the same one, or no member, gives the open one', async () => {

@@ -1383,7 +1383,7 @@ try {
     expect(first.status === 'done' && step.status === 'done' && /keep the changes small/.test(kept) && !step.report.includes('agent-memory') && step.agentMemory?.chars > 0,
       `the agent's memory was not taken out of its report and kept: ${first.status} ${first.result ?? ''} ${JSON.stringify(step.report)} ${kept}`);
     const firstPrompt = readFileSync(path.join(records, 'runs', first.id, '01-ana.context.md'), 'utf8');
-    expect(firstPrompt.includes("## Your memory in this project (Ana's own") && firstPrompt.includes('~~~agent-memory') && firstPrompt.includes('In this crew you are Ana'),
+    expect(firstPrompt.includes("## Your memory (Ana's own") && firstPrompt.includes("### Your pitfalls in ") && firstPrompt.includes('~~~agent-memory') && firstPrompt.includes('In this crew you are Ana'),
       "an agent's step did not get its memory and who it is");
     // The same agent in another project starts with that project's memory only; back in the first one, it reads its own.
     const other = createRun({ kind: 'task', projectId: 'other', agent: 'ana', instruction: 'Smoke test.' });

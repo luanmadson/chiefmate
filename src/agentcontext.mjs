@@ -6,11 +6,12 @@
 // Everything a step gets in one project, put together, is that project's Context tab (src/context.mjs).
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { agentKey, agentMemoryFile, roster } from './agents.mjs';
+import { agentCraftFile, agentKey, agentMemoryFile, agentNowFile, roster } from './agents.mjs';
 import { loadAgents, loadConfig, projectLead } from './config.mjs';
 import { tokens } from './context.mjs';
 import { t } from './i18n.mjs';
 import { changesSeen, labelOf } from './instructions.mjs';
+import { decisionsFile, scopeOf } from './memory.mjs';
 import { standingRulesLine } from './rules.mjs';
 import { steerManagerLine } from './steer.mjs';
 import { DATA } from './util.mjs';
@@ -67,7 +68,7 @@ function partLabel(p, agent, config) {
 const partLayers = (agent, config, last) => (agent.instructionParts ?? [{ key: 'agent', source: agent.file ?? '', text: agent.instructions ?? '' }])
   .map(p => layer(p.key, CATEGORY[p.key] ?? 'settings', partLabel(p, agent, config), p.source, p.text, last.get(p.source) ?? null));
 
-/** What a project adds to one of its agents: its notes for it and the agent's memory there. */
+/** What a project adds to one of its agents: its notes for it and the agent's memory there (its pitfalls and its fronts of work, src/memory.mjs). */
 function projectLayers(config, projectId, memberId, base, last) {
   const project = config.projects?.[projectId] ?? {};
   const layers = [];
@@ -77,10 +78,17 @@ function projectLayers(config, projectId, memberId, base, last) {
     const source = `projects.${projectId}.agent_notes.${noteKey}`;
     layers.push(layer('agent-notes', 'project', labelOf('agent-notes', { project: projectId, agent: noteKey }, config), source, notes, last.get(source) ?? null));
   }
+  const decisions = fileOf(decisionsFile());
+  const own = decisions?.text.split('\n').filter(l => l.trim() && scopeOf(l) === projectId).join('\n');
+  if (own) layers.push(layer('decisions', 'memory', t('Your decisions for {project}', { project: project.name ?? projectId }), 'data/owner-decisions.md', own, { at: decisions.at, by: '' }));
   const key = agentKey(config, projectId, memberId);
   const memory = key ? fileOf(agentMemoryFile(key, projectId)) : null;
   if (memory?.text) {
-    layers.push(layer('agent-memory', 'memory', t('What it keeps of {project}', { project: project.name ?? projectId }), `data/agents/${key}/memory/${projectId}.md`, memory.text, { at: memory.at, by: 'agent' }));
+    layers.push(layer('agent-memory', 'memory', t('Its pitfalls in {project}', { project: project.name ?? projectId }), `data/agents/${key}/memory/${projectId}.md`, memory.text, { at: memory.at, by: 'agent' }));
+  }
+  const now = key ? fileOf(agentNowFile(key, projectId)) : null;
+  if (now?.text) {
+    layers.push(layer('agent-now', 'memory', t('Its fronts of work in {project}', { project: project.name ?? projectId }), `data/agents/${key}/memory/${projectId}.now.md`, now.text, { at: now.at, by: 'agent' }));
   }
   return layers;
 }
@@ -117,6 +125,12 @@ function rulesOf(entry, config, agents, last) {
   if (entry.kind === 'manager') return { layers: managerLayers(config, agents, last), projects: [] };
   const own = { ...entry.agent, id: entry.id, name: entry.name, project: entry.kind === 'member' || entry.kind === 'lead' ? entry.projects[0] : null };
   const layers = partLayers(own, config, last);
+  // Its craft (one per agent, in every project) and the owner's decisions for the whole crew (src/memory.mjs).
+  const craft = entry.kind === 'lead' ? null : fileOf(agentCraftFile(entry.key));
+  if (craft?.text) layers.push(layer('agent-craft', 'memory', t('Its craft, in every project'), `data/agents/${String(entry.key).split('@')[0]}/craft.md`, craft.text, { at: craft.at, by: 'agent' }));
+  const decisions = fileOf(decisionsFile());
+  const general = decisions?.text.split('\n').filter(l => l.trim() && scopeOf(l) === 'all').join('\n');
+  if (general) layers.push(layer('decisions', 'memory', t('Your decisions, for the whole crew'), 'data/owner-decisions.md', general, { at: decisions.at, by: '' }));
   const projects = entry.kind === 'lead' ? [] : entry.projects
     .map(p => ({ id: p, name: config.projects?.[p]?.name ?? p, layers: projectLayers(config, p, entry.id, entry.base ?? entry.id, last) }))
     .filter(p => p.layers.length);

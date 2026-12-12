@@ -9,10 +9,12 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
+import { agentKey, memoryOn, readAgentLessons } from './agents.mjs';
 import { loadAgents, loadConfig, projectCrew, saveConfig } from './config.mjs';
 import { t } from './i18n.mjs';
 import { cleanReason, HISTORY_FILE, lineOps, recordConfigChange } from './instructions.mjs';
 import { LEAD, leadReviewStep, markReview, memoryFile } from './leads.mjs';
+import { memoryDrawers } from './memory.mjs';
 import { projectOf } from './projects.mjs';
 import { builderSettings, builderStatus, projectInstructions, readBuilder } from './prompts.mjs';
 import { libraryIds, promptParts, stepTool, stepTools } from './runs.mjs';
@@ -96,6 +98,19 @@ function builderFor(config, id, project) {
 
 const text = lines => lines.join('\n').replace(/^\n+/, '');
 
+/**
+ * The size of each drawer of the crew's memory a member reads in the project (src/memory.mjs), for the map at the top of
+ * the tab: [{ key, tokens }], in order, its lessons after the decisions and notes. A team lead and the manager read the
+ * shared drawers only (the decisions and the project's notes); a member keeps its own when the memory is on.
+ */
+function memorySizes(config, projectId, memberId, agent, kind) {
+  const key = kind === 'member' && memoryOn(config) ? agentKey(config, projectId, memberId) : null;
+  const drawers = memoryDrawers(config, { key, projectId, name: agent.name ?? memberId }).filter(d => key || ['decisions', 'notes'].includes(d.key));
+  const sizes = drawers.map(d => ({ key: d.key, tokens: tokens(d.text) }));
+  if (key) sizes.splice(2, 0, { key: 'lessons', tokens: tokens(readAgentLessons(key, projectId)) });
+  return sizes;
+}
+
 /** Everything one member of the project's crew gets, in order. */
 function memberContext({ config, id, project, team, memberId, builder, libraries, repository }) {
   const agent = team[memberId];
@@ -138,6 +153,7 @@ function memberContext({ config, id, project, team, memberId, builder, libraries
       tools, deniedTools: disallowed, mcp: mcp.names, mcpServers: mcp.servers, mcpUnknown: mcp.unknown,
     },
     tokens: { ...total, total: total.system + total.repository + total.prompt },
+    memory: memorySizes(config, id, memberId, agent, kind),
     // The texts as they are sent, for the comparison with the last run.
     sent: { system: agent.instructions, prompt: parts.flatMap(p => p.lines).join('\n') },
   };
