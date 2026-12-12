@@ -320,6 +320,13 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 closed. --quiet: acted on without a notice to the owner. remind list
                                                 [--all]; remind done <n> [--note ".."]; remind cancel <n> [--note ".."];
                                                 remind move <n> <when>
+  node src/cli.mjs message-box send [<box>] "<text>" [--project <id>] [--pr <n>]
+                                                for the manager: writes to someone outside through a message box (the
+                                                "send" of "message_boxes" in the settings) and keeps it in the
+                                                conversation the app shows (the flower in the title bar), sent or not;
+                                                says how many went in the last 24 hours. message-box log [<box>] [<n>]:
+                                                the last n messages of both directions; message-box check [<box>]:
+                                                reads the boxes now; message-box sound [<file.wav>]: plays the sound
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
                             [--level 1|2|3] [--plan <task>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
@@ -2368,16 +2375,42 @@ async function main() {
       await remindCommand();
       return;
     case 'message-box': {
-      // The projects' message boxes (src/messagebox.mjs): "check [<project>]" reads them now, "sound" plays the sound.
-      const [action, project] = words();
+      // The message boxes (src/messagebox.mjs): "send" writes through one (the manager's), "log" prints its
+      // conversation, "check" reads them now, "sound" plays the sound.
+      const [action, ...rest] = words();
+      const boxes = await import('./messagebox.mjs');
       if (action === 'sound') {
         const { playSound } = await import('./sound.mjs');
-        console.log(playSound(project ?? 'uh-oh', { root: ROOT }) ? 'Playing.' : 'No sound here (not Windows, away, or "off").');
+        console.log(playSound(rest[0] ?? 'uh-oh', { root: ROOT }) ? 'Playing.' : 'No sound here (not Windows, away, or "off").');
         return;
       }
-      if (action !== 'check') throw new Error('Usage: node src/cli.mjs message-box check [<project>] | sound [<file.wav>]');
-      const { checkBoxes } = await import('./messagebox.mjs');
-      const found = await checkBoxes({ force: true, only: project ?? null });
+      if (action === 'send') {
+        // Only the manager writes to someone outside (and the owner, at their terminal): never a step nor a live session.
+        if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) throw new Error('Only the manager writes through a message box: tell the manager what to say (node src/cli.mjs chat say "<message>").');
+        const [box, text] = rest.length > 1 ? rest : [null, rest[0]];
+        if (!text) throw new Error('Use: node src/cli.mjs message-box send [<box>] "<text>" [--project <id>] [--pr <n>]');
+        const r = await boxes.sendMessage({ box, text, project: option('--project') ?? null, pr: option('--pr') ?? null, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+        console.log(boxes.sentText(r));
+        if (!r.ok) process.exitCode = 1;
+        return;
+      }
+      if (action === 'log') {
+        const config = loadConfig();
+        const all = boxes.boxesOf(config);
+        const [first, second] = rest;
+        const box = all.find(b => b.id === first) ?? (all.length === 1 || /^\d+$/.test(first ?? '') || !first ? all[0] : null);
+        if (!box) throw new Error(`No message box "${first}". The boxes: ${all.map(b => b.id).join(', ') || 'none'}.`);
+        const n = Number(/^\d+$/.test(first ?? '') ? first : second) || 20;
+        const { messages, name } = boxes.channelOf(config, box);
+        if (!messages.length) return console.log(`Nothing in ${name}'s conversation yet.`);
+        for (const m of messages.slice(-n)) {
+          const head = [formatDateTime(m.at), m.dir === 'out' ? `${m.by === 'owner' ? 'the owner' : 'the manager'} → ${name}${m.ok ? '' : ' (NOT sent)'}` : `${m.from} → you`, m.project, m.pr ? `#${m.pr}` : ''].filter(Boolean).join(' · ');
+          console.log(`[${head}]\n${m.text}\n`);
+        }
+        return;
+      }
+      if (action !== 'check') throw new Error('Use: node src/cli.mjs message-box send [<box>] "<text>" [--project <id>] [--pr <n>] | log [<box>] [<n>] | check [<box>] | sound [<file.wav>]');
+      const found = await boxes.checkBoxes({ force: true, only: rest[0] ?? null });
       console.log(found.length ? `${found.length} new message(s), told to the manager.` : 'No new message.');
       return;
     }

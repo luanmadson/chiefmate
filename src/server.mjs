@@ -10,7 +10,7 @@ import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen, pullRequestReview, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
-import { startMessageBoxes } from './messagebox.mjs';
+import { channels, channelsSummary, markChannelSeen, startMessageBoxes } from './messagebox.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
@@ -837,6 +837,9 @@ function buildState() {
     // Energy saving (src/energy.mjs): its settings, what it would do now and why, from its last check.
     energy: energyInfo({ config }),
     notifications: readNotifications().slice(-8).reverse(),
+    // The message boxes (src/messagebox.mjs): each one's name, its messages not seen yet and the last one's time, for
+    // the flower in the title bar; the conversations themselves come from /api/channels.
+    channels: channelsSummary(config),
     // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
     deliveries: deliveryCounts(),
     // The instructions' history (src/instructions.mjs): { total, new }, new being what the owner hasn't opened yet.
@@ -1189,6 +1192,8 @@ export function startServer() {
         if (url.pathname === '/api/state') return replyState(req, res);
         // The notices that no longer need the owner, most recent first (the app's "Archived").
         if (url.pathname === '/api/attention/archived') return reply(res, 200, { items: attentionArchive() });
+        // The message boxes' conversations, both directions (the app's #channel; src/messagebox.mjs).
+        if (url.pathname === '/api/channels') return reply(res, 200, { boxes: channels() });
         // An agent's memory in one of its projects, for its card in the Crew section (src/agents.mjs).
         if (url.pathname === '/api/agents/memory') return reply(res, 200, agentMemoryText(loadConfig(), url.searchParams.get('key'), url.searchParams.get('project')));
         // An agent's own settings, for the app's "Adjust".
@@ -1369,6 +1374,9 @@ export function startServer() {
               return reply(res, 400, { error: t('Unknown action: {action}', { action: String(body.action) }) });
           }
         }
+        case '/api/channels/seen':
+          // The owner opened a box's conversation: its new messages are no longer new (the flower stops).
+          return reply(res, 200, markChannelSeen(String(body.box ?? '')));
         case '/api/attention/seen':
           // Marks notices as seen: they fade (an info notice goes to the archive).
           return reply(res, 200, { seen: markSeen(Array.isArray(body.ids) ? body.ids : [body.id]) });
