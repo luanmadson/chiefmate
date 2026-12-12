@@ -240,6 +240,37 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .power-mode:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .tag.late { color: var(--warn); border-color: var(--warn); }
 .presence { display: flex; align-items: center; gap: 8px; font-size: 0.923rem; min-width: 0; }
+/* The message boxes' flower (ui/channel.js): a shortcut to the conversations with someone outside. Quiet in the muted
+   tone; while a message is new, its petals take the color of something new and it blinks, as the old messengers'
+   tray flower did (still, with less motion asked), always with the count beside it */
+.flower { display: inline-flex; align-items: center; gap: 0.35rem; flex: none; min-height: 1.9rem; color: var(--muted); font-size: 0.923rem; text-decoration: none; white-space: nowrap; }
+.flower[hidden] { display: none; }
+.flower:hover { color: var(--strong); }
+.flower:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.flower-ic { width: 17px; height: 17px; flex: none; }
+.flower-ic .petals { fill: currentColor; opacity: 0.55; }
+.flower-ic .heart { fill: var(--nav); }
+.flower[data-new] { color: var(--strong); }
+.flower[data-new] .petals { fill: var(--ok); opacity: 1; }
+.flower[data-new] .flower-ic { animation: flower-blink 1.2s steps(1, end) infinite; }
+.flower[data-failing] .flower-name { text-decoration: line-through; text-decoration-color: var(--error); }
+.flower-count { color: var(--ok); font-weight: 600; }
+@keyframes flower-blink { 50% { opacity: 0.12; } }
+@media (prefers-reduced-motion: reduce) { .flower[data-new] .flower-ic { animation: none; } }
+/* A box's conversation: by day, the person outside on the left, what was sent indented on the right */
+.channel { max-width: 860px; }
+.channel-list { display: grid; gap: 10px; margin-top: 8px; }
+.channel-day { margin: 14px 0 0; color: var(--muted); font: 600 var(--fs-sm)/1.3 var(--font); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.channel-msg { border: 1px solid var(--line-strong); background: var(--raised); padding: 10px 12px; max-width: 92%; }
+.channel-msg.out { justify-self: end; background: var(--panel, var(--raised)); border-color: var(--line); }
+.channel-msg.fresh { border-color: var(--ok); }
+.channel-msg.failed { border-color: var(--error); }
+.channel-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 6px; font-size: var(--fs-sm); color: var(--muted); }
+.channel-who { color: var(--strong); font-size: 0.962rem; }
+.channel-new { color: var(--ok); font-weight: 600; }
+.channel-failed { color: var(--error); font-weight: 600; }
+.channel-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); line-height: 1.5; }
+.channel-failing { color: var(--error); }
 .presence .state { overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .focus { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 10px; margin: 0 16px; font-size: 0.923rem; white-space: nowrap; overflow: hidden; }
 .focus .label { margin: 0; flex: none; }
@@ -2917,6 +2948,9 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   /* the moon with the time of the next sleep or wake under it, in the same 44 px */
   .titlebar .energy { flex-direction: column; gap: 1px; min-height: var(--touch); min-width: var(--touch); justify-content: center; padding: 0 4px; border-color: transparent; }
   .titlebar .energy-long { display: none; }
+  .titlebar .flower { min-height: var(--touch); min-width: var(--touch); justify-content: center; }
+  .titlebar .flower-name { display: none; }
+  .channel-msg { max-width: 100%; }
   .titlebar .energy-short { display: block; font: 600 0.733rem/1.2 var(--font); }
   .titlebar .energy-short:empty { display: none; }
   .energy-notice { top: calc(56px + env(safe-area-inset-top)); left: 12px; right: 12px; transform: none; width: auto; gap: 12px; padding: 12px; }

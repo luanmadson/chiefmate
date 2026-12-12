@@ -49,6 +49,8 @@
           <span id="power" class="power" hidden></span>
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
           <button type="button" id="energy" class="energy" aria-haspopup="dialog" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.7A5.9 5.9 0 1 1 6.3 2.6a4.7 4.7 0 0 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span class="energy-label" data-t="Save energy">Save energy</span><span id="energy-when" class="energy-when"></span></button>
+          <!-- The message boxes' flower (ui/channel.js): the conversations with someone outside; it blinks while one is new -->
+          <a id="channel-flower" class="flower" href="#channel" hidden></a>
           <a id="presence" class="presence" href="#manager-page"></a>
           <span id="clock" class="clock"></span>
         </div>
@@ -391,6 +393,18 @@
         <div id="mpage-needs" class="project-tab" hidden></div>
         <div id="mpage-queue" class="project-tab" hidden></div>
         <div id="mpage-usage" class="project-tab" hidden></div>
+      </section>
+
+      <!-- A message box's conversation (#channel, #channel/<box>; ui/channel.js), from the flower in the title bar -->
+      <section class="view" id="view-channel">
+        <div class="view-header">
+          <div>
+            <h1 id="channel-title" data-t="Messages from outside">Messages from outside</h1>
+            <p id="channel-about"></p>
+          </div>
+        </div>
+        <nav id="channel-boxes" class="tabs section-tabs" hidden></nav>
+        <div id="channel-body" class="channel" aria-live="polite"></div>
       </section>
 
       <section class="view" id="view-task">

@@ -6,6 +6,7 @@ import { resetLabel, spare } from './countdown.js';
 import { energyControls } from './energy.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
+import { channelHtml, flowerOf } from './channel.js';
 import { consultCardHtml, crewMatches, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from './consults.js';
 import {
   announce, blinkTitle, callKey, callLine, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
@@ -936,7 +937,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project; the Crew section "#crew", or "#crew/<id>" opened on a project.
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'system', 'project', 'matter', 'task', 'session', 'manager-page'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'system', 'project', 'matter', 'task', 'session', 'manager-page', 'channel'];
 // The manager's page, opened from its state in the title bar: "#manager-page", and each of its tabs "#manager-page/<tab>".
 const MANAGER_TABS = ['talk', 'decided', 'needs', 'queue', 'usage'];
 const managerPage = () => /^#manager-page(\/|$)/.test(location.hash);
@@ -1004,7 +1005,8 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 // The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
-const currentView = () => (pageProject() ? 'project' : pageMatter() ? 'matter' : pageTask() != null ? 'task' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
+const channelPage = () => /^#channel(\/|$)/.test(location.hash);
+const currentView = () => (channelPage() ? 'channel' : pageProject() ? 'project' : pageMatter() ? 'matter' : pageTask() != null ? 'task' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
   : audienceAddress(location.hash) ? 'audience' : rulesAddress(location.hash) !== undefined ? 'rules' : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the card on a project's At a glance (ui/deliveries.js); its list stays out of
 // the way while the section shows its Instructions tab.
@@ -1197,6 +1199,7 @@ function showView() {
   if (view !== 'manager-page') giveBack();
   if (view !== 'session' && !(view === 'project' && pageTab() === 'live')) stopLive();
   if (view === 'session' && state) drawSessionPage();
+  if (view === 'channel' && state) drawChannel(true);
   if (state) deliveries.draw(state.deliveries);
   // Deliveries' two tabs: the delivered work, and the changes to the instructions (#instructions)
   const tab = instructionsAddress(location.hash) ? 'instructions' : 'deliveries';
@@ -1477,6 +1480,73 @@ function drawPresence() {
   const html = `${face(member('manager'), look, 28, text)}${stateHtml([text, kind])}`;
   draw('#presence', html, html);
   $('#presence').title = `${t('Manager')}: ${text}`;
+}
+
+// ---------- Message boxes (src/messagebox.mjs, ui/channel.js) ----------
+
+/** The flower in the title bar: hidden with no box; it blinks while a message is new (the style's .flower[data-new]). */
+function drawFlower() {
+  const link = $('#channel-flower');
+  const f = flowerOf(online ? state?.channels : [], { t, esc });
+  link.hidden = f.hidden;
+  if (f.hidden) return;
+  draw('#channel-flower', f.html, f.html);
+  link.href = f.href;
+  link.title = f.title;
+  link.setAttribute('aria-label', f.title);
+  link.toggleAttribute('data-new', f.unread > 0);
+  link.toggleAttribute('data-failing', f.failing);
+}
+
+// The conversations as last read (/api/channels), the summary they were read for, and the project shown ("" for all).
+const channelView = { boxes: null, key: '', project: '', reading: false };
+
+/** The box on screen: "#channel/<box>", else the one with something new, else the first. */
+function channelShown() {
+  const summary = state?.channels ?? [];
+  const asked = decodeURIComponent(location.hash.split('/')[1] ?? '');
+  return summary.find(b => b.id === asked) ?? summary.find(b => b.unread) ?? summary[0] ?? null;
+}
+
+// The projects filter of the conversation (when it speaks of more than one).
+document.addEventListener('click', event => {
+  const chip = event.target.closest('[data-channel-project]');
+  if (!chip) return;
+  channelView.project = chip.dataset.channelProject;
+  drawChannel();
+});
+
+/** The conversation page: read again when a message came or went (the summary changed); what is new is then seen. */
+async function drawChannel(force = false) {
+  const summary = state?.channels ?? [];
+  const key = JSON.stringify(summary.map(b => [b.id, b.last, b.failing]));
+  if ((force || !channelView.boxes || channelView.key !== key) && !channelView.reading) {
+    channelView.reading = true;
+    try {
+      channelView.boxes = (await api('/api/channels')).boxes;
+      channelView.key = key;
+    } catch {
+      return;
+    } finally {
+      channelView.reading = false;
+    }
+  }
+  const shown = channelShown();
+  const box = channelView.boxes?.find(b => b.id === shown?.id) ?? null;
+  $('#channel-title').textContent = box ? t('Channel with {name}', { name: box.name }) : t('Messages from outside');
+  $('#channel-about').textContent = box ? t('What {name} wrote and what the manager sent, oldest first. Only the manager writes here: tell it what to say.', { name: box.name }) : '';
+  const tabs = $('#channel-boxes');
+  tabs.hidden = summary.length < 2;
+  if (!tabs.hidden) draw('#channel-boxes', JSON.stringify([summary, shown?.id]), summary.map(b => `<a href="#channel/${encodeURIComponent(b.id)}" class="tab${b.id === shown?.id ? ' active' : ''}"${b.id === shown?.id ? ' aria-current="page"' : ''}>${esc(b.name)}${b.unread ? ` <span class="count">${b.unread}</span>` : ''}</a>`).join(''));
+  const day = iso => new Date(iso).toLocaleDateString(locale(), { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const html = channelHtml(box, { t, esc, projectName, time: clockTime, day, manager: t(member('manager').name), project: channelView.project });
+  const list = $('#channel-body');
+  const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+  if (draw('#channel-body', JSON.stringify([box, channelView.project, language()]), html) && (atEnd || force)) list.scrollTop = list.scrollHeight;
+  // Seen: only with the page in front of the owner.
+  if (shown?.unread && currentView() === 'channel' && document.visibilityState === 'visible') {
+    api('/api/channels/seen', { box: shown.id }).then(() => refresh()).catch(() => {});
+  }
 }
 
 // ---------- Away mode (src/news.mjs) ----------
@@ -2469,7 +2539,7 @@ const SYSTEM_VIEWS = ['operations', 'planning', 'deliveries', 'missions', 'crew'
  * and a session with no project under System.
  */
 const navHome = view => (SYSTEM_VIEWS.includes(view) || view === 'log' || view === 'session' ? 'system'
-  : { project: 'projects', matter: 'projects', 'manager-page': 'manager' }[view] ?? view);
+  : { project: 'projects', matter: 'projects', 'manager-page': 'manager', channel: 'manager' }[view] ?? view);
 
 /**
  * The projects in the menu, under Projects, by section (the setting project_sections); the archived ones are on the
@@ -9367,6 +9437,7 @@ $('#speech-dialog').addEventListener('close', () => (speechRun = null));
 function drawOffline() {
   online = false;
   drawPresence();
+  drawFlower();
   drawPower();
   drawAway();
   energyUi.draw();
@@ -9728,6 +9799,7 @@ async function refresh() {
   if (fresh && state.now) skew = new Date(state.now).getTime() - Date.now();
   $('#version').textContent = `Chiefmate ${state.version}`;
   drawPresence();
+  drawFlower();
   drawPower();
   drawAway();
   energyUi.draw();
@@ -9782,6 +9854,7 @@ async function refresh() {
     else drawBuilderTop();
   }
   if (currentView() === 'session') drawSessionPage();
+  if (currentView() === 'channel') drawChannel();
   tickClocks();
   if (currentView() === 'log') refreshDetail();
 }
