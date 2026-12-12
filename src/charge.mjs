@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { denyRules, stepAccess } from './access.mjs';
+import { cloneRules, stepAccess } from './access.mjs';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { checkBeforeStating } from './ghrules.mjs';
 import { formatDate, formatDateTime, t } from './i18n.mjs';
@@ -458,9 +458,9 @@ export function chargeTurn(config, session, { cloneOf = () => null, sessions = [
   const libraries = [...new Set([...(project.library ?? []), ...(project.docs ? [project.docs.split('/')[0]] : [])])]
     .map(id => ({ id, dir: path.join(WORKSPACES, '.library', id) })).filter(l => existsSync(l.dir));
   const access = stepAccess({ config, projectId, project, libraries });
-  const others = Object.entries(config.projects ?? {}).filter(([id]) => id !== projectId).map(([, p]) => cloneOf(p)).filter(Boolean);
-  const own = path.resolve(session.cwd ?? '');
-  const deny = others.filter(dir => path.resolve(dir) !== own).flatMap(dir => denyRules(dir));
+  // The other projects' clones, around the conversation's folder and the documentation it reads (a project with no
+  // clone of yours talks in its working copy, inside Chiefmate's own clone).
+  const deny = cloneRules(config, projectId, [session.cwd, ...access.addDirs], cloneOf);
   return {
     system: chargeSystem(config, projectId, who, { sessions }),
     requests: chargeRequests(projectId, config.owner || 'the owner'),

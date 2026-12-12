@@ -1,6 +1,9 @@
 // What each step may see: the project's working copy, the project's own personal documentation, the libraries the
 // project lists and the documents of a library its task cites (citedDocs). Everything else Chiefmate keeps (other projects, other personal documentation, its data/) is denied
 // to the file tools by permission rules. The manager reviews with everything in sight, except Chiefmate's data/.
+// A file of another project that a task cites is never opened: its text, as on that project's main branch, goes into
+// the prompt (citedProjectFiles).
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -147,6 +150,134 @@ export function citedDocs(texts, { config, projectId, project = {}, manager = fa
     if (seen.size >= CITED_MAX) break;
   }
   return [...seen.values()];
+}
+
+const ATTACH_MAX = 3; // files of other projects given to one step
+export const ATTACH_CHARS = 20_000; // of each one's text
+// A file never given, whatever cites it: environment files, keys and anything named for a secret.
+const SECRET_FILE = /(^|[\\/])\.env(\.|$)|\.(pem|key|p12|pfx|keystore)$|(^|[\\/._-])(secrets?|credentials?|tokens?|passwords?)([\\/._-]|$)|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
+
+/** A file's text on a branch of a repository's folder, or null (no such file, folder or branch). */
+export function gitShow(dir, ref, rel) {
+  try {
+    const opts = { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 15_000 };
+    const text = execFileSync('git', ['-C', dir, 'show', `${ref}:${rel}`], opts);
+    const commit = execFileSync('git', ['-C', dir, 'rev-parse', '--short', ref], opts).trim();
+    return { text, commit };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The files of another project's repository that a task's texts cite (defect: a step told to follow another project's
+ * page as a model could not read it): as "<project id>/<path>" (or the repository's name first), or as a path in that
+ * project's working copy or in your own clone of it (cloneOf). Each { project, name: "<project>/<path>", status,
+ * text?, ref?, commit? }: "attached", its text as on that project's main branch (read with git from a copy of it, never
+ * the work going on there), clipped at ATTACH_CHARS; "private", a project marked sensitive, never given; "missing", not
+ * on its main branch. A library's document (citedDocs) and a secret's file (SECRET_FILE) are never among them. Its own
+ * project's files are not either: the step has them. At most ATTACH_MAX.
+ */
+export function citedProjectFiles(texts, { config, projectId, workspaces = WORKSPACES, cloneOf = () => null, show = gitShow }) {
+  const others = Object.entries(config.projects ?? {}).filter(([id]) => id !== projectId);
+  const homes = others.map(([id, p]) => ({ id, p, dirs: [path.join(workspaces, id), cloneOf(p)].filter(Boolean) }));
+  const repoName = p => String(p?.repository ?? '').replace(/\.git$/i, '').split(/[\\/:]/).filter(Boolean).pop()?.toLowerCase() ?? null;
+  const found = new Map();
+  for (const raw of candidates(texts)) {
+    if (libraryPlace(raw, { config, workspaces, copy: null })) continue;
+    let home = null;
+    let rel = null;
+    if (/^([A-Za-z]:|[\\/])/.test(raw)) {
+      for (const h of homes) {
+        const dir = h.dirs.find(d => within(raw, d) && norm(raw) !== norm(d));
+        if (dir) {
+          home = h;
+          rel = path.relative(dir, raw);
+          break;
+        }
+      }
+    } else {
+      const parts = raw.split(/[\\/]/).filter(p => p && p !== '.');
+      const first = parts[0]?.toLowerCase();
+      home = parts.length > 1 ? homes.find(h => h.id.toLowerCase() === first || repoName(h.p) === first) ?? null : null;
+      rel = home ? parts.slice(1).join('/') : null;
+    }
+    if (!home || !rel) continue;
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    if (!parts.length || parts.includes('..') || parts.includes('.git') || SECRET_FILE.test(parts.join('/'))) continue;
+    const name = `${home.id}/${parts.join('/')}`;
+    if (found.has(name.toLowerCase())) continue;
+    const entry = { project: home.id, name };
+    if (home.p?.sensitive) entry.status = 'private';
+    else {
+      const main = home.p?.main_branch || 'main';
+      let got = null;
+      for (const dir of home.dirs.filter(d => existsSync(d))) {
+        for (const ref of [`origin/${main}`, main]) {
+          got = show(dir, ref, parts.join('/'));
+          if (got) {
+            entry.ref = ref;
+            break;
+          }
+        }
+        if (got) break;
+      }
+      // a folder, or a name with no extension that is not there, is no file the task means: left out
+      if (got && got.text.startsWith(`tree ${entry.ref}:`)) continue;
+      if (!got && !/\.\w{1,8}$/.test(parts.at(-1))) continue;
+      if (!got) entry.status = 'missing';
+      else if (got.text.includes('\u0000')) entry.status = 'binary';
+      else {
+        const cut = got.text.length > ATTACH_CHARS;
+        Object.assign(entry, { status: 'attached', commit: got.commit, text: cut ? got.text.slice(0, ATTACH_CHARS) : got.text, cut });
+      }
+    }
+    found.set(name.toLowerCase(), entry);
+    if (found.size >= ATTACH_MAX) break;
+  }
+  return [...found.values()];
+}
+
+/**
+ * The prompt's lines with the files of other projects a task cites (citedProjectFiles): the text of each one given, or
+ * why it is not. Empty when it cites none.
+ */
+export function attachedLines(files, config = {}) {
+  if (!files?.length) return [];
+  const name = id => config.projects?.[id]?.name ?? id;
+  const lines = ['', '## Files of other projects this task cites',
+    "Chiefmate put each one here as it is on that project's main branch, for you to read: that project's folder stays closed to you, and nothing in it changes from here."];
+  for (const f of files) {
+    if (f.status === 'attached') {
+      const fence = '~'.repeat(Math.max(3, ...[...f.text.matchAll(/~{3,}/g)].map(m => m[0].length + 1)));
+      lines.push('', `### \`${f.name}\` (${name(f.project)}, ${f.ref} at ${f.commit}${f.cut ? `; only its first ${ATTACH_CHARS} characters` : ''})`, fence, f.text.replace(/\s+$/, ''), fence);
+    } else if (f.status === 'private') {
+      lines.push('', `- \`${f.name}\`: ${name(f.project)} is kept apart (a sensitive project): its files are not given to other projects' work. If the task truly needs it, ask the manager and go on with the rest meanwhile.`);
+    } else if (f.status === 'binary') {
+      lines.push('', `- \`${f.name}\`: not a text file, so it can't be put here. If the task truly needs it, ask the manager.`);
+    } else {
+      lines.push('', `- \`${f.name}\`: not on ${name(f.project)}'s main branch (not sent to GitHub yet, or moved). Say so in your report instead of searching for it.`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The rules that keep the other projects' own clones (cloneOf: your clone of each one, src/sessions.mjs projectClone)
+ * out of reach: each one whole, unless it holds one of the kept paths (the caller's folder, the folders it reads). One
+ * that holds them (Chiefmate's own clone, a project of Chiefmate, holds every working copy and library in its
+ * workspaces/) is denied around them, level by level: denied whole, it took the caller's own folder with it (defect:
+ * a consulted member could not read the step's working copy nor the project's documentation).
+ */
+export function cloneRules(config, projectId, keep, cloneOf = () => null) {
+  const kept = keep.filter(Boolean).map(k => path.resolve(k));
+  const rules = [];
+  for (const [id, p] of Object.entries(config.projects ?? {})) {
+    if (id === projectId) continue;
+    const dir = cloneOf(p);
+    if (dir) denyBut({ name: path.basename(dir), full: path.resolve(dir), folder: true }, kept, rules);
+  }
+  return [...new Set(rules)];
 }
 
 /** The personal documentation folder of a project ("<library>/<folder>"), once its library is ready. */

@@ -1,15 +1,17 @@
 // Consulting another member of a project's crew, in real time: the agent of a live session (or of a run's step) asks a
 // member a question ("cli.mjs consult <member> "<question>""), or the owner calls one by name in a session in the app
 // ("@Name ..."). The member answers in one short turn of Claude Code that only reads, with its own model, effort,
-// instructions and memory, the project's notes and memory, in the caller's folder. Each caller keeps one conversation
-// with each member (--resume), so the member remembers what it already said; a new session starts fresh. Every
+// instructions and memory, the project's notes and memory, in the caller's folder, with the documents the question or
+// the caller's task cites (a library's, opened; another project's file, its text in the question). Each caller keeps one
+// conversation with each member (--resume), so the member remembers what it already said; a new session starts fresh,
+// and so does one whose member's instructions changed since it began (Claude Code keeps a conversation's first). Every
 // consultation goes to the caller's record: the session's history (kind "consult", shown in the app) or the run's
 // "consults" (and its step's report). Limits: one at a time per caller, CONSULT_AT_ONCE in all, CONSULT_CAP an hour for
 // an agent's own questions, CONSULT_MINUTES a turn; none while Chiefmate holds new work or the account can't answer.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { denyRules, stepAccess } from './access.mjs';
+import { attachedLines, citedDocs, citedProjectFiles, cloneRules, denyRules, stepAccess } from './access.mjs';
 import { accountOut, outReason } from './switch.mjs';
 import { openingAccount, sessionAccount } from './accounts.mjs';
 import { agentKey, lessonLines, memoryOn, readAgentLessons, readAgentMemory } from './agents.mjs';
@@ -161,9 +163,10 @@ export const ownParts = member => (member.instructionParts ?? [{ key: 'agent', t
 
 /**
  * The consulted member's instructions: its own, its role here (consulted, read only, briefly, in the owner's language),
- * its memory in the project (read, never changed), the project's notes and memory.
+ * its memory in the project (read, never changed), the project's notes and memory. memory: false leaves out the two
+ * memories, which change with the work (consultMark).
  */
-export function consultSystem(config, projectId, target, caller) {
+export function consultSystem(config, projectId, target, caller, { memory: withMemory = true } = {}) {
   const owner = config.owner || 'the owner';
   const project = config.projects[projectId];
   const name = project.name ?? projectId;
@@ -180,42 +183,61 @@ ${caller.label} is working with ${owner} on ${name} and consults you, ${target.n
     [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : ''].filter(Boolean).join('\n'),
     ...(project.notes ? ['### Notes for the crew', clip(project.notes, 6000)] : []),
   ].filter(Boolean).join('\n\n');
-  const own = target.id !== LEAD && memoryOn(config) ? readAgentMemory(target.key, projectId) : '';
+  const own = withMemory && target.id !== LEAD && memoryOn(config) ? readAgentMemory(target.key, projectId) : '';
   const lessons = target.id !== LEAD && memoryOn(config) ? lessonLines(readAgentLessons(target.key, projectId)).join('\n').trim() : '';
   const memory = [lessons, own ? `## Your memory in this project (${target.name}'s own; read here, never changed by a consultation)\n\n${own}` : ''].filter(Boolean).join('\n\n');
-  const projectMemory = readMemory(projectId);
+  const projectMemory = withMemory ? readMemory(projectId) : '';
   const kept = projectMemory ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${projectMemory}` : '';
   return [ownParts(member).map(p => p.text).join('').trim(), role, memory, facts, kept].filter(Boolean).join('\n\n');
 }
 
 /**
- * What the consulted turn runs with (runClaude's options, without the prompt): its model and effort, the tools it may
- * use and those refused, the folders it may read (stepAccess; other projects' clones and copies refused) and its
- * conversation (resumed when the caller already has one with this member on the same account).
+ * What a conversation with a member began with, its memories aside: its instructions, its lessons, its role here and the
+ * project's notes. A conversation is resumed only while it holds (defect: a member's new instructions never reached a
+ * resumed conversation, while its instructions file showed them).
  */
-export function consultOptions(config, projectId, target, caller, { conversation = null, account = null, cloneOf = projectClone } = {}) {
+export const consultMark = (config, projectId, target, caller) =>
+  createHash('sha256').update(consultSystem(config, projectId, target, caller, { memory: false })).digest('hex').slice(0, 16);
+
+/**
+ * What the consulted turn runs with (runClaude's options, without the prompt): its model and effort, the tools it may
+ * use and those refused, the folders it may read (stepAccess with the library documents its texts cite; other
+ * projects' clones refused around the caller's folder, cloneRules) and its conversation (resumed when the caller
+ * already has one with this member, on the same account, begun with the same instructions: consultMark). texts: the
+ * question and the caller's task, for what they cite. Also { cited, mark }.
+ */
+export function consultOptions(config, projectId, target, caller, { conversation = null, account = null, cloneOf = projectClone, texts = [] } = {}) {
   const project = config.projects[projectId];
   const libraries = [...new Set([...(project.library ?? []), ...(project.docs ? [project.docs.split('/')[0]] : [])])]
     .map(id => ({ id, dir: path.join(WORKSPACES, '.library', id) })).filter(l => existsSync(l.dir));
-  const access = stepAccess({ config, projectId, project, libraries, copy: caller.cwd ?? null });
-  const own = path.resolve(caller.cwd ?? '');
-  const others = Object.entries(config.projects ?? {}).filter(([id]) => id !== projectId).map(([, p]) => cloneOf(p)).filter(Boolean)
-    .filter(dir => path.resolve(dir) !== own).flatMap(dir => denyRules(dir));
-  const resume = !!conversation?.toolSession && (conversation.turns ?? 0) > 0 && (conversation.account ?? null) === (account?.id ?? null);
+  const cited = citedDocs(texts, { config, projectId, project, copy: caller.cwd ?? null });
+  const access = stepAccess({ config, projectId, project, libraries, copy: caller.cwd ?? null, cited });
+  const others = cloneRules(config, projectId, [caller.cwd, ...access.addDirs], cloneOf);
+  const mark = consultMark(config, projectId, target, caller);
+  const resume = !!conversation?.toolSession && (conversation.turns ?? 0) > 0 && (conversation.account ?? null) === (account?.id ?? null) && conversation.mark === mark;
   return {
     dir: caller.cwd, model: target.member.model ?? config.default_model ?? null, effort: target.member.effort ?? null,
     tools: CONSULT_TOOLS,
     disallowed: [...new Set([...CONSULT_REFUSED, ...access.denied, ...others, ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())])],
     addDirs: access.addDirs, mcpServers: {}, attribution: config.attribution !== false, maxMinutes: CONSULT_MINUTES,
-    session: { id: resume ? conversation.toolSession : randomUUID(), resume },
+    session: { id: resume ? conversation.toolSession : randomUUID(), resume }, cited, mark,
   };
 }
 
-/** The question as the consulted member reads it. */
-export function questionText(config, caller, question, by) {
+/**
+ * The question as the consulted member reads it, with the documents it (or the caller's task) cites: where to read a
+ * library's (cited, citedDocs), the text of another project's file (attached, citedProjectFiles).
+ */
+export function questionText(config, caller, question, by, { cited = [], attached = [] } = {}) {
   const owner = config.owner || 'the owner';
   const who = by === 'owner' ? `${owner} asks you directly, from the app (in their session with ${caller.label})` : `${caller.label} asks you`;
-  return `[${who}, ${formatDateTime(new Date())}]\n\n${question}`;
+  const why = {
+    ok: c => `read it at \`${c.file}\` (a copy of the library).`,
+    private: () => "not open to you: it is in another project's folder or in the owner's private folders.",
+    missing: () => "not in the library's copy (not sent to GitHub yet, or moved).",
+  };
+  const docs = cited.length ? ['', '## Documents cited here', ...cited.map(c => `- \`${c.name}\`: ${why[c.status](c)}`)] : [];
+  return [`[${who}, ${formatDateTime(new Date())}]`, '', question, ...docs, ...attachedLines(attached, config)].join('\n');
 }
 
 // ---------- The caller ----------
@@ -251,6 +273,8 @@ export async function callerOf(config, from = {}) {
       self: agent && agent !== 'manager' ? memberKey(config, run.project, agent) : null,
       label: agent === 'manager' ? "Chiefmate's manager (reviewing a run)" : `${team[agent]?.name ?? agent}, at work on a step of the run "${run.title}"`,
       account, record: run, current: () => runs.activeRun(id), limitsConfig: latest, blocking: runs.blockingWindow,
+      // what its task says, for the documents it cites: the step's part, the run's instruction and the manager's additions
+      texts: [stepsOf(run)[n - 1]?.part, run.instruction, ...(run.additions ?? []).map(a => a.text)].filter(x => typeof x === 'string' && x),
     };
   }
   throw new Error(t('A consultation comes from a live session or a step of a run.'));
@@ -310,7 +334,8 @@ export async function startConsult({ from, member, question, by = 'agent', confi
   const now_ = going.get(caller.key);
   if (now_) {
     if (same(now_)) return { entry: now_.entry, promise: now_.promise, attached: true };
-    throw new Error(t('{name} is still answering a question of this conversation: wait for that answer first.', { name: now_.entry.name }));
+    // Its command may be gone (the turn paused or cut off): the answer is still collected by asking the same again.
+    throw new Error(t('{name} is still answering an earlier question of yours: "{question}". To get that answer, run consult again with that same question: it waits for it and is not asked twice. Then ask the new one.', { name: now_.entry.name, question: clip(now_.question, 300) }));
   }
   // The same question, answered while its caller's command was gone (a timeout): given now, with no new turn.
   for (const [id, f] of finished) {
@@ -325,13 +350,18 @@ export async function startConsult({ from, member, question, by = 'agent', confi
   const id = randomUUID().slice(0, 8);
   const entry = { at: now(), consult: id, agent: target.key, name: target.name, specialty: target.specialty ?? null, question: asked, status: 'running', by };
   const conversation = (caller.kind === 'session' ? caller.record.consults : caller.record.consultSessions)?.[target.key] ?? null;
-  const options = consultOptions(config, caller.project, target, caller, { conversation, account: caller.account });
+  const texts = [asked, ...(caller.texts ?? [])];
+  const options = consultOptions(config, caller.project, target, caller, { conversation, account: caller.account, texts });
+  const attached = citedProjectFiles(texts, { config, projectId: caller.project, cloneOf: projectClone });
   recordConsult(caller, entry, 'start');
   let cancel = () => {};
   let said = '';
   const runOnce = opts => {
     const run = runClaude({
-      ...opts, prompt: questionText(config, caller, asked, by), system: consultSystem(config, caller.project, target, caller),
+      // A resumed conversation keeps the instructions it began with (Claude Code reads them on its first turn only):
+      // none are given, so its instructions file stays the one it really has.
+      ...opts, prompt: questionText(config, caller, asked, by, { cited: options.cited, attached }),
+      system: opts.session.resume ? null : consultSystem(config, caller.project, target, caller),
       env: { CHIEFMATE_CONSULT: '1' }, account: caller.account,
       log: path.join(ensureDir(path.join(DATA, 'consults')), `${safe(caller.key)}--${safe(target.key)}.jsonl`),
       onEvent: e => {
@@ -360,7 +390,7 @@ export async function startConsult({ from, member, question, by = 'agent', confi
     const end = { ...entry, at: now(), status: ok ? 'done' : 'failed', ...(ok ? { answer } : { error: clip(r.error || t('no answer came'), 600) }), ms: Date.now() - Date.parse(entry.at) };
     going.delete(caller.key);
     finished.set(id, { entry: end, caller: caller.key, at: Date.now(), delivered: false });
-    const kept = r.ok || r.session ? { toolSession: used.id, turns: (used.resume ? conversation?.turns ?? 0 : 0) + 1, account: caller.account?.id ?? null, at: now() } : null;
+    const kept = r.ok || r.session ? { toolSession: used.id, turns: (used.resume ? conversation?.turns ?? 0 : 0) + 1, account: caller.account?.id ?? null, at: now(), mark: options.mark } : null;
     recordConsult(caller, end, 'end', kept ? { key: target.key, conversation: kept } : null);
     return end;
   })();

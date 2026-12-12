@@ -9150,14 +9150,15 @@ test("consulting the crew: the member's instructions and what its turn may do", 
   assert.deepEqual([o.dir, o.model, o.effort, o.maxMinutes, o.mcpServers, o.session.resume], [cwd, 'claude-sonnet-5-5', 'low', 5, {}, false]);
   const general = consultOptions(config, 'acme', resolveMember(config, 'acme', 'generalist').member, caller, { cloneOf });
   assert.deepEqual([general.model, general.effort], ['claude-opus-5-5', 'high']);
-  // the conversation is resumed when the caller has one with this member, on the same account
+  // the conversation is resumed when the caller has one with this member, on the same account, begun with the same instructions
   const resumed = c => consultOptions(config, 'acme', sergio, caller, { conversation: c, account: { id: 'max' }, cloneOf }).session;
-  assert.deepEqual(resumed({ toolSession: 'conv-1', turns: 2, account: 'max' }), { id: 'conv-1', resume: true });
-  for (const c of [{ toolSession: 'conv-1', turns: 0, account: 'max' }, { toolSession: 'conv-1', turns: 2, account: 'other' }, null]) {
+  assert.deepEqual(resumed({ toolSession: 'conv-1', turns: 2, account: 'max', mark: o.mark }), { id: 'conv-1', resume: true });
+  for (const c of [{ toolSession: 'conv-1', turns: 0, account: 'max', mark: o.mark }, { toolSession: 'conv-1', turns: 2, account: 'other', mark: o.mark },
+    { toolSession: 'conv-1', turns: 2, account: 'max', mark: 'other-mark' }, { toolSession: 'conv-1', turns: 2, account: 'max' }, null]) {
     const s = resumed(c);
     assert.ok(!s.resume && s.id !== 'conv-1' && /^[0-9a-f-]{36}$/.test(s.id), JSON.stringify(c));
   }
-  const args = claudeArgs({ ...o, session: resumed({ toolSession: 'conv-1', turns: 1, account: 'max' }) });
+  const args = claudeArgs({ ...o, session: resumed({ toolSession: 'conv-1', turns: 1, account: 'max', mark: o.mark }) });
   const rest = flag => args.slice(args.indexOf(flag) + 1);
   assert.deepEqual([args[args.indexOf('--model') + 1], args[args.indexOf('--effort') + 1], args[args.indexOf('--resume') + 1]], ['claude-sonnet-5-5', 'low', 'conv-1']);
   assert.deepEqual(rest('--allowedTools'), o.tools);
@@ -9330,7 +9331,7 @@ test('consulting the crew, end to end with a made-up Claude Code: recorded, resu
   assert.match(out.turn, /Lia consulted members of the crew directly[\s\S]*Lia asked Sérgio \[analyst@acme\][^\n]*"what about taxes\?"\n {2}Sérgio answered: [\s\S]*Go on/);
   // one at a time, and the session's end
   assert.deepEqual([out.consulting, out.attached, out.running], [true, true, 'ana@acme']);
-  assert.match(out.busy, /Ana is still answering a question of this conversation/);
+  assert.match(out.busy, /Ana is still answering an earlier question of yours: "A title\?"\. To get that answer, run consult again with that same question/);
   assert.equal(out.cancelled, true);
   assert.deepEqual([out.cancelledEnd.status, /session ended/.test(out.cancelledEnd.error)], ['failed', true]);
   assert.deepEqual(out.afterCancel, [false, null]);
