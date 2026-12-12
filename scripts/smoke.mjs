@@ -6884,9 +6884,14 @@ try {
   const planned = planWork(made, 'project-delta-work', { dir: temp, copy: false, crew: [] });
   const text = planned.prompt.text;
   expect(planned.profile.work && planned.profile.memberName === 'Fixer' && planned.profile.name.includes('Fixer') && planned.folder.dir === temp, `the "Work now" profile is not the agent in charge's, in the owner's clone: ${JSON.stringify(planned.profile)}`);
-  expect(text.includes(path.join(library, 'Docs Delta', 'INSTRUCOES_IA.md')) && text.includes('details.md') && text.includes('Delta notes.') && text.includes('Delta memory line.')
-    && text.includes('Fixed the login.') && text.includes('The footer.') && text.includes('main branch') && text.includes('no trace of Chiefmate'),
-  `the first message of "Work now" misses the project's context or its rules: ${text}`);
+  // On Claude Code the documentation, the notes, the memory and the rules go in the turn's instructions (workStanding),
+  // which a summary of the conversation never drops; the first message keeps the state and the earlier sessions.
+  const standing = work.workStanding(made, planned.profile, { cloneOf: (await import(src('sessions.mjs'))).projectClone });
+  const both = `${text}\n\n${standing}`;
+  expect(both.includes(path.join(library, 'Docs Delta', 'INSTRUCOES_IA.md')) && both.includes('details.md') && both.includes('Delta notes.') && both.includes('Delta memory line.')
+    && text.includes('Fixed the login.') && text.includes('The footer.') && both.includes('main branch') && both.includes('no trace of Chiefmate')
+    && !text.includes('Delta notes.') && !text.includes('no trace of Chiefmate'),
+  `"Work now" misses the project's context or its rules, or repeats them in its first message: ${text}\n---\n${standing}`);
   // "Call engineering" (the manager failing, src/manager.mjs): why the owner called comes first, and the session starts there.
   const called = planWork(made, 'project-delta-work', { dir: temp, copy: false, crew: [], about: 'The error: ReferenceError: queue is not defined\nWhere: src/manager.mjs:269' }).prompt.text;
   expect(/## Why .+ called you now\nThe error: ReferenceError: queue is not defined\nWhere: src\/manager\.mjs:269/.test(called) && called.indexOf('called you now') < called.indexOf('## Where you work') && /## Now\nStart with why/.test(called) && !text.includes('called you now'),

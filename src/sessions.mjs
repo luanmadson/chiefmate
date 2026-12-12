@@ -41,7 +41,7 @@ import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -1021,12 +1021,13 @@ const browserSystem = owner => `The project's browser (Playwright's tools) stays
 
 /**
  * The instructions added to Claude Code's own on every turn of a session in the app (not the agent in charge's,
- * chargeSystem): the app's rules, the browser's, "Work now"'s and the manager's address (managerSystem), which a long
- * conversation's summary or a resume never drops.
+ * chargeSystem): the app's rules, the browser's, "Work now"'s (workStanding: the agent's rules, instructions and memories,
+ * the project's notes and memory) and the manager's address (managerSystem), which a long conversation's summary or a
+ * resume never drops. Claude Code keeps the first turn's on resume and takes the turn's own after a summary.
  */
 export function appInstructions(config, session, mcp = sessionMcp(config, session)) {
   const owner = config.owner || 'the owner';
-  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(session.work ? [workSystem(config, session)] : []), '', managerSystem(config, session)].join('\n');
+  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(session.work ? [workStanding(config, session, { cloneOf: projectClone })] : []), '', managerSystem(config, session)].join('\n');
 }
 
 /**
