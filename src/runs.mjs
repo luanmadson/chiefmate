@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { citedDocs, citedLibraries, instructionFiles, stepAccess, stepMcp } from './access.mjs';
+import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { addAgentLesson, agentKey, agentMemoryLines, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines, saveAgentMemory, takeAgentMemory } from './agents.mjs';
@@ -1162,6 +1162,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   if (memberNotes) add('agent-notes', `projects.${run.project}.agent_notes.${noteKey}`, projectNotes ? ['', memberNotes] : [...notesHead, memberNotes]);
   add('libraries', `projects.${run.project}.library, projects.${run.project}.docs`, libraryLines(project, libraries, access));
   add('cited', 'Chiefmate (src/access.mjs, citedDocs)', citedLines(access.cited));
+  add('attached', 'Chiefmate (src/access.mjs, citedProjectFiles)', attachedLines(access.attached, config));
   if (finalReview) {
     const lines = [];
     // Someone else reviews and merges this project's work ("merge_by_owner": false): the verdict is an opinion for that
@@ -1515,7 +1516,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model);
   const manager = step.agent === 'manager';
   const cited = citedDocs(taskTexts(run, step), { config, projectId: run.project, project, manager, copy: dir });
-  const access = stepAccess({ config, projectId: run.project, project, libraries, manager, copy: dir, cited });
+  // The files of other projects it cites: their text, as on their main branch, in the prompt (never their folders).
+  const { projectClone } = await import('./sessions.mjs');
+  const attached = citedProjectFiles(taskTexts(run, step), { config, projectId: run.project, cloneOf: projectClone });
+  const access = { ...stepAccess({ config, projectId: run.project, project, libraries, manager, copy: dir, cited }), attached };
   const mcp = stepMcp(config, project, agent);
   // Playwright's browser on the project's own profile, its window named after the project and the run, and its files
   // in the run's folder outside the working copy: emptied when a step starts afresh, kept while a paused one waits and

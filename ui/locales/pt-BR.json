@@ -3357,7 +3357,7 @@
   "The Claude account {account} is at the pause set in Usage: no consultation now.": "A conta do Claude {account} chegou à pausa definida em Uso: nenhuma consulta agora.",
   "Write the question for {name}.": "Escreva a pergunta para {name}.",
   "the member": "o membro",
-  "{name} is still answering a question of this conversation: wait for that answer first.": "{name} ainda está respondendo uma pergunta desta conversa: espere essa resposta primeiro.",
+  "{name} is still answering an earlier question of yours: \"{question}\". To get that answer, run consult again with that same question: it waits for it and is not asked twice. Then ask the new one.": "{name} ainda está respondendo uma pergunta sua anterior: \"{question}\". Para receber essa resposta, rode o consult de novo com a mesma pergunta: ele espera por ela e não pergunta duas vezes. Depois faça a nova.",
   "{count} consultations are going on already: ask again in a minute.": "Já há {count} consultas em andamento: pergunte de novo em um minuto.",
   "You already consulted the crew {count} times in the last hour: carry on with what you have, or ask {owner}.": "Você já consultou a equipe {count} vezes na última hora: siga com o que tem, ou pergunte a {owner}.",
   "no answer came": "nenhuma resposta veio",
