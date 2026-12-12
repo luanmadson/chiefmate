@@ -170,9 +170,10 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 in_progress, waiting_owner, done, discarded (from a step of a run it is a
                                                 proposal, like plan propose)
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--matter ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
-                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
+                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--after <run>[,<run>]|none] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link; --matter ""
-                                                takes it out of its matter)
+                                                takes it out of its matter; --after: the runs whose work its task
+                                                waits for, as task --after, whoever approves it)
   node src/cli.mjs plan matter "<name>" <n> [<n> ...]
                                                 puts these items in a matter of their project: the subject as the owner
                                                 would name it in a conversation ("Busca da capa"), a few per project; a
@@ -191,11 +192,13 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 --matter, it takes the one of the item of the run that proposes it
   node src/cli.mjs plan triage <n> --recommend now|later|discard --level 1|2|3 [--agent <member>] [--priority ...]
                             [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok] [--model ..] [--effort ..]
-                            [--matter "<name>"]
+                            [--matter "<name>"] [--after <run>[,<run>]]
                                                 for the manager: the item then waits for the owner's decision (--risk:
                                                 one line on what to watch, shown on the owner's card; --level: its
                                                 approval level, also shown there; --tool: the tool suggested for its
-                                                task, which runs on it once approved)
+                                                task, which runs on it once approved; --after: the runs whose work it
+                                                builds on, not merged yet: its task, once approved, starts only after
+                                                that work is merged or discarded, and the card says so)
   node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 the decision: "approve" makes it a task for its agent (one approved task
                                                 per project at a time, the others wait in order), "later" leaves it for
@@ -958,7 +961,7 @@ async function planCommand() {
   const [asked = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
   // A step's new item is always a proposal, whatever the status given: it goes through the manager's triage.
   const action = asked === 'add' && process.env.CHIEFMATE_RUN ? 'propose' : asked;
-  const fields = () => Object.fromEntries(['title', 'description', 'matter', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  const fields = () => Object.fromEntries(['title', 'description', 'matter', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'after', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
   // Each item by its reference ("AP-682", src/matters.mjs), its project and its matter.
   const { parseItemRef, projectCodes, projectMatters, taskRef } = await import('./matters.mjs');
   const codes = projectCodes(loadConfig().projects);
@@ -967,6 +970,7 @@ async function planCommand() {
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',
     i.recommend_note ? `Manager: ${i.recommend_note}` : '',
+    i.after?.length && !i.run ? `Its task will wait for the work of: ${i.after.join(', ')} (--after).` : '',
     i.status === 'discarded' && i.discard_reason ? `Discarded: ${i.discard_reason}` : '',
   ].filter(Boolean).join('\n');
   const show = (verb, i) => console.log(`${verb} ${line(i)}${notes(i) ? `\n      ${notes(i).replace(/\n/g, '\n      ')}` : ''}`);
@@ -1001,7 +1005,7 @@ async function planCommand() {
       return;
     }
     case 'triage':
-      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), matter: option('--matter') }));
+      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), matter: option('--matter'), after: option('--after') }));
       return;
     case 'approve':
     case 'later':

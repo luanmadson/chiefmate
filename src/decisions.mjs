@@ -30,6 +30,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { actionCard, isAction } from './actions.mjs';
+import { afterState } from './after.mjs';
 import { addRunLesson, settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, pullRequestReview, unmarkSeen } from './attention.mjs';
 import { ownerAnswered, requestBack } from './charge.mjs';
@@ -1038,11 +1039,14 @@ function thirdPartyCard(notice, run, item, config, { label, failed, review, byLe
 
 function decisionCard(notice, item, config) {
   const recommend = { now: t('Do now'), later: t('Later'), discard: t('Discard') }[item.recommend] ?? '';
+  // The work its task waits for (the item's --after), not merged yet: its task starts only after it (CH-747).
+  const waits = (item.after ?? []).map(id => afterState(id)).filter(x => !x.over).map(x => `"${x.title}"`);
   return {
     id: notice.id, kind: 'decision', level: notice.level, seen: !!notice.seen, at: notice.at, project: item.project,
     label: t('Item #{number} of {project}', { number: item.id, project: projectName(config, item.project) }),
     title: item.title, what: clip(firstLine(item.description) || item.title, 300),
-    change: t("It becomes a task for {agent}, with the manager's review: one per project at a time, in your order.", { agent: item.agent ?? '-' }),
+    change: [t("It becomes a task for {agent}, with the manager's review: one per project at a time, in your order.", { agent: item.agent ?? '-' }),
+      waits.length ? t('It builds on the work of {runs}, not merged yet: it starts only once that work is merged or discarded.', { runs: waits.join(', ') }) : ''].filter(Boolean).join(' '),
     risk: item.recommend_risk || t('No risk noted.'),
     // "advice": the button the recommendation points to (ui/outcomes.js): Do now, Later (back to Planning) or Discard.
     recommend: [recommend, item.recommend_note].filter(Boolean).join(': '), recommendShort: recommend, advice: recommend ? item.recommend : null,

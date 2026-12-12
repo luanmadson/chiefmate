@@ -7066,6 +7066,8 @@ function drawTaskPage() {
   const kv = [
     i.recommend_note ? [t('Recommendation'), esc(i.recommend_note)] : null,
     i.recommend_risk ? [t('Risk'), esc(i.recommend_risk)] : null,
+    // The work its task waits for (--after), before it has a task: then the run says where that work stands.
+    i.after?.length && !i.run ? [t('Starts after the work of'), i.after.map(id => `<a href="#log/${encodeURIComponent(id)}">${esc(runTitle(id))}</a>`).join(', ')] : null,
     decided ? [t('Approved'), esc(decided)] : null,
     i.status === 'discarded' ? [t('Discarded'), esc([i.discarded_at ? relative(i.discarded_at) : '', i.discard_reason].filter(Boolean).join(' · '))] : null,
     i.agent ? [t('Who does it'), `${faceChip(i.agent, i.project)}${esc(agentName(i.agent, i.project))}`] : null,
