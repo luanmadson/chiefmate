@@ -4710,11 +4710,12 @@ try {
     `what changed since the last run is wrong: ${JSON.stringify(changes.map(c => [c.what, c.name, c.status]))}`);
     expect(context.sessions.length === 2 && context.sessions.every(s => s.error), "the project's live sessions without the owner's clone did not say why");
     // With the clone: each first message as openSession writes it, the manager's address at its end (with the crew to
-    // consult), then the rule to check where work stands before stating it.
+    // consult), then the rule to check where work stands before stating it and how to give the owner a file.
     const address = (await import(src('sessions.mjs'))).managerAddress(pageConfig, '<session id>', { project: 'alpha' });
     const checkFirst = (await import(src('ghrules.mjs'))).checkBeforeStating(pageConfig.owner || 'the owner');
+    const files = `## Files for ${pageConfig.owner || 'the owner'}\n\n${(await import(src('needs.mjs'))).fileRule(pageConfig, 'alpha')}`;
     const alphaSessions = ctx.projectContext(pageConfig, 'alpha').sessions;
-    expect(alphaSessions.length === 2 && alphaSessions.every(s => !s.error && s.text?.endsWith(`${address}\n\n${checkFirst}`) && s.text.includes(' consult --from <session id> <member> ') && s.tokens === ctx.tokens(s.text)),
+    expect(alphaSessions.length === 2 && alphaSessions.every(s => !s.error && s.text?.endsWith(`${address}\n\n${checkFirst}\n\n${files}`) && s.text.includes(' consult --from <session id> <member> ') && s.tokens === ctx.tokens(s.text)),
       `the Context tab's live sessions lack the manager's address: ${JSON.stringify(alphaSessions.map(s => [s.profile, s.error, s.text?.slice(-80)]))}`);
     expect(ctx.contextText(context).includes('by a shared tag') && ctx.contextText(context, { full: false }).includes('# Context of Ctx'), 'the context as text is wrong');
     const applied = ctx.applyChanges(ctxConfig, 'ctx', { modules: ['Board', 'Unused module'], exclude: [], notes: 'N', extra: { generalist: 'G', lead: 'L', manager: 'M' }, agentNotes: { designer: '' } });

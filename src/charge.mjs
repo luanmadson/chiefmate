@@ -13,15 +13,18 @@ import path from 'node:path';
 import { cloneRules, stepAccess } from './access.mjs';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { checkBeforeStating } from './ghrules.mjs';
+import { fileRule } from './needs.mjs';
 import { formatDate, formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory, taskTakers } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { deliveryPlace, pendingDeliveries } from './attention.mjs';
 import { planItems } from './planning.mjs';
+import { powerInfo } from './power.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
 import { citeContext, citeMarks } from './prcites.mjs';
 import { awaitsSend, repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
+import { holdReason, readSteer } from './steer.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, parseLevel, readJson, WORKSPACES, writeJson } from './util.mjs';
 import { parseBranchName } from './workspace.mjs';
@@ -323,23 +326,54 @@ function staleReason(i, byId, merged, closed = () => null) {
   return `its run [${run.id}] ${run.status === 'failed' ? 'already failed' : 'was canceled'}`;
 }
 
-/** Where a run still going stands, in a few words: its step, and what holds it. */
-function goingState(r) {
+/**
+ * Where a run still going stands, in a few words: its step, and what holds it. A waiting run's note was written when it
+ * stopped (its account's usage at that moment) and stays while the queue holds it: it is said as such, with the time it
+ * waits for.
+ */
+export function goingState(r, at = Date.now()) {
   const steps = [...(r.steps ?? []), ...(r.review ? [r.review] : [])];
-  const at = steps.findIndex(s => s.status === 'running' || s.status === 'pending');
-  const step = at >= 0 && r.status !== 'queued' ? `step ${at + 1} of ${steps.length} (${[steps[at].agent, steps[at].role].filter(Boolean).join(', ') || '?'})` : '';
+  const index = steps.findIndex(s => s.status === 'running' || s.status === 'pending');
+  const step = index >= 0 && r.status !== 'queued' ? `step ${index + 1} of ${steps.length} (${[steps[index].agent, steps[index].role].filter(Boolean).join(', ') || '?'})` : '';
+  const until = r.status === 'waiting' && r.notBefore && Date.parse(r.notBefore)
+    ? Date.parse(r.notBefore) > at ? `waits until ${formatDateTime(r.notBefore)}${r.limitWait ? " (its account's usage limit)" : ''}`
+      : `waited until ${formatDateTime(r.notBefore)}; it starts once its account's usage and the queue allow`
+    : '';
   const hold = r.onHold ? `held by ${r.onHold.by ?? 'the manager'}${r.onHold.reason ? `: ${r.onHold.reason}` : ''}`
-    : r.waitsAfter?.length ? `waits for run ${r.waitsAfter.join(', ')}` : r.waitsForCopy ? 'waits for the working copy' : '';
-  return { step, hold, note: clip(r.note, 160) };
+    : r.waitsAfter?.length ? `waits for run ${r.waitsAfter.join(', ')}` : r.waitsForCopy ? 'waits for the working copy' : until;
+  const note = r.note ? (r.status === 'waiting' ? `When it stopped: ${clip(r.note, 160)}` : clip(r.note, 160)) : '';
+  return { step, hold, note };
+}
+
+/**
+ * What keeps every run of the project from starting now, whatever each run's own line says, or null: Chiefmate on
+ * standby or stopping (src/power.mjs), the owner's focus (src/steer.mjs: everything paused, this project paused, or out
+ * of the focus) or the project set aside (defect: an opening said two runs waited for a 5-hour window at 97%, written
+ * when they stopped, when it was at 20% and the owner had paused the crew).
+ */
+export function crewHold(projectId, owner = 'the owner', { steer = readSteer(), power = powerInfo() } = {}) {
+  if (power?.mode === 'stopping') return `Chiefmate is stopping now (${power.target ?? 'stop'}): no run starts.`;
+  if (power?.mode === 'standby') return `Chiefmate is on standby since ${formatDateTime(power.since)}, at ${owner}'s choice: no run of any project starts or resumes until ${owner} turns it back on.`;
+  const why = holdReason(projectId, steer);
+  if (!why) return null;
+  const when = `${steer.since ? ` since ${formatDateTime(steer.since)}` : ''}${steer.until ? `, until ${formatDateTime(steer.until)}` : ''}`;
+  return {
+    all: `${owner}'s focus pauses every project${when}: no run of this project starts until it ends.`,
+    focus: `${owner}'s focus is on other projects${when}: no run of this project starts until it ends.`,
+    paused: `${owner} paused this project: no run of it starts until they resume it.`,
+    hibernated: 'This project is hibernated: no run of it starts.',
+    retired: 'This project is retired: no run of it starts.',
+  }[why] ?? `No run of this project starts now (${why}).`;
 }
 
 /**
  * A project's open matters, only of "projectId": { plan (the board's order, each with "stale" when its status
  * disagrees with the runs or GitHub), going (the runs queued, running, paused or waiting), recent (newest first),
  * deliveries (oldest first), sessions, github (the latest reading of its pull requests on GitHub, src/prcheck.mjs, or
- * null) }. The sessions are given by the caller (src/sessions.mjs imports this module).
+ * null), hold (what keeps all its runs from starting now, crewHold, or null) }. The sessions are given by the caller
+ * (src/sessions.mjs imports this module).
  */
-export function openMatters(config, projectId, { runs = listRuns(), items = planItems(), sessions = [], github = githubFacts(projectId) } = {}) {
+export function openMatters(config, projectId, { runs = listRuns(), items = planItems(), sessions = [], github = githubFacts(projectId), hold = crewHold(projectId, config.owner || 'the owner') } = {}) {
   const ours = ofProject(config, projectId);
   const outcome = r => (r.outcome ? [r.outcome.done?.join('; '), r.outcome.change, r.outcome.needs ? `needs the owner: ${r.outcome.needs}` : ''].filter(Boolean).join(' ') : '');
   const byId = new Map(runs.filter(r => ours(r.project)).map(r => [r.id, r]));
@@ -373,7 +407,7 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
     .map(s => ({ id: s.id, name: s.name, tool: s.tool, mode: s.mode === 'app' ? 'app' : 'window', started: s.started ?? s.created }));
   // What the lists leave out past MAX, counted, so the reader knows there is more (never a silent cut).
   const more = { plan: open.length - plan.length, going: goingAll.length - going.length, deliveries: waiting.length - deliveries.length, recent: ended.length - recent.length, sessions: open_.length - live.length };
-  return { plan, going, recent, deliveries, sessions: live, github: github ?? null, more };
+  return { plan, going, recent, deliveries, sessions: live, github: github ?? null, hold: hold ?? null, more };
 }
 
 /** A list's lines, with a last line saying how many more it leaves out (n), if any. */
@@ -413,7 +447,10 @@ export function mattersText(m, owner = 'the owner', { when = 'now', at = now(), 
   const hours = ms => `${Math.floor(ms / 3600_000)} h`;
   const sections = [
     ['### Planning board: open items', withMore(m.plan.map(planLine), m.more?.plan, 'open items (the planning board has them all)')],
-    ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', withMore((m.going ?? []).map(goingLine), m.more?.going, 'runs going on or queued')],
+    ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', [
+      ...(m.hold ? [`Now: ${m.hold}${m.going?.length ? " This prevails over what each run's line below says of why it waits." : ''}`] : []),
+      ...withMore((m.going ?? []).map(goingLine), m.more?.going, 'runs going on or queued'),
+    ]],
     githubSection(m.github, owner),
     [`### Deliveries waiting for ${owner} (not merged, not discarded)`, withMore(m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.toSend ? `, not sent yet: someone else reviews this project's work, and it reaches them only once ${owner} allows the send on its card (Send pushes the branch and opens the pull request)` : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`), m.more?.deliveries, 'deliveries waiting')],
     ['### Runs of the last 7 days, newest first, with their final summary', withMore(m.recent.map(r => `- ${formatDateTime(r.ended)}, ${r.title} [run ${r.run}]: ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`), m.more?.recent, 'runs of the last 7 days')],
@@ -508,7 +545,7 @@ ${owner} talks to you directly from the project's page in the Chiefmate app. You
     ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${memory}${marks.length ? `\n\n(Where what this names stands now: ${marks.join('; ')}. This replaces what the memory says of it.)` : ''}`
     : "## The project's memory\n\nNone yet.";
   const matters = mattersText(openMatters(config, projectId, { sessions }), owner, { when: 'as this conversation started' });
-  return [parts.map(p => p.text).join('').trim(), role, checkBeforeStating(owner, { shell: false }), facts, memoryText, matters].filter(Boolean).join('\n\n');
+  return [parts.map(p => p.text).join('').trim(), role, checkBeforeStating(owner, { shell: false }), `## Files for ${owner}\n\n${fileRule(config, projectId)}`, facts, memoryText, matters].filter(Boolean).join('\n\n');
 }
 
 /** One request with its latest state: the answer, the notes, and the linked run or project. */

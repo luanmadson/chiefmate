@@ -503,6 +503,7 @@ export async function summarize(config, session, items, ask) {
   const prompt = `Below is a live working session between ${config.owner || 'the owner'} and an AI agent on the project ${config.projects?.[session.project]?.name ?? session.project}. Write a summary for whoever works on it next, in exactly this shape and nothing else, the labels "Done:" and "Open:" as they are and the rest in ${languageName(config.language || 'en')}:
 Done: <what was done, one to three sentences, with files or commits that matter>
 Open: <what was left open or still to decide, one to three sentences, or "none">
+Take every fact (commits, pull requests, branches, files) only from the session below: name none it doesn't name.
 
 ${digest}`;
   const answer = ask ? await ask(prompt, config).catch(() => null) : null;
