@@ -18,12 +18,13 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { docsDir } from './access.mjs';
 import { moveImages, takeImages } from './attachments.mjs';
-import { agentKey, droppedMemoryLines, lessonLines, MEMORY_RULE, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines, saveAgentMemory, takeAgentMemory } from './agents.mjs';
+import { agentKey, droppedMemoryLines, lessonLines, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines } from './agents.mjs';
 import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
 import { consultable, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory } from './leads.mjs';
+import { applyMemory, drawerLines, memoryDrawers, memoryRule, readCraft, readDecisions, readNow, takeMemoryBlock } from './memory.mjs';
 import { reportEvent } from './news.mjs';
 import { planItems } from './planning.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
@@ -243,7 +244,7 @@ export function workStanding(config, session, { cloneOf = () => null, agents = l
     head,
     `## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`,
     ...(who ? memberSections(config, session.project, profile, agents, { marks: false }) : []),
-    ...projectRules(config, session.project, { member, base: who && !who.lead ? who.member.base ?? who.id : null, cloneOf }),
+    ...projectRules(config, session.project, { member, base: who && !who.lead ? who.member.base ?? who.id : null, cloneOf, drawers: !!who && !!workMemoryKey(config, { project: session.project, member: who.id }) }),
   ].join('\n\n');
 }
 
@@ -289,7 +290,7 @@ ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detach
     parts.push(`## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`);
     parts.push(...memberSections(config, projectId, profile));
   }
-  parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions, apart }));
+  parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions, apart, drawers: !!profile.member && !!workMemoryKey(config, { project: projectId, member: profile.member }) }));
   parts.push(where.about
     ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and ${openingAnswer(owner, '', apart)}`
     : fresh?.message ? `## Now\nRead the documentation's index (${apart ? 'your standing instructions say where, ' : ''}when there is one) and what you need of the above, then answer the message from ${owner} that comes right after this one.`
@@ -301,8 +302,9 @@ Read the documentation's index (${apart ? 'your standing instructions say where,
 /**
  * The member's own part of a "Work now" session's standing instructions (workStanding): its instructions as a step of its gets them (its role's
  * file, the installation's and the project's notes for it, its own as an agent of the settings: ownParts, src/consult.mjs,
- * never a team lead's role nor the manager's work) and its own memory in the project (src/agents.mjs), with how to
- * update it from the session (keepWorkMemory). A team lead's memory is the project's, already among the sections.
+ * never a team lead's role nor the manager's work), its lessons and its memory's five drawers in the project
+ * (src/memory.mjs: the owner's decisions, the project's notes, its craft, its pitfalls and its fronts of work), with how
+ * to update them from the session (keepWorkMemory). A team lead's memory is the project's, already among the sections.
  * The instructions go whole, as its steps get them: a cut had dropped, unseen, the rules at their end. Past
  * AGENT_TEXT_MAX the daily check tells the owner (src/dailycheck.mjs), who decides whether to condense them.
  * marks: false leaves out where what the memory names stands now (the first message says it, workContext).
@@ -326,18 +328,17 @@ ${own}`);
   }
   const key = workMemoryKey(config, { project: projectId, member: who.id });
   if (key) {
-    const memory = readAgentMemory(key, projectId);
+    const drawers = memoryDrawers(config, { key, projectId, name: profile.memberName });
     const lessons = lessonLines(readAgentLessons(key, projectId)).join('\n').trim();
     if (lessons) parts.push(lessons);
-    const dropped = droppedMemoryLines(readDroppedLines(key, projectId, { memory })).join('\n');
-    parts.push(`## Your memory in this project (${profile.memberName}'s own; ${memory.length} characters)
-${memory || '(empty: start it in this session)'}${marks ? nowLine(memory, openingCites(config, projectId)) : ''}${dropped}
+    const named = drawers.map(d => d.text).join('\n');
+    // A line it dropped and brought back, in any drawer, is no longer shown as dropped.
+    const dropped = droppedMemoryLines(readDroppedLines(key, projectId, { memory: named })).join('\n');
+    parts.push(`## Your memory, in five drawers (${profile.memberName}'s; kept whole, nothing is cut)
+The same memory your steps in the crew's runs read and update, for ${name}. Read it all before you start.
+${drawerLines(drawers).join('\n')}${marks ? nowLine(named, openingCites(config, projectId)) : ''}${dropped}
 
-It is the same memory your steps in the crew's runs read and update. When something lasting comes up here (a preference of ${owner}'s, a pitfall of the project, what worked) and when the work comes to an end, end that message with your whole memory updated, in a block fenced exactly like this:
-~~~agent-memory
-<your whole memory for this project>
-~~~
-Chiefmate saves it at once, for ${name} only, and takes it out of what ${owner} reads. ${MEMORY_RULE(name)} With nothing new to keep, don't send it.`);
+${memoryRule(config, name, { live: true }).join('\n')}`);
   }
   return parts;
 }
@@ -346,19 +347,20 @@ Chiefmate saves it at once, for ${name} only, and takes it out of what ${owner} 
 export const workMemoryKey = (config, session) => (session?.member && session.member !== LEAD && session.member !== 'manager' && memoryOn(config) ? agentKey(config, session.project, session.member) : null);
 
 /** A "Work now" agent's words without its memory block (keepWorkMemory), as the app shows them while it writes. */
-export const withoutMemory = text => takeAgentMemory(text).report;
+export const withoutMemory = text => takeMemoryBlock(text).report;
 
 /**
- * What the agent of a "Work now" session says, with its memory taken out (memberSections): saved at once in its memory of
- * the project. { text (what the owner reads), saved ({ chars, trimmed }), error }.
+ * What the agent of a "Work now" session says, with its memory block taken out (memberSections): what changed goes at
+ * once to its drawers (applyMemory, src/memory.mjs). { text (what the owner reads), saved (what changed: { added,
+ * dropped, fronts, closed, missed, whole, chars }), error }.
  */
 export function keepWorkMemory(config, session, text) {
   const key = session?.work ? workMemoryKey(config, session) : null;
   if (!key) return { text, saved: null };
-  const taken = takeAgentMemory(text);
+  const taken = takeMemoryBlock(text);
   if (!taken.memory) return { text, saved: null };
   try {
-    return { text: taken.report, saved: saveAgentMemory(key, session.project, taken.memory) };
+    return { text: taken.report, saved: applyMemory(config, { key, projectId: session.project, body: taken.memory, by: session.memberName ?? session.member }) };
   } catch (error) {
     return { text: taken.report, saved: null, error: error.message };
   }
@@ -369,11 +371,13 @@ const notesText = (project, member, base) => [project.about, project.site ? `Sit
 
 /**
  * What holds for the work on a project, from its settings and records: the personal documentation (its folder and
- * index), the project's notes (with the member's own) and its memory. cites: what their names are marked against
- * (openingCites), or none: a "Work now" session's standing instructions carry them unmarked, and its first message
- * says where what they name stands now (projectSections with "apart").
+ * index), the project's notes (with the member's own), the owner's decisions that hold there and its technical notes
+ * (the project's memory, src/memory.mjs). drawers: a crew member's own sections carry those two with its own drawers
+ * (memberSections), so they are left out here. cites: what their names are marked against (openingCites), or none: a
+ * "Work now" session's standing instructions carry them unmarked, and its first message says where what they name
+ * stands now (projectSections with "apart").
  */
-export function projectRules(config, projectId, { member = null, base = null, cloneOf = () => null, cites = null } = {}) {
+export function projectRules(config, projectId, { member = null, base = null, cloneOf = () => null, cites = null, drawers = false } = {}) {
   const project = config.projects[projectId];
   const parts = [];
   const docs = docsFolder(config, project, cloneOf);
@@ -385,8 +389,12 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   const mark = text => (cites ? nowLine(text, cites) : '');
   const notes = notesText(project, member, base);
   if (notes) parts.push(`## The project's notes\n${notes}${mark(notes)}`);
+  if (drawers) return parts;
+  const owner = config.owner || 'the owner';
+  const decisions = readDecisions(projectId);
+  if (decisions) parts.push(`## ${owner}'s decisions (recorded with the date and ${owner}'s own words; the newest holds)\n${decisions}${mark(decisions)}`);
   const memory = readMemory(projectId);
-  if (memory) parts.push(`## The project's memory (its lasting decisions and facts, kept by the manager)\n${memory}${mark(memory)}`);
+  if (memory) parts.push(`## The technical notes of ${project.name ?? projectId} (the project's memory)\n${memory}${mark(memory)}`);
   return parts;
 }
 
@@ -400,16 +408,16 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
  * apart: the documentation, the notes and the memories are in the session's standing instructions (workStanding):
  * only where what they name stands now is said here. Returns the sections.
  */
-export function projectSections(config, projectId, { member = null, base = null, cloneOf = () => null, sessions = [], live = true, at = now(), apart = false } = {}) {
+export function projectSections(config, projectId, { member = null, base = null, cloneOf = () => null, sessions = [], live = true, at = now(), apart = false, drawers = false } = {}) {
   const owner = config.owner || 'the owner';
   // What the old texts below name (pull requests, board items, runs' branches) is marked with where it stands now: the
   // pull requests as GitHub answered as the session opened (src/prcheck.mjs), the board and the runs as they are.
   const all = listRuns();
   const cites = openingCites(config, projectId, { runs: all });
-  const parts = apart ? [] : projectRules(config, projectId, { member, base, cloneOf, cites });
+  const parts = apart ? [] : projectRules(config, projectId, { member, base, cloneOf, cites, drawers });
   if (apart) {
     const key = member ? workMemoryKey(config, { project: projectId, member }) : null;
-    const named = [notesText(config.projects[projectId], member, base), readMemory(projectId), key ? readAgentMemory(key, projectId) : ''].filter(Boolean).join('\n');
+    const named = [notesText(config.projects[projectId], member, base), readDecisions(projectId), readMemory(projectId), ...ownDrawers(key, projectId)].filter(Boolean).join('\n');
     const { marks } = citeMarks(named, cites);
     if (marks.length) parts.push(`## Where what your standing instructions name stands now\nThe project's notes and the memories in your standing instructions name pull requests, board items or runs. Where each stands as this session opens: ${marks.join('; ')}. This replaces what they say of it.`);
   }
@@ -449,9 +457,12 @@ export function openingTexts(config, projectId, { member = null } = {}) {
   const notes = readWorkNotes(projectId, 3).flatMap(n => [n.done, n.decided, n.open]);
   const requests = readRequests().filter(x => x.project === projectId && ['pending', 'waiting', 'owner'].includes(x.status)).slice(-6).map(r => r.plan);
   const key = member ? workMemoryKey(config, { project: projectId, member }) : null;
-  return [...notes, ...requests, project.notes, ...Object.values(project.agent_notes ?? {}), readMemory(projectId), key ? readAgentMemory(key, projectId) : '']
+  return [...notes, ...requests, project.notes, ...Object.values(project.agent_notes ?? {}), readDecisions(projectId), readMemory(projectId), ...ownDrawers(key, projectId)]
     .filter(x => typeof x === 'string' && x.trim());
 }
+
+/** A member's own drawers in a project (src/memory.mjs: its craft, pitfalls and fronts of work), as texts; none without a key. */
+const ownDrawers = (key, projectId) => (key ? [readCraft(key), readAgentMemory(key, projectId), readNow(key, projectId)] : []);
 
 /** What the marks of the opening's old texts are read against (citeContext in src/prcites.mjs). */
 function openingCites(config, projectId, { runs = listRuns() } = {}) {

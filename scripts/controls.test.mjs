@@ -223,5 +223,5 @@ test("the daily check names an agent's text past its size, for the owner to shor
   saveAgentMemory(agentKey(config, 'site', 'generalist'), 'site', `- ${'m'.repeat(998)}`);
   const [again] = (await agentTexts(config)).filter(a => a.agent === 'generalist');
   assert.equal(again.chars, daniel.chars + 1000);
-  assert.deepEqual(again.parts[2], ['its memory in site', 1000]);
+  assert.deepEqual(again.parts[2], ['its pitfalls in site', 1000]);
 });

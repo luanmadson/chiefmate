@@ -303,9 +303,12 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 it becomes a proposal on the planning board. --same-as <n>: one more case
                                                 of open gap n (in other words, or with none). gap list; gap close <n>;
                                                 gap merge <n> --into <m>: the same gap recorded twice joins the first
-  node src/cli.mjs project-memory <project> | add <project> "<decision>" [--source ".."] | remove <project> <n>
-                                                the memory of a project with no team lead, kept by the manager: its
-                                                lasting decisions and facts, one dated line each; every step reads it
+  node src/cli.mjs project-memory <project> | add <project> "<fact>" [--source ".."] | remove <project> <n>
+                                                the technical notes of a project (its memory): its lasting facts, one
+                                                dated line each; every step and live session of it reads them
+  node src/cli.mjs decisions [--project <id>] | decision add "<decision>" [--project <id>] [--source ".."] | decision remove <n>
+                                                the owner's decisions, with the date and their words: for every project,
+                                                or one with --project; every crew member reads those that hold for it
   node src/cli.mjs check                         the daily check now: what has been left standing and asks for your
                                                 action (it comes with the day's first summary by itself)
   node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run>]
@@ -1397,7 +1400,7 @@ async function agentsCommand() {
     for (const [p, s] of Object.entries(a.record.byProject)) console.log(`  in ${p}: ${recordLine(s)}`);
     for (const x of a.record.byLevels ?? []) console.log(`  on ${x.model ?? 'default'} · ${x.effort ?? 'default'}: ${x.count} task(s), ${percent(x)} approved with no correction, mean ${minutes(x.meanMs)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens`);
     for (const x of a.record.latest) console.log(`  - ${formatDateTime(x.at)} ${x.project}: ${x.task} (${x.status}${x.corrected ? `, corrected${x.note ? `: ${x.note}` : ''}` : ''}) [${x.run}]`);
-    for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
+    for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s) of pitfalls, ${m.fronts} front(s) of work, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
     for (const e of agents.agentHistory({ agent: a.key }).slice(-5)) console.log(`  ${formatDateTime(e.at)} ${e.by}: ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`);
     return;
   }
@@ -1405,7 +1408,8 @@ async function agentsCommand() {
     const a = agents.findAgent(config, key);
     if (!a || !project) throw new Error('Use: node src/cli.mjs agents memory <key> --project <id>');
     const m = agents.agentMemoryText(config, a.key, project);
-    console.log(m.text || `${a.name} has no memory in ${project} yet.`);
+    const drawers = [['Its craft, in every project', m.craft], [`Its pitfalls in ${project}`, m.text], [`Its fronts of work in ${project}`, m.now]].filter(([, text]) => text);
+    console.log(drawers.map(([title, text]) => `## ${title}\n${text}`).join('\n\n') || `${a.name} has no memory in ${project} yet.`);
     return;
   }
   // The lessons Chiefmate keeps for an agent in a project (src/agents.mjs): anyone reads them; only the manager or the
@@ -2442,6 +2446,36 @@ async function main() {
       }
       const r = leads.addMemoryLine(project, more.join(' '), { source: option('--source') ?? (review ? `run ${process.env.CHIEFMATE_RUN}` : process.env.CHIEFMATE_MANAGER ? null : 'owner') });
       console.log(r.added ? `Recorded in the memory of ${project} (${r.chars} characters); every step of it reads it.` : 'That is already in the memory.');
+      return;
+    }
+    case 'decisions':
+    case 'decision': {
+      // The owner's decisions (src/memory.mjs, the first drawer of the crew's memory): anyone reads them; the manager and
+      // the owner write them here, the crew from its memory block.
+      const memory = await import('./memory.mjs');
+      const config = loadConfig();
+      const [first, ...more] = words();
+      const action = ['add', 'remove'].includes(first) ? first : 'list';
+      const project = option('--project');
+      if (project && !config.projects?.[project]) throw new Error(`Unknown project: ${project}`);
+      if (action === 'list') {
+        const lines = memory.readDecisions(null).split('\n').filter(l => l.trim());
+        const shown = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !project || ['all', project].includes(memory.scopeOf(l)));
+        console.log(shown.map(([n, l]) => `${String(n).padStart(3)}. ${l}`).join('\n') || 'No decision recorded yet.');
+        return;
+      }
+      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) crewRefused('Only the manager or the owner writes the decisions here: a crew member records one in its memory block ("decision:").');
+      const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner';
+      if (action === 'remove') {
+        const gone = memory.removeDecision(more[0], { by });
+        if (!gone) throw new Error(`No decision ${more[0] ?? ''}: decisions lists them.`);
+        console.log(`To the archive: ${gone}`);
+        return;
+      }
+      if (!more.join(' ').trim()) throw new Error('Use: node src/cli.mjs decision add "<the decision, with the owner\'s words>" [--project <id>] [--source "<where from>"]');
+      const source = option('--source');
+      const r = memory.addDecision(more.join(' '), { project: project ?? 'all', by: source ? `${by}, ${source}` : by });
+      console.log(r.added ? `Recorded for ${project ?? 'every project'}: every crew member there reads it.` : 'That decision is already recorded.');
       return;
     }
     case 'check': {

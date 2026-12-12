@@ -15,7 +15,7 @@ const temp = process.env.CHIEFMATE_DATA;
 
 const agents = await import('../src/agents.mjs');
 const {
-  addAgentLesson, addRunLesson, agentLessonsFile, agentMemoryLines, bigDrop, droppedFile, droppedLines, previousMemoryFile,
+  addAgentLesson, addRunLesson, agentLessonsFile, bigDrop, droppedFile, droppedLines, droppedMemoryLines, previousMemoryFile,
   readAgentLessons, readAgentMemory, readDroppedLines, removeAgentLesson, saveAgentMemory,
 } = agents;
 
@@ -47,9 +47,8 @@ test('agents: a memory that drops most of its lines keeps them apart, shown agai
   assert.equal(readFileSync(previousMemoryFile(key, project), 'utf8').trim(), LESSONS.join('\n'), 'the version before is kept');
   const dropped = readDroppedLines(key, project);
   assert.deepEqual(dropped.map(d => d.line), LESSONS);
-  const prompt = agentMemoryLines({ memory: readAgentMemory(key, project), name: 'Marcos', projectName: 'Site', dropped }).join('\n');
+  const prompt = droppedMemoryLines(dropped).join('\n');
   assert.match(prompt, /Lines you dropped from this memory lately[\s\S]*git fetch is refused/);
-  assert.match(prompt, /never start it over/);
 
   // It brings two back, in other places and with a word changed at the end: those leave the list.
   saveAgentMemory(key, project, ['- Header geometry: the nav gap is 18px at 1280', '- git fetch is refused in the copy (say so)', '- Simulate a signed-in reader by answering get-session'].join('\n'));
@@ -71,7 +70,7 @@ test('agents: condensing a memory or changing a line is no big drop', () => {
   assert.deepEqual(droppedLines('# Heading\n\n- kept\n(cut at 4000 characters: condense it)', '- kept'), [], 'headings and the ceiling note are no lines');
 });
 
-test('agents: the lessons stay out of the memory, once each, the oldest going first past the ceiling', () => {
+test('agents: the lessons stay out of the memory, once each, the oldest going first past the ceiling', async () => {
   const [key, project] = fresh('writer');
   assert.equal(addAgentLesson(key, project, 'Two claims without a source', { source: 'review of "Article"', at: new Date('2026-12-09T12:00:00Z') }).added, true);
   assert.equal(addAgentLesson(key, project, '  Two claims   without a source ', { source: 'review of "Other"' }).added, false, 'the same words, not again');
@@ -80,10 +79,12 @@ test('agents: the lessons stay out of the memory, once each, the oldest going fi
   // The agent's own memory, however it is rewritten, never touches them.
   saveAgentMemory(key, project, '- my own line');
   assert.match(readAgentLessons(key, project), /Two claims/);
-  const prompt = agentMemoryLines({ memory: '- my own line', name: 'Paulo', projectName: 'Site', lessons: readAgentLessons(key, project) }).join('\n');
-  assert.ok(prompt.indexOf('Lessons confirmed') < prompt.indexOf('Your memory in this project'), 'the lessons come first');
+  const { ownMemoryLines } = await import('../src/memory.mjs');
+  const site = { projects: { [project]: { name: 'Site' } } };
+  const prompt = ownMemoryLines(site, { key, projectId: project, name: 'Paulo' }).join('\n');
+  assert.ok(prompt.indexOf('Lessons confirmed') < prompt.indexOf("## Your memory (Paulo's own"), 'the lessons come first');
   assert.match(prompt, /can't change them/);
-  assert.doesNotMatch(agentMemoryLines({ memory: '', name: 'Paulo', projectName: 'Site' }).join('\n'), /Lessons confirmed/, 'none, no heading');
+  assert.doesNotMatch(ownMemoryLines(site, { key: 'nobody', projectId: project, name: 'Paulo' }).join('\n'), /Lessons confirmed/, 'none, no heading');
 
   for (let i = 0; i < 40; i++) addAgentLesson(key, project, `Lesson number ${i} ${'x'.repeat(80)}`);
   const kept = readAgentLessons(key, project);

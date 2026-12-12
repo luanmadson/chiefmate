@@ -12,7 +12,7 @@ import { readDefects } from './defects.mjs';
 import { effortSource, setEffort } from './effort.mjs';
 import { t } from './i18n.mjs';
 import { cleanReason, HISTORY_FILE, recordConfigChange } from './instructions.mjs';
-import { LEAD, takeBlock } from './leads.mjs';
+import { LEAD } from './leads.mjs';
 import { listRuns, stepsOf } from './store.mjs';
 import { agentTool, cleanRecord, levelSummary, localDay, readQuality, rereadRecords, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
 import { clip, DATA, ensureDir, now } from './util.mjs';
@@ -109,6 +109,8 @@ export function findAgent(config, name, project = null, list = roster(config)) {
 
 const safeName = id => String(id).replace(/[^\w.@-]/g, '_').replace(/^\.+/, '_');
 export const agentMemoryFile = (key, projectId) => path.join(agentsDir(), safeName(key), 'memory', `${safeName(projectId)}.md`);
+/** Its craft (src/memory.mjs): what it learned of its work, in every project; one per agent, whatever the project's crew. */
+export const agentCraftFile = key => path.join(agentsDir(), safeName(String(key).split('@')[0]), 'craft.md');
 /** Whether the crew keeps a memory ("agent_memory": false turns it off). */
 export const memoryOn = config => config?.agent_memory !== false;
 
@@ -120,12 +122,19 @@ export function readAgentMemory(key, projectId) {
   }
 }
 
-/** Its size and last save, for the app and the manager; null when there is none yet. */
+/**
+ * Its memory's size and last save in a project, for the app and the manager: its pitfalls (chars, lines) and its fronts
+ * of work (src/memory.mjs); null when there is none yet.
+ */
 export function agentMemoryInfo(key, projectId) {
   try {
     const file = agentMemoryFile(key, projectId);
-    const text = readFileSync(file, 'utf8').trim();
-    return text ? { chars: text.length, lines: text.split('\n').length, updated: statSync(file).mtime.toISOString() } : null;
+    const text = readText(file).trim();
+    const now = readText(agentNowFile(key, projectId));
+    const fronts = (now.match(/^### /gm) ?? []).length;
+    if (!text && !fronts) return null;
+    const updated = [file, agentNowFile(key, projectId)].filter(f => existsSync(f)).map(f => statSync(f).mtime.toISOString()).sort().at(-1);
+    return { chars: text.length, lines: text ? text.split('\n').length : 0, fronts, updated };
   } catch {
     return null;
   }
@@ -156,7 +165,7 @@ export function droppedLines(before, after) {
 /**
  * A memory given back with most of its lines gone: at least DROP_MIN lines, and at least half of what it had. An agent
  * that rewrites its memory around the task at hand loses the lessons of the ones before (as the designer's in a
- * project did on 2026-12-09), so those lines are kept apart (droppedFile) and shown to it again (agentMemoryLines).
+ * project did on 2026-12-09), so those lines are kept apart (droppedFile) and shown to it again (droppedMemoryLines).
  */
 export const DROP_MIN = 3;
 export const bigDrop = (before, dropped) => dropped.length >= DROP_MIN && dropped.length * 2 >= memoryLines(before).length;
@@ -165,6 +174,8 @@ export const DROPPED_DAYS = 7;
 const DAY = 24 * 60 * 60 * 1000;
 
 const sideFile = (key, projectId, kind) => agentMemoryFile(key, projectId).replace(/\.md$/, `.${kind}.md`);
+/** Its fronts of work in a project (src/memory.mjs): where each stands and its next step. */
+export const agentNowFile = (key, projectId) => sideFile(key, projectId, 'now');
 /** The memory before its latest save, kept to bring it back by hand. */
 export const previousMemoryFile = (key, projectId) => sideFile(key, projectId, 'prev');
 /** The lines dropped in a big drop: "<date>\t<line>" each, until the agent brings them back or DROPPED_DAYS pass. */
@@ -189,7 +200,8 @@ export function readDroppedLines(key, projectId, { memory = readAgentMemory(key,
 }
 
 /**
- * Saves an agent's memory in a project, whole: { chars, dropped }. The memory before it is kept
+ * Saves an agent's pitfalls in a project, whole (its memory there before the drawers; the crew's own changes go through
+ * applyMemory in src/memory.mjs): { chars, dropped }. The memory before it is kept
  * (previousMemoryFile). When the new one drops most of the old lines (bigDrop), they are kept apart for DROPPED_DAYS and
  * shown to the agent at its next steps, to bring back what still helps; "dropped" says how many.
  */
@@ -264,32 +276,6 @@ export function addRunLesson(config, run, text, { source = 'owner', at } = {}) {
   return keys.filter(k => addAgentLesson(k, run.project, text, { source, ...(at ? { at } : {}) }).added);
 }
 
-/** The memory a step returned, taken out of its report: { memory (or null), report }. */
-export function takeAgentMemory(report) {
-  const { body, report: rest } = takeBlock(report, 'agent-memory');
-  return { memory: body, report: rest };
-}
-
-/** A crew member's part of the prompt (src/runs.mjs, promptParts): its memory in this project, and how to return it. */
-export function agentMemoryLines({ memory, name, projectName, lessons = '', dropped = [] }) {
-  return [
-    ...lessonLines(lessons),
-    '',
-    `## Your memory in this project (${name}'s own; ${memory.length} characters)`,
-    memory || '(empty: start it at the end of this task)',
-    ...droppedMemoryLines(dropped),
-    '',
-    'At the very end of your last message, after your report, return this memory whole and updated, in a block fenced exactly like this:',
-    '~~~agent-memory',
-    '<your whole memory for this project>',
-    '~~~',
-    `${MEMORY_RULE(projectName)} Chiefmate keeps it for you in this project only and takes the block out of your report. With nothing new to keep, return it unchanged.`,
-  ];
-}
-
-/** How an agent keeps its memory, in its steps and in its live sessions alike. */
-export const MEMORY_RULE = projectName => `Keep in it only short, lasting lessons for all your next tasks in ${projectName}, not only for this one, one line each: what worked, the owner's preferences, the project's pitfalls and how to get around them. Add to it, never start it over: keep the lessons of earlier tasks even when this one didn't need them, and drop a line only when it is wrong or no longer true. Leave out the state of things (what waits, a pull request's or a branch's status, today's numbers): it is read fresh each time. The most important first; merge what repeats, so it stays easy to read. Chiefmate keeps it whole: nothing is cut. Never secrets, passwords or personal data.`;
-
 /** The lessons Chiefmate keeps for an agent, as its prompt shows them (empty when there are none). */
 export function lessonLines(lessons) {
   if (!String(lessons ?? '').trim()) return [];
@@ -308,7 +294,7 @@ export function droppedMemoryLines(dropped = []) {
     '',
     `### Lines you dropped from this memory lately (kept apart by Chiefmate for ${DROPPED_DAYS} days)`,
     ...dropped.map(d => (d.line.startsWith('-') ? d.line : `- ${d.line}`)),
-    'Bring back into your memory, in your words, the ones that still hold; the rest go by themselves.',
+    'Bring back the ones that still hold, in your words, as entries of your memory block (a pitfall, a note, your craft); the rest go by themselves.',
   ];
 }
 
@@ -662,12 +648,15 @@ export function agentSettings(config, key) {
   return { key: a.key, kind: a.kind, name: a.name, base: a.base, rank: a.rank, projects: a.projects, settings };
 }
 
-/** An agent's memory in one of its projects, for the app's card: { text, info }. */
+/** An agent's memory in one of its projects, for the app's card (src/memory.mjs): { text (its pitfalls), now (its fronts of work), craft, info }. */
 export function agentMemoryText(config, key, projectId) {
   const a = findAgent(config, key);
   if (!a) throw new Error(t('Unknown agent: {id}', { id: key ?? '' }));
   if (!config.projects?.[projectId]) throw new Error(t('Unknown project: {id}', { id: projectId ?? '' }));
-  return { agent: a.key, project: projectId, text: readAgentMemory(a.key, projectId), info: agentMemoryInfo(a.key, projectId) };
+  return {
+    agent: a.key, project: projectId, text: readAgentMemory(a.key, projectId), now: readText(agentNowFile(a.key, projectId)).trim(), craft: readText(agentCraftFile(a.key)).trim(),
+    info: agentMemoryInfo(a.key, projectId),
+  };
 }
 
 const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');

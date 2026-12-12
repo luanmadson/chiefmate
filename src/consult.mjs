@@ -14,11 +14,12 @@ import path from 'node:path';
 import { attachedLines, citedDocs, citedProjectFiles, cloneRules, denyRules, stepAccess } from './access.mjs';
 import { accountOut, outReason } from './switch.mjs';
 import { openingAccount, sessionAccount } from './accounts.mjs';
-import { agentKey, lessonLines, memoryOn, readAgentLessons, readAgentMemory } from './agents.mjs';
+import { agentKey, lessonLines, memoryOn, readAgentLessons } from './agents.mjs';
 import { runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { LEAD, readMemory } from './leads.mjs';
+import { LEAD } from './leads.mjs';
+import { drawerLines, memoryDrawers } from './memory.mjs';
 import { held as powerHeld } from './power.mjs';
 import { noteConsult, patchSession, projectClone, readSession, sessionHistory } from './sessions.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
@@ -163,8 +164,9 @@ export const ownParts = member => (member.instructionParts ?? [{ key: 'agent', t
 
 /**
  * The consulted member's instructions: its own, its role here (consulted, read only, briefly, in the owner's language),
- * its memory in the project (read, never changed), the project's notes and memory. memory: false leaves out the two
- * memories, which change with the work (consultMark).
+ * its lessons, the project's notes and its memory's drawers there (src/memory.mjs: the owner's decisions, the project's
+ * technical notes, its craft, pitfalls and fronts of work; read, never changed). memory: false leaves out the drawers,
+ * which change with the work (consultMark).
  */
 export function consultSystem(config, projectId, target, caller, { memory: withMemory = true } = {}) {
   const owner = config.owner || 'the owner';
@@ -183,12 +185,12 @@ ${caller.label} is working with ${owner} on ${name} and consults you, ${target.n
     [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : ''].filter(Boolean).join('\n'),
     ...(project.notes ? ['### Notes for the crew', clip(project.notes, 6000)] : []),
   ].filter(Boolean).join('\n\n');
-  const own = withMemory && target.id !== LEAD && memoryOn(config) ? readAgentMemory(target.key, projectId) : '';
   const lessons = target.id !== LEAD && memoryOn(config) ? lessonLines(readAgentLessons(target.key, projectId)).join('\n').trim() : '';
-  const memory = [lessons, own ? `## Your memory in this project (${target.name}'s own; read here, never changed by a consultation)\n\n${own}` : ''].filter(Boolean).join('\n\n');
-  const projectMemory = withMemory ? readMemory(projectId) : '';
-  const kept = projectMemory ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${projectMemory}` : '';
-  return [ownParts(member).map(p => p.text).join('').trim(), role, memory, facts, kept].filter(Boolean).join('\n\n');
+  // A team lead, or a crew with no memory of its own, reads the shared drawers only: the decisions and the project's notes.
+  const own = target.id !== LEAD && memoryOn(config);
+  const drawers = withMemory ? memoryDrawers(config, { key: target.key, projectId, name: target.name }).filter(d => d.text && (own || ['decisions', 'notes'].includes(d.key))) : [];
+  const memory = drawers.length ? `## Your memory (read here, never changed by a consultation)\n${drawerLines(drawers).join('\n')}` : '';
+  return [ownParts(member).map(p => p.text).join('').trim(), role, lessons, facts, memory].filter(Boolean).join('\n\n');
 }
 
 /**

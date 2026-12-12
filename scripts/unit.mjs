@@ -32,8 +32,8 @@ import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs
 import { backupCause, backupConfig, backupProblems, explicitAgent, faceSeed, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
 import {
-  agentHistory, agentKey, agentMemoryFile, agentMemoryLines, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
-  rankProposal, roster, settleRank, takeAgentMemory, teamLines, memoryBody,
+  agentHistory, agentKey, agentMemoryFile, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
+  rankProposal, roster, settleRank, teamLines, memoryBody,
 } from '../src/agents.mjs';
 import { askedLevels, conflictLevels, effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, compareKind, embedImages, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
@@ -4171,16 +4171,17 @@ test('agents: only a real error the review fixed counts against the record, neve
   assert.deepEqual([sum.count, sum.clean, sum.corrected, sum.unclear], [6, 3, 3, 1]);
 });
 
-test("agents: the memory stays the agent's in each project, whole; a rank is the manager's proposal and the owner's answer", () => {
-  assert.deepEqual(takeAgentMemory('Report.\n\n~~~agent-memory\n- the owner likes short PRs\n~~~\n'), { memory: '- the owner likes short PRs', report: 'Report.' });
-  assert.deepEqual(takeAgentMemory('No block here.'), { memory: null, report: 'No block here.' });
+test("agents: the memory stays the agent's in each project, whole; a rank is the manager's proposal and the owner's answer", async () => {
+  const { memoryRule, takeMemoryBlock } = await import('../src/memory.mjs');
+  assert.deepEqual(takeMemoryBlock('Report.\n\n~~~agent-memory\n- the owner likes short PRs\n~~~\n'), { memory: '- the owner likes short PRs', report: 'Report.' });
+  assert.deepEqual(takeMemoryBlock('No block here.'), { memory: null, report: 'No block here.' });
   const long = Array.from({ length: 1000 }, (_, i) => `- lesson ${i}`).join('\n');
   assert.equal(memoryBody(long), long, 'kept whole, with no ceiling');
   assert.equal(memoryBody('- first\n- last\n(cut at 8000 characters: condense it)\n'), '- first\n- last', "the old ceiling's note goes");
   assert.notEqual(agentMemoryFile('ana', 'site'), agentMemoryFile('ana', 'shop'), "one file per project: never another project's");
   assert.ok(agentMemoryFile('generalist@shop', 'shop').includes(path.join('agents', 'generalist@shop', 'memory', 'shop.md')));
-  const lines = agentMemoryLines({ memory: '', name: 'Ana', projectName: 'Site' }).join('\n');
-  assert.match(lines, /~~~agent-memory[\s\S]*Never secrets/);
+  const lines = memoryRule({ owner: 'Ana' }, 'Site').join('\n');
+  assert.match(lines, /~~~agent-memory[\s\S]*secrets, passwords or personal data/);
 
   let config = agentsConfig();
   const save = c => { config = c; };
