@@ -70,11 +70,20 @@ function denyBut(entry, keep, denied) {
   for (const child of list(entry.full)) denyBut(child, keep, denied);
 }
 
-// A path as a task writes it: letters (accented too), digits and . _ - ~ @ + between slashes, maybe after a drive letter;
-// and whatever is quoted, for a path with spaces.
-const PATH_TOKEN = /(?:[A-Za-z]:[\\/]|[\\/])?[\p{L}\p{N}_.~@+-]+(?:[\\/][\p{L}\p{N}_.~@+-]+)+/gu;
+// A path as a task writes it: letters (accented too), digits and . _ - ~ @ + between slashes, maybe after a drive letter,
+// with a route's parameter in brackets in a name ("[chave].js", "[...slug].js", "[[id]]"); and whatever is quoted, for a
+// path with spaces. A bracket with no pair, or around words with no slash, is text, not a path's.
+const SEGMENT = String.raw`(?:[\p{L}\p{N}_.~@+-]|\[\[?[\p{L}\p{N}_.~@+-]+\]\]?)+`;
+const PATH_TOKEN = new RegExp(String.raw`(?:[A-Za-z]:[\\/]|[\\/])?${SEGMENT}(?:[\\/]${SEGMENT})+`, 'gu');
 const QUOTED = /`([^`\n]{3,300})`|"([^"\n]{3,300})"|“([^”\n]{3,300})”/g;
 const CITED_MAX = 20;
+
+/** A cited path without the sentence's marks after it: a closing bracket only when it closes none in the path. */
+function trimEnd(c) {
+  let s = c.replace(/[.,;:!?)]+$/, '');
+  while (s.endsWith(']') && (s.match(/\[/g) ?? []).length < (s.match(/\]/g) ?? []).length) s = s.slice(0, -1).replace(/[.,;:!?)]+$/, '');
+  return s;
+}
 
 function candidates(texts) {
   const found = new Set();
@@ -83,7 +92,7 @@ function candidates(texts) {
     for (const m of s.matchAll(PATH_TOKEN)) found.add(m[0]);
     for (const m of s.matchAll(QUOTED)) found.add((m[1] ?? m[2] ?? m[3]).trim());
   }
-  return [...found].map(c => c.replace(/[.,;:!?)\]]+$/, '')).filter(c => /[\\/]/.test(c));
+  return [...found].map(trimEnd).filter(c => /[\\/]/.test(c));
 }
 
 /**

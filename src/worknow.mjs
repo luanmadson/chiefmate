@@ -192,15 +192,67 @@ export function docsIndex(dir) {
 /**
  * What a session's opening asks of its first answer to the owner: short, about "what", and in the form the rules above
  * it ask for writing to the owner. A fixed count of lines here, the last and narrowest order of the message, had won
- * over those rules (an owner's own layout for the messages to them, say).
+ * over those rules (an owner's own layout for the messages to them, say). apart: the rules are in the standing
+ * instructions, not above (workStanding).
  */
-export const openingAnswer = (owner, what = '') => `answer ${owner} briefly${what ? `: ${what}` : ''}. The rules above on how to write to ${owner}, their layout included, hold for this answer too.`;
+export const openingAnswer = (owner, what = '', apart = false) => `answer ${owner} briefly${what ? `: ${what}` : ''}. The rules ${apart ? 'you were given' : 'above'} on how to write to ${owner}, their layout included, hold for this answer too.`;
+
+/** Whether a "Work now" session's rules go in its standing instructions (workStanding), apart from its first message: on Claude Code. */
+export const isApart = session => session?.tool !== 'codex';
+
+/** The rules a "Work now" session holds to (in its standing instructions, workStanding, or its first message on Codex), as lines. */
+function workRules(config, project) {
+  const owner = config.owner || 'the owner';
+  return [
+    project.main_push === 'card'
+      ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "node ${path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/')} push <this folder> <main branch>". It sends nothing yet: it shows ${owner} a card with what goes; once they allow it, run the same command again, once. Never a forced push, never a deleted branch.`
+      : `Never push to the main branch, and never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app.`,
+    ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
+    ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
+    `When an action is refused, say in a line what it was for and end your turn: Chiefmate shows ${owner} a card with it and tells you when they allow it.`,
+  ];
+}
 
 /**
- * The project's context, for the session's first message: who the agent is, where it works, the rules that still
- * hold, the personal documentation (its index first), the notes, the memory, the project's open matters (openMatters
- * in src/charge.mjs: the board, the deliveries waiting, the week's runs, the live sessions) and the subjects left open
- * (the requests to the manager, the crew's questions, the summaries of the earlier sessions).
+ * The standing instructions of a "Work now" session (added to Claude Code's own, Codex's developer instructions): who
+ * the agent is and its language, the rules that still hold, its own instructions, lessons and memory (memberSections),
+ * the personal documentation, the project's notes and its memory (projectRules). Claude Code keeps a conversation's
+ * first instructions and, after it summarizes a long conversation, takes those of the turn going on: what is here holds
+ * after a summary too, while the first message is summarized away (defect: past its summary, an agent no longer followed
+ * the owner's model for PDFs, which only its first message carried, and wrote in English). The first message keeps who
+ * called it and why, where it works and the project's state as it opened (workContext). session: the session's record
+ * or its profile ({ project, member, memberName, memberRole }). cloneOf: where the owner's clone of a library is.
+ */
+export function workStanding(config, session, { cloneOf = () => null, agents = loadAgents(config) } = {}) {
+  const owner = config.owner || 'the owner';
+  const project = config.projects?.[session.project];
+  const name = project?.name ?? session.project;
+  const identity = `You are ${session.memberName ?? 'the agent in charge'}${session.memberRole ? ` (${session.memberRole})` : ''}, of the crew of ${name}, working live with ${owner} on it ("Work now").`;
+  if (!isApart(session)) return `${identity} The project's context came with your first message.`;
+  const head = `${identity} Talk to ${owner} in ${languageName(config.language || 'en')}, short and plain. What follows holds for the whole session, after a summary of the conversation too; the project's state as the session opened came with your first message.`;
+  if (!project) return head;
+  let who = null;
+  try {
+    who = workMember(config, session.project, session.member ?? null, agents);
+  } catch {
+    // a member gone from the crew: its rules and the project's, without its own
+  }
+  const member = who?.id ?? session.member ?? null;
+  const profile = { member, memberName: session.memberName ?? who?.member.name ?? member };
+  return [
+    head,
+    `## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`,
+    ...(who ? memberSections(config, session.project, profile, agents, { marks: false }) : []),
+    ...projectRules(config, session.project, { member, base: who && !who.lead ? who.member.base ?? who.id : null, cloneOf }),
+  ].join('\n\n');
+}
+
+/**
+ * The project's context, for the session's first message: who the agent is, why the owner called it, where it works,
+ * where what its standing instructions name stands now, the project's open matters (openMatters in src/charge.mjs: the
+ * board, the deliveries waiting, the week's runs, the live sessions) and the subjects left open (the requests to the
+ * manager, the crew's questions, the summaries of the earlier sessions). Its rules, instructions, notes and memories are
+ * in its standing instructions (workStanding).
  * where: { dir, copy (a separate copy), crew (runs going on: { title, paused }), about (why the owner called the agent
  * now, as "Call engineering" does: read first), fresh (the conversation before this one, quiet for FRESH_HOURS: { since,
  * summary (whether its summary was kept), message (the owner's message comes with this one) }) }. sessions: the live
@@ -208,6 +260,9 @@ export const openingAnswer = (owner, what = '') => `answer ${owner} briefly${wha
  */
 export function workContext(config, projectId, profile, where, { cloneOf = () => null, sessions = [] } = {}) {
   const project = config.projects[projectId];
+  // Codex takes its standing instructions on the command line (codexInstructions in src/sessions.mjs), past whose limit
+  // on Windows (32,767 characters) an agent's instructions and memories go: there they stay in the first message.
+  const apart = isApart(profile);
   const owner = config.owner || 'the owner';
   const name = project.name ?? projectId;
   const parts = [];
@@ -219,7 +274,7 @@ export function workContext(config, projectId, profile, where, { cloneOf = () =>
     ? `${owner} opened this session with "Work now" on the project's page and chose you for it: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'a member'} of ${name}'s crew in Chiefmate${charge && charge.member.id !== profile.member ? ` (the agent in charge of the project is ${charge.member.name ?? charge.member.id}: ${owner} chose you instead)` : ''}.${specialty}`
     : `${owner} opened this session with "Work now" on the project's page: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'the agent in charge'} of ${name} in Chiefmate's crew.`;
   parts.push(`## You: ${profile.memberName}${profile.memberRole ? ` (${profile.memberRole})` : ''}, working now with ${owner}
-${who} Here you work directly with ${owner}, not as a step of a run: no queue, no review, no manager's authorization. You read, edit, run commands and use the project's tools. Talk in ${languageName(config.language || 'en')}, short and plain.`);
+${who} Here you work directly with ${owner}, not as a step of a run: no queue, no review, no manager's authorization. You read, edit, run commands and use the project's tools. ${apart ? `Your instructions, the rules that hold here, the project's documentation and notes and the memories are in your standing instructions, for the whole session.` : `Talk in ${languageName(config.language || 'en')}, short and plain.`}`);
   if (where.about) parts.push(`## Why ${owner} called you now\n${where.about}`);
   const switched = where.switched;
   if (switched) parts.push(`## Another agent's session ended for this one
@@ -230,34 +285,29 @@ ${owner}'s "Work now" conversation before this one had been quiet since ${format
   const crew = where.crew ?? [];
   parts.push(`## Where you work
 ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends, or after ${IDLE_MINUTES} minutes with no activity, and pauses again when ${owner} writes)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
-  const rules = [
-    project.main_push === 'card'
-      ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "node ${path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/')} push <this folder> <main branch>". It sends nothing yet: it shows ${owner} a card with what goes; once they allow it, run the same command again, once. Never a forced push, never a deleted branch.`
-      : `Never push to the main branch, and never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app.`,
-    ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
-    ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    `When an action is refused, say in a line what it was for and end your turn: Chiefmate shows ${owner} a card with it and tells you when they allow it.`,
-  ];
-  parts.push(`## The rules that still hold\n${rules.map(r => `- ${r}`).join('\n')}`);
-  parts.push(...memberSections(config, projectId, profile));
-  parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions }));
+  if (!apart) {
+    parts.push(`## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`);
+    parts.push(...memberSections(config, projectId, profile));
+  }
+  parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions, apart }));
   parts.push(where.about
-    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and ${openingAnswer(owner)}`
-    : fresh?.message ? `## Now\nRead the documentation's index (when there is one) and what you need of the above, then answer the message from ${owner} that comes right after this one.`
+    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and ${openingAnswer(owner, '', apart)}`
+    : fresh?.message ? `## Now\nRead the documentation's index (${apart ? 'your standing instructions say where, ' : ''}when there is one) and what you need of the above, then answer the message from ${owner} that comes right after this one.`
     : `## Now
-Read the documentation's index (when there is one) and what you need of the above, then ${openingAnswer(owner, 'where the project stands and what is open')} Then wait for what ${owner} wants to do.`);
+Read the documentation's index (${apart ? 'your standing instructions say where, ' : ''}when there is one) and what you need of the above, then ${openingAnswer(owner, 'where the project stands and what is open', apart)} Then wait for what ${owner} wants to do.`);
   return parts.join('\n\n');
 }
 
 /**
- * The member's own part of a "Work now" session's first message: its instructions as a step of its gets them (its role's
+ * The member's own part of a "Work now" session's standing instructions (workStanding): its instructions as a step of its gets them (its role's
  * file, the installation's and the project's notes for it, its own as an agent of the settings: ownParts, src/consult.mjs,
  * never a team lead's role nor the manager's work) and its own memory in the project (src/agents.mjs), with how to
  * update it from the session (keepWorkMemory). A team lead's memory is the project's, already among the sections.
  * The instructions go whole, as its steps get them: a cut had dropped, unseen, the rules at their end. Past
  * AGENT_TEXT_MAX the daily check tells the owner (src/dailycheck.mjs), who decides whether to condense them.
+ * marks: false leaves out where what the memory names stands now (the first message says it, workContext).
  */
-export function memberSections(config, projectId, profile, agents = loadAgents(config)) {
+export function memberSections(config, projectId, profile, agents = loadAgents(config), { marks = true } = {}) {
   let who;
   try {
     who = workMember(config, projectId, profile.member, agents);
@@ -281,7 +331,7 @@ ${own}`);
     if (lessons) parts.push(lessons);
     const dropped = droppedMemoryLines(readDroppedLines(key, projectId, { memory })).join('\n');
     parts.push(`## Your memory in this project (${profile.memberName}'s own; ${memory.length} characters)
-${memory || '(empty: start it in this session)'}${nowLine(memory, openingCites(config, projectId))}${dropped}
+${memory || '(empty: start it in this session)'}${marks ? nowLine(memory, openingCites(config, projectId)) : ''}${dropped}
 
 It is the same memory your steps in the crew's runs read and update. When something lasting comes up here (a preference of ${owner}'s, a pitfall of the project, what worked) and when the work comes to an end, end that message with your whole memory updated, in a block fenced exactly like this:
 ~~~agent-memory
@@ -314,17 +364,17 @@ export function keepWorkMemory(config, session, text) {
   }
 }
 
+/** The project's notes, with the member's own (member, else its base's), as one text. */
+const notesText = (project, member, base) => [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes || '', memberNotes(project, member, base)].filter(Boolean).join('\n\n');
+
 /**
- * What a session's first message tells of the project, after who the agent is and the rules ("Work now" and the free
- * terminal of src/terminal.mjs alike): the personal documentation (its index first), the notes (with the member's own,
- * member), the memory, the open matters (openMatters in src/charge.mjs: the board, the deliveries waiting, the week's
- * runs, the live sessions) and the subjects left open (the requests to the manager, the crew's questions, the earlier
- * sessions' summaries). What those old texts name (pull requests, board items, runs' branches) is marked with where it
- * stands now (src/prcites.mjs), with the GitHub reading the opening made (src/prcheck.mjs). Returns the sections.
+ * What holds for the work on a project, from its settings and records: the personal documentation (its folder and
+ * index), the project's notes (with the member's own) and its memory. cites: what their names are marked against
+ * (openingCites), or none: a "Work now" session's standing instructions carry them unmarked, and its first message
+ * says where what they name stands now (projectSections with "apart").
  */
-export function projectSections(config, projectId, { member = null, base = null, cloneOf = () => null, sessions = [], live = true, at = now() } = {}) {
+export function projectRules(config, projectId, { member = null, base = null, cloneOf = () => null, cites = null } = {}) {
   const project = config.projects[projectId];
-  const owner = config.owner || 'the owner';
   const parts = [];
   const docs = docsFolder(config, project, cloneOf);
   if (docs) {
@@ -332,14 +382,37 @@ export function projectSections(config, projectId, { member = null, base = null,
     parts.push(`## The personal documentation of the project
 Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: anything changed there is lost)" : ''}.${index ? `\nStart with its index: ${index}. It takes precedence over the repository's own instructions where they differ.` : ''}${files.length ? `\nIts other files: ${files.join(', ')}.` : ''}`);
   }
+  const mark = text => (cites ? nowLine(text, cites) : '');
+  const notes = notesText(project, member, base);
+  if (notes) parts.push(`## The project's notes\n${notes}${mark(notes)}`);
+  const memory = readMemory(projectId);
+  if (memory) parts.push(`## The project's memory (its lasting decisions and facts, kept by the manager)\n${memory}${mark(memory)}`);
+  return parts;
+}
+
+/**
+ * What a session's first message tells of the project, after who the agent is and the rules ("Work now" and the free
+ * terminal of src/terminal.mjs alike): the personal documentation (its index first), the notes (with the member's own,
+ * member), the memory (projectRules), the open matters (openMatters in src/charge.mjs: the board, the deliveries
+ * waiting, the week's runs, the live sessions) and the subjects left open (the requests to the manager, the crew's
+ * questions, the earlier sessions' summaries). What those old texts name (pull requests, board items, runs' branches) is
+ * marked with where it stands now (src/prcites.mjs), with the GitHub reading the opening made (src/prcheck.mjs).
+ * apart: the documentation, the notes and the memories are in the session's standing instructions (workStanding):
+ * only where what they name stands now is said here. Returns the sections.
+ */
+export function projectSections(config, projectId, { member = null, base = null, cloneOf = () => null, sessions = [], live = true, at = now(), apart = false } = {}) {
+  const owner = config.owner || 'the owner';
   // What the old texts below name (pull requests, board items, runs' branches) is marked with where it stands now: the
   // pull requests as GitHub answered as the session opened (src/prcheck.mjs), the board and the runs as they are.
   const all = listRuns();
   const cites = openingCites(config, projectId, { runs: all });
-  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes || '', memberNotes(project, member, base)].filter(Boolean);
-  if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}${nowLine(notes.join('\n'), cites)}`);
-  const memory = readMemory(projectId);
-  if (memory) parts.push(`## The project's memory (its lasting decisions and facts, kept by the manager)\n${memory}${nowLine(memory, cites)}`);
+  const parts = apart ? [] : projectRules(config, projectId, { member, base, cloneOf, cites });
+  if (apart) {
+    const key = member ? workMemoryKey(config, { project: projectId, member }) : null;
+    const named = [notesText(config.projects[projectId], member, base), readMemory(projectId), key ? readAgentMemory(key, projectId) : ''].filter(Boolean).join('\n');
+    const { marks } = citeMarks(named, cites);
+    if (marks.length) parts.push(`## Where what your standing instructions name stands now\nThe project's notes and the memories in your standing instructions name pull requests, board items or runs. Where each stands as this session opens: ${marks.join('; ')}. This replaces what they say of it.`);
+  }
   // The board, the runs going on, the pull requests on GitHub (read as the session opens, src/prcheck.mjs), the
   // deliveries waiting, the week's runs and the live sessions: the same summary as the agent in charge's.
   const later = live
@@ -430,11 +503,6 @@ export function noteLabel(n, at = now()) {
 }
 
 /** Claude Code's added instructions in a "Work now" session (with those of every session in the app). */
-export function workSystem(config, session) {
-  const owner = config.owner || 'the owner';
-  const name = config.projects?.[session.project]?.name ?? session.project;
-  return `You are ${session.memberName ?? 'the agent in charge'}${session.memberRole ? ` (${session.memberRole})` : ''}, of the crew of ${name}, working live with ${owner} on it ("Work now"). The project's context came with your first message.`;
-}
 
 // ---------- The manager, told ----------
 

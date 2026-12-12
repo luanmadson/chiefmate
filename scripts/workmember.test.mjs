@@ -147,11 +147,13 @@ test('member checked: unknown, of another project, inactive and the manager refu
   assert.equal(work.workMember(config, key, 'curator').general, true);
 });
 
-test("the first message names the member chosen, its specialty, its own instructions, notes and memory", () => {
+test("the first message names the member chosen and its specialty; its standing instructions, its own instructions, notes and memory", () => {
   const { key, config } = project();
   saveAgentMemory(`designer@${key}`, key, '- Mira prefers big buttons');
   const profile = work.workProfile(config, key, 'claude', [], 'designer');
-  const text = work.workContext(config, key, profile, { dir: clone, copy: false, crew: [] });
+  const opening = work.workContext(config, key, profile, { dir: clone, copy: false, crew: [] });
+  const text = `${opening}\n\n${work.workStanding(config, profile)}`;
+  assert.ok(!opening.includes('## Your instructions as a member of the crew') && !opening.includes('Agent note: the logo stays left.'), 'the rules are in the first message too');
   assert.match(text, /^## You: Lia \(Design and experience\), working now with Mira/);
   assert.match(text, /chose you for it/);
   assert.match(text, /\(the agent in charge of the project is Teo: Mira chose you instead\)/);
@@ -163,14 +165,14 @@ test("the first message names the member chosen, its specialty, its own instruct
   assert.match(text, /## Your memory in this project \(Lia's own; \d+ characters\)\n- Mira prefers big buttons/);
   assert.match(text, /~~~agent-memory/);
   // An agent of the settings: its own identity in its instructions.
-  const rosa = work.workContext(config, key, work.workProfile(config, key, 'claude', [], 'rosa'), { dir: clone, copy: false, crew: [] });
-  assert.match(rosa, /You are Rosa, a member of Site \d+'s crew/);
-  assert.match(rosa, /In this crew you are Rosa \(`rosa`\)/);
+  const rosaProfile = work.workProfile(config, key, 'claude', [], 'rosa');
+  assert.match(work.workContext(config, key, rosaProfile, { dir: clone, copy: false, crew: [] }), /You are Rosa, a member of Site \d+'s crew/);
+  assert.match(work.workStanding(config, rosaProfile), /In this crew you are Rosa \(`rosa`\)/);
   // With no member: the agent in charge, as before, with its own memory now.
   const plain = work.workContext(config, key, work.workProfile(config, key), { dir: clone, copy: false, crew: [] });
   assert.match(plain, /You are Teo, the agent in charge of Site/);
   assert.ok(!plain.includes('chose you'), plain.slice(0, 400));
-  assert.match(plain, /## Your memory in this project \(Teo's own; 0 characters\)\n\(empty/);
+  assert.match(work.workStanding(config, work.workProfile(config, key)), /## Your memory in this project \(Teo's own; 0 characters\)\n\(empty/);
 });
 
 test('one session per project: another member asks first ({ switch }); the same one, or no member, gives the open one', async () => {
@@ -271,23 +273,52 @@ test("the first answer follows the owner's rules on form: no fixed count of line
   const where = { dir: clone, copy: false, crew: [] };
   const plain = work.workContext(config, key, work.workProfile(config, key), where);
   const called = work.workContext(config, key, work.workProfile(config, key), { ...where, about: 'The manager hit an error.' });
+  assert.match(work.workStanding(config, work.workProfile(config, key)), /WRITING TO MIRA/);
   for (const text of [plain, called]) {
     const now = text.slice(text.lastIndexOf('## Now'));
-    assert.ok(text.indexOf('WRITING TO MIRA') < text.lastIndexOf('## Now'), 'the rule comes before the order');
     assert.match(now, /answer Mira briefly/);
-    assert.match(now, /The rules above on how to write to Mira, their layout included, hold for this answer too\./);
+    assert.match(now, /The rules you were given on how to write to Mira, their layout included, hold for this answer too\./);
     assert.ok(!/\b(five|\d+) (short )?lines\b/.test(now), now);
   }
-  assert.match(plain, /answer Mira briefly: where the project stands and what is open\. The rules above .+ Then wait for what Mira wants to do\.$/);
+  assert.match(plain, /answer Mira briefly: where the project stands and what is open\. The rules you were given .+ Then wait for what Mira wants to do\.$/);
 });
 
-test('the first message carries the instructions, the notes and the memory whole, however long, as the steps get them', () => {
+test('the standing instructions carry the instructions, the notes and the memory whole, however long, as the steps get them', () => {
   const { key, config } = project();
   const long = (words, last) => `${'Keep the pages short and the links plain. '.repeat(words)}${last}`;
   config.crew.designer.extra_instructions = long(500, 'LAST RULE: fetch the main first.');
   config.projects[key].notes = long(150, 'LAST PROJECT NOTE: the brand is green.');
   config.projects[key].agent_notes.designer = long(60, 'LAST AGENT NOTE: the logo stays left.');
-  const text = work.workContext(config, key, work.workProfile(config, key, 'claude', [], 'designer'), { dir: clone, copy: false, crew: [] });
+  const text = work.workStanding(config, work.workProfile(config, key, 'claude', [], 'designer'));
   assert.ok(config.crew.designer.extra_instructions.length > 20_000, 'the rules are long enough to have been cut');
   for (const last of ['LAST RULE: fetch the main first.', 'LAST PROJECT NOTE: the brand is green.', 'LAST AGENT NOTE: the logo stays left.']) assert.ok(text.includes(last), `${last} was cut`);
+});
+
+test("on Claude Code the agent's rules go in the standing instructions, kept past a summary; on Codex they stay in the first message", () => {
+  const { key, config } = project();
+  config.language = 'pt-BR';
+  config.crew.designer.extra_instructions = 'PDFS: follow the model in _modelos/pdf-antes-e-depois, looking at its pages as images.';
+  config.projects[key].notes = 'Project note: the site is green.';
+  saveAgentMemory(`designer@${key}`, key, '- Mira prefers big buttons');
+  const session = openRecord(key, 'designer', 'Lia', { memberRole: 'Design and experience' });
+  // Each turn's instructions (src/sessions.mjs appInstructions): the agent, its language and its rules, whole.
+  const standing = sessions.appInstructions(config, session, { servers: {} });
+  assert.match(standing, /You are Lia \(Design and experience\), of the crew of Site \d+, working live with Mira on it \("Work now"\)\. Talk to Mira in Brazilian Portuguese/);
+  for (const rule of ['PDFS: follow the model in _modelos/pdf-antes-e-depois', 'Project note for Lia: the brand is green.', 'Agent note: the logo stays left.', 'Project note: the site is green.', '- Mira prefers big buttons', '## The rules that still hold', '~~~agent-memory']) {
+    assert.ok(standing.includes(rule), `${rule} is not in the standing instructions`);
+  }
+  // The first message: the state, not the rules again.
+  const profile = work.workProfile(config, key, 'claude', [], 'designer');
+  const opening = work.workContext(config, key, profile, { dir: clone, copy: false, crew: [] });
+  for (const rule of ['PDFS:', 'Project note: the site is green.', 'Mira prefers big buttons', '## The rules that still hold']) assert.ok(!opening.includes(rule), `${rule} is in the first message too`);
+  assert.match(opening, /are in your standing instructions, for the whole session/);
+  assert.match(opening, /## Now\nRead the documentation's index \(your standing instructions say where/);
+  // Codex takes its instructions on the command line: there they stay in the first message, as before.
+  const codex = work.workProfile(config, key, 'codex', [], 'designer');
+  const first = work.workContext(config, key, codex, { dir: clone, copy: false, crew: [] });
+  for (const rule of ['PDFS:', 'Project note: the site is green.', 'Mira prefers big buttons', '## The rules that still hold', 'Talk in Brazilian Portuguese']) assert.ok(first.includes(rule), `${rule} is missing from Codex's first message`);
+  assert.equal(work.workStanding(config, { ...session, tool: 'codex' }), `You are Lia (Design and experience), of the crew of ${config.projects[key].name}, working live with Mira on it ("Work now"). The project's context came with your first message.`);
+  // A member gone from the crew: the project's rules still, with no error.
+  const gone = work.workStanding(config, { ...session, member: 'nobody', memberName: 'Ana' });
+  assert.ok(gone.includes('Project note: the site is green.') && !gone.includes('PDFS:'), gone.slice(0, 300));
 });

@@ -116,3 +116,21 @@ test("the files of other projects a task cites: their text from the main branch,
   const fenced = attachedLines([{ project: 'letra', name: 'letra/a.md', status: 'attached', ref: 'main', commit: 'abc1234', text: 'a\n~~~\nb' }], config);
   assert.ok(fenced.includes('~~~~') && fenced.at(-1) === '~~~~');
 });
+
+test("a cited file with a route's parameter in brackets in its name is attached; brackets in plain text are not a path", () => {
+  const workspaces = path.join(root, 'ws-brackets');
+  const site = path.join(workspaces, 'passatempos');
+  mkdirSync(site, { recursive: true });
+  git(site, 'init', '-q', '-b', 'main');
+  write(path.join(site, 'functions', 'api', 'audiencia', '[chave].js'), 'export const onRequest = () => new Response("ok");\n');
+  write(path.join(site, 'app', '[...slug]', 'page.tsx'), 'export default function Page() {}\n');
+  git(site, 'add', '-A');
+  git(site, 'commit', '-qm', 'first');
+  const config = { projects: { editais: {}, passatempos: { name: 'Passatempos', main_branch: 'main' } } };
+  // The real case (defect #175): cited with no backticks, at the end of a sentence; and a catch-all route.
+  const files = citedProjectFiles(['Siga o padrão de passatempos/functions/api/audiencia/[chave].js. Veja também passatempos/app/[...slug]/page.tsx [Now: PR #12].'], { config, projectId: 'editais', workspaces });
+  assert.deepEqual(files.map(f => [f.name, f.status]), [['passatempos/functions/api/audiencia/[chave].js', 'attached'], ['passatempos/app/[...slug]/page.tsx', 'attached']]);
+  assert.match(files[0].text, /onRequest/);
+  // Words in brackets with a slash inside, or a link's label, are no file of the project.
+  assert.deepEqual(citedProjectFiles(['[ver passatempos/x] e [link](passatempos/nada.md)'], { config, projectId: 'editais', workspaces }).map(f => [f.name, f.status]), [['passatempos/nada.md', 'missing']]);
+});
