@@ -3091,6 +3091,15 @@ try {
     expect(readRun(planning.planItem(d.id).run)?.instruction.startsWith(`Item #${d.id}, approved by the autopilot: `), "the autopilot's approval is not in the task");
     neutral(d, planning.planItem(d.id).run);
     for (const id of [held, planning.planItem(d.id).run]) saveRun({ ...readRun(id), status: 'canceled' });
+    // An item that builds on another run's work not merged yet (the manager's plan triage --after): its task, whoever
+    // approves it, carries the wait and holds no turn meanwhile (CH-747).
+    const e = planning.proposeItem({ project: projectId, title: 'Smoke Fifth item', agent, by: 'manager' });
+    planning.triageItem(e.id, { recommend: 'now', after: 'smoke-plan-awaited' });
+    await planning.changePlan({ action: 'approve', id: e.id, by: 'manager', via: 'cli' });
+    const waiting = readRun(planning.planItem(e.id).run ?? '');
+    expect(waiting?.status === 'queued' && waiting.after?.join() === 'smoke-plan-awaited' && !planning.approvedBusy(planning.planItems()).has(projectId),
+      `an approved item that builds on another run's work did not wait for it, or held the project's turn: ${JSON.stringify(waiting)}`);
+    saveRun({ ...waiting, status: 'canceled' });
   }
 } catch (error) {
   failures.push(`proposal checks: ${error.message}`);

@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { archivedProjects } from './standing.mjs';
-import { afterWaits } from './after.mjs';
+import { afterWaits, parseAfter } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
 import { t } from './i18n.mjs';
@@ -430,7 +430,7 @@ function checkAgent(project, agent) {
 
 /**
  * Checks and applies the fields given: project, title, description, matter, priority, status, agent, tool, model,
- * effort, run, pr. by: who gives them, on record as who decided when they approve the item (null: not known). items:
+ * effort, after, run, pr. by: who gives them, on record as who decided when they approve the item (null: not known). items:
  * the board's items, where a matter's spelling is looked for.
  */
 function applyFields(item, fields, by = null, items = []) {
@@ -474,6 +474,15 @@ function applyFields(item, fields, by = null, items = []) {
     else delete item.area;
   }
   if (has('level')) item.level = parseLevel(fields.level);
+  // The runs whose work its task waits for (--after, src/after.mjs; "none" clears it): a delivery it builds on, not
+  // merged yet. Its task gets them, whoever approves it, and starts only once that work is merged or discarded: it
+  // never starts from a main branch that lacks it (CH-747).
+  if (has('after')) {
+    if (item.run) throw new Error(`Item #${item.id} has its task already: change what it waits for there (edit ${item.run} --after <run>|none).`);
+    const after = parseAfter(fields.after);
+    if (after.length) item.after = after;
+    else delete item.after;
+  }
   if (has('status')) {
     const status = parseStatus(fields.status);
     // Approved by hand: it waits its turn like one approved with "do" (an agent is needed for its task).
@@ -632,14 +641,15 @@ const TRIAGE_FROM = ['proposed', 'triaged', 'future', 'todo'];
 /**
  * The manager's triage: { priority, agent, recommend (now | later | discard), note (one line on why), risk (one line on
  * what to watch, for the owner's decision card), order (a position in the owner's list), level (the approval level: 1,
- * 2 or 3), tool, model and effort (suggested for its task) }. The item then waits for the owner's decision.
+ * 2 or 3), tool, model and effort (suggested for its task), after (the runs whose work its task waits for) }. The item
+ * then waits for the owner's decision.
  */
-export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool, model, effort, matter } = {}) {
+export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool, model, effort, matter, after } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
   if (item.archived || !TRIAGE_FROM.includes(item.status)) throw new Error(`Item #${item.id} is ${item.archived ? 'archived' : item.status}: only proposed, future or to-do items are triaged.`);
   if (recommend == null || recommend === '') throw new Error(`Recommend something: --recommend ${RECOMMENDATIONS.join('|')}.`);
-  applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined, matter: matter ?? undefined }, null, board.items);
+  applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined, matter: matter ?? undefined, after: after ?? undefined }, null, board.items);
   if (!item.agent) throw new Error(`Say which agent would do item #${item.id}: --agent <member>.`);
   Object.assign(item, { recommend: parseRecommendation(recommend), recommend_note: clip(note, 200) || item.recommend_note || '', recommend_risk: clip(risk, 200) || item.recommend_risk || '', triaged_at: now(), status: 'triaged', updated: now() });
   placeAt(board, item, order != null && order !== '' ? order : item.rank ?? Number.MAX_SAFE_INTEGER);
@@ -805,7 +815,7 @@ async function startNext() {
   for (const item of next.values()) {
     try {
       if (!config.projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings`);
-      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), title: item.title, review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null, area: item.area ?? null }));
+      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), title: item.title, review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null, area: item.area ?? null, after: item.after ?? null }));
     } catch (error) {
       // Back to "to do", with the reason, so it doesn't hold the project's turn.
       console.error(`Planning: item #${item.id} could not start:`, error.message);
@@ -835,7 +845,7 @@ export async function changePlan(body = {}) {
 }
 
 async function planChange(body, by) {
-  const fields = Object.fromEntries(['project', 'title', 'description', 'matter', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
+  const fields = Object.fromEntries(['project', 'title', 'description', 'matter', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'after', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':
       return addItem(fields, { by });
@@ -850,7 +860,7 @@ async function planChange(body, by) {
       return proposeItem({ project: body.project, title: body.title, summary: body.summary ?? body.description, agent: body.agent, priority: body.priority, matter: body.matter, by: who.by, run: who.run });
     }
     case 'triage':
-      return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool, model: body.model, effort: body.effort, matter: body.matter });
+      return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool, model: body.model, effort: body.effort, matter: body.matter, after: body.after });
     case 'matter':
       return setMatter(body.ids ?? [body.id], body.matter);
     case 'rename-matter':
