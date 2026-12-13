@@ -3121,11 +3121,13 @@ function decisionCardHtml(c) {
   const brief = merge && c.brief?.lines?.length;
   const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) && !brief ? c.what : '';
   // The recommendation's verdict ("Approve with caveats", src/decisions.mjs); with no Approve to press (a failed or
-  // conflicting merge), what the review said. A delivery not reviewed yet says so.
+  // conflicting merge), what the review said. A delivery not reviewed yet says so, and one whose review wrote no
+  // recommendation sends to its verdict.
   const verdict = c.recommendShort || c.recommend;
+  const none = c.reviewedBy ? t('No recommendation: the review wrote none. Read its verdict in the details.') : t('No recommendation: the manager has not reviewed this delivery yet.');
   const rec = verdict
     ? `<p class="rec">${icon('check')}<span>${put(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}') : t('I recommend {what}.'), { what: `<b>${esc(verdict)}</b>` })}</span></p>`
-    : merge && !c.sessionPr && !c.hold ? `<p class="rec none">${icon('eye')}<span>${esc(t('No recommendation: the manager has not reviewed this delivery yet.'))}</span></p>` : '';
+    : merge && !c.sessionPr && !c.hold ? `<p class="rec none">${icon('eye')}<span>${esc(none)}</span></p>` : '';
   const effects = [[t('If you approve'), c.change], [t('Watch out'), c.risk]].filter(([, text]) => text)
     .map(([k, v]) => `<p class="eff"><b>${esc(k)}:</b> ${esc(v)}</p>`).join('');
   const detail = [

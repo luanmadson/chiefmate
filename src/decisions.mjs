@@ -731,39 +731,61 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim()).find
 const plainVerdict = text => String(text ?? '').replace(/[*_`>#]/g, '').replace(/\s+/g, ' ').trim();
 const verdicts = new Map(); // run id -> the final review's verdict, read once (the file doesn't change after the run)
 
+// The label of a recommendation, at the start of a line: after a list's mark, or after an item's code of the owner's
+// lettering ("G.", "B2.", "4)"), as the manager's verdicts number their parts like its other answers. "Decision" and
+// "Verdict" count only with their colon ("Decision: approve"), never as a word of a sentence.
+const CODE = String.raw`(?:[a-z]{1,2}\d{0,2}[.)]\s+|\d{1,2}[.)]\s+)?`;
+const LABEL = String.raw`(?:(?:my\s+|minha\s+|i\s+)?(?:recommend(?:ation)?|recomenda[çc][ãa]o|recomendo)\b\s*[:.—–-]?|(?:decision|decis[ãa]o|verdict|veredito)\s*[:.—–-])`;
+const OPINION = String.raw`(?:opinion(?:\s+for\s+the\s+reviewer)?|parecer(?:\s+para\s+quem\s+revisa)?)\b\s*[:.—–-]?`;
+const labelOf = forReviewer => new RegExp(`^${CODE}(?:${LABEL}${forReviewer ? `|${OPINION}` : ''})\\s*`, 'i');
+// A recommendation in the middle of a line ("What I fixed: nothing. Recommendation: approve."): the rest of that line.
+const INLINE = /\b(?:recommendation|recomenda[çc][ãa]o)\s*[:—–]\s*(.+)$/i;
+// A verdict's last or first line that is the verdict itself, with no label: its words alone, then a stop ("Approve with
+// caveats.", "Aprovar, com uma ressalva: ..."); and the lines the review writes for the record after it ("Corrections:",
+// "Retouches:", src/tools.mjs), which are not.
+const VERDICT_WORD = new RegExp(String.raw`^(?:pode\s+|can\s+)?(?:do not approve|don't approve|n[ãa]o aprovar|approved?|aprovar|aprovad[oa]|aprovo|reject(?:ed)?|recusar|(?:not\s+)?ready(?:\s+to\s+merge)?|(?:n[ãa]o\s+est[áa]\s+)?pront[oa](?:\s+para\s+juntar)?)`
+  + String.raw`(?:,?\s+(?:with|com)\s+(?:\S+\s+){0,2}(?:caveats?|ressalvas?|conditions|condi[çc][õo]es))?\s*(?:[.,;:!(—–-]|$)`, 'i');
+const RECORD_LINE = /^(?:corrections|retouches)\s*:/i;
+// What says to approve it, to approve it with caveats, or not to (in a verdict's first sentence, but caveats anywhere).
+const NOT_APPROVE = /^(?:reject|recus|discard|descart)|\b(?:do not|don't|not|n[ãa]o)\s+(?:approv|aprov|merge|junt)/;
+const NOT_READY = /^(?:reject|recus)|\b(?:do not|don't|not)\s+(?:approv|ready|merge)|\bn[ãa]o\s+(?:aprov|est[áa]\s+pront|junt)/;
+const CAVEATS = /\bcaveat|ressalva|\bwith conditions|\bcom condi/;
+const NO_CAVEATS = /\b(?:no|without)\s+caveats?\b|\bsem\s+ressalvas?\b|\bsem\s+condi[çc][õo]es\b/g;
+
 /**
  * The recommendation in the final review's verdict (the manager's, or the team lead's in a delegated review), which
- * also says what it fixed or checked and the risks: { short, text }. "short"
- * is the verdict alone ("Approve with caveats"), "text" the recommendation's own words. Looked for after a
- * "Recommendation:" label (in English or Portuguese), else in the verdict's last paragraph.
+ * also says what it fixed or checked and the risks: { short, text, act }. "short" is the verdict alone ("Approve with
+ * caveats"), "text" the recommendation's own words. It is read only on the line of its label ("Recommendation:" or
+ * "Decision:", in English or Portuguese, the last one when there are more), else on a last or first line that is the
+ * verdict itself ("Approve."); with neither, there is none (all empty): never a guess from a word elsewhere in the
+ * verdict, such as "refused" in what the manager checked. Its words say it at their start ("Do not approve, ...").
  * "forReviewer": the verdict of work someone else reviews, an opinion for that person ("Opinion:" label too): its
  * "short" says how ready it is, and it never points at a button of the owner's (act null).
  */
 export function verdictRecommendation(review, { forReviewer = false } = {}) {
   const lines = String(review ?? '').split('\n').map(l => plainVerdict(l).replace(/^[-+•]\s*/, '')).filter(Boolean);
-  const label = forReviewer
-    ? /^(?:my\s+|minha\s+|i\s+)?(?:recommend(?:ation)?|recomenda[çc][ãa]o|recomendo|opinion(?:\s+for\s+the\s+reviewer)?|parecer(?:\s+para\s+quem\s+revisa)?)\b\s*[:—–-]?\s*/i
-    : /^(?:my\s+|minha\s+|i\s+)?(?:recommend(?:ation)?|recomenda[çc][ãa]o|recomendo)\b\s*[:—–-]?\s*/i;
-  const at = lines.findIndex(l => label.test(l));
+  const label = labelOf(forReviewer);
+  const at = lines.findLastIndex(l => label.test(l));
   let text = at >= 0 ? lines[at].replace(label, '') || lines[at + 1] || '' : '';
-  if (!text) {
-    const inline = /\b(?:recommendation|recomenda[çc][ãa]o)\s*[:—–]\s*(.+)$/i.exec(lines.join(' '));
-    text = inline ? inline[1] : lines.at(-1) ?? '';
-  }
+  if (!text) text = lines.map(l => INLINE.exec(l)?.[1]).filter(Boolean).at(-1) ?? '';
+  const said = lines.filter(l => !RECORD_LINE.test(l));
+  if (!text) text = [said.at(-1), said[0]].find(l => VERDICT_WORD.test(l ?? '')) ?? '';
   text = text.trim().replace(/^./, c => c.toUpperCase());
+  if (!text) return { short: '', text: '', act: null };
   const v = text.toLowerCase();
+  const first = v.split(/[.;:!?](?:\s|$)/)[0];
+  const caveats = CAVEATS.test(v.replace(NO_CAVEATS, ''));
   let short = '';
   if (forReviewer) {
-    if (/\b(do not|don't|not)\s+(approv|ready|merge)|\bn[ãa]o\s+(aprov|est[áa]\s+pront|junt)|\breject|\brecus|\bnot ready\b/.test(v)) short = t('Not ready');
-    else if (/\bcaveat|ressalva|\bwith conditions|\bcom condi/.test(v)) short = t('Ready, with caveats');
-    else if (/\bapprov|\baprov|\bready\b|\bpront[oa]\b|\bmerge\b|\bjuntar\b/.test(v)) short = t('Ready to merge');
+    if (NOT_READY.test(first)) short = t('Not ready');
+    else if (caveats) short = t('Ready, with caveats');
+    else if (/\bapprov|\baprov|\bready\b|\bpront[oa]\b|\bmerge\b|\bjuntar\b/.test(first)) short = t('Ready to merge');
     return { short: short || clip(text.split(/[.:;,(]/)[0], 60), text: clip(text, 240), act: null };
   }
   // "act": the card's button it points to (ui/outcomes.js): not approving one is discarding it.
   let act = null;
-  if (/\b(do not|don't|not)\s+approv|\bn[ãa]o\s+aprov|\breject|\brecus/.test(v)) [short, act] = [t('Do not approve'), 'discard'];
-  else if (/\bcaveat|ressalva|\bwith conditions|\bcom condi/.test(v)) [short, act] = [t('Approve with caveats'), 'approve'];
-  else if (/\bapprove|\baprov/.test(v)) [short, act] = [t('Approve'), 'approve'];
+  if (NOT_APPROVE.test(first)) [short, act] = [t('Do not approve'), 'discard'];
+  else if (/\bapprov|\baprov/.test(first)) [short, act] = caveats ? [t('Approve with caveats'), 'approve'] : [t('Approve'), 'approve'];
   return { short: short || clip(text.split(/[.:;,(]/)[0], 60), text: clip(text, 240), act };
 }
 

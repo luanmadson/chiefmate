@@ -4153,6 +4153,7 @@
   "ended since yesterday": "terminaram desde ontem",
   "See the task": "Ver a tarefa",
   "I recommend {what}.": "Recomendo {what}.",
+  "No recommendation: the review wrote none. Read its verdict in the details.": "Sem recomendação: a revisão não escreveu uma. Leia o parecer nos detalhes.",
   "No recommendation: the manager has not reviewed this delivery yet.": "Sem recomendação: o gerente ainda não revisou esta entrega.",
   "Steps calling you": "Etapas chamando você",
   "Failures and alarms": "Falhas e alarmes",
