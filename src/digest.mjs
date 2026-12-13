@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { runClaude } from './claude.mjs';
 import { t } from './i18n.mjs';
-import { clip, ensureDir, languageName } from './util.mjs';
+import { clip, clipLines, ensureDir, languageName } from './util.mjs';
 
 export const TITLE_MAX = 60;
 
@@ -137,20 +137,28 @@ export const outcomeLine = (outcome, lang) => [outcome?.change, outcome?.needs ?
 
 /** The verdict's headings: the manager's final review, or a team lead's in a delegated review (src/leads.mjs). */
 const VERDICTS = { manager: "Manager's verdict", lead: "Team lead's verdict" };
+/** How much of a verdict is kept: all of a long one, whose recommendation comes last. */
+const VERDICT_MAX = 6000;
+const literal = s => s.replace(/[.*+?^${}()|[\]\\']/g, '\\$&');
+/** A heading of the text in English or Portuguese, as a pattern. */
+const headingOf = title => [...new Set(['en', 'pt-BR'].map(lang => t(title, {}, lang)))].map(literal).join('|');
 
 /**
  * The verdict section of the text that goes to the owner (a pull request's, or the note of a branch), in English or
- * Portuguese: { text, by ('manager' or 'lead') }, or null when it has none.
+ * Portuguese: { text (its own lines kept), by ('manager' or 'lead') }, or null when it has none. It ends at the next
+ * heading of its level or above, or at Chiefmate's own footer ("Done by Chiefmate", src/runs.mjs) and its rule.
  */
 export function verdictIn(text) {
-  const source = String(text ?? '');
+  const whole = String(text ?? '');
+  const footer = whole.search(new RegExp(`^#+\\s*(?:${headingOf('Done by Chiefmate')})\\s*$`, 'im'));
+  const source = footer < 0 ? whole : whole.slice(0, footer);
   for (const [by, title] of Object.entries(VERDICTS)) {
-    const titles = [...new Set(['en', 'pt-BR'].map(lang => t(title, {}, lang)))].map(s => s.replace(/[.*+?^${}()|[\]\\']/g, '\\$&'));
-    const found = source.match(new RegExp(`^(#+)\\s*(?:${titles.join('|')})\\s*$`, 'im'));
+    const found = source.match(new RegExp(`^(#+)\\s*(?:${headingOf(title)})\\s*$`, 'im'));
     if (!found) continue;
     const after = source.slice(found.index + found[0].length);
     const end = after.search(new RegExp(`^#{1,${found[1].length}}\\s`, 'm'));
-    const body = clip((end < 0 ? after : after.slice(0, end)).trim(), 1200);
+    const section = (end < 0 ? after : after.slice(0, end)).trim().replace(/(?:^|\n)\s*(?:-{3,}|\*{3,}|_{3,})\s*$/, '');
+    const body = clipLines(section, VERDICT_MAX);
     if (body) return { text: body, by };
   }
   return null;
