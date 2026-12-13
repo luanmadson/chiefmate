@@ -2,8 +2,8 @@
 // as its start, and after a day of it, or after the step failed again NETWORK_REACHED_MAX times with the service
 // answering, there is no more wait; only an error that passes by itself waits (passingApiError); the connection is
 // checked where the calls go (serviceTarget), and a cancel asked meanwhile ends the run. Also the text a pull request of
-// a project with no trace shows on GitHub (publicPullRequest). They keep their own data folder: CHIEFMATE_DATA when given,
-// else a temporary one removed at the end.
+// a project with no trace shows on GitHub (publicPullRequest), and how a crew step asks the owner to choose (crewRules,
+// the context first). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -157,4 +157,14 @@ test('a project with no trace: its pull request shows what the work does, never 
   assert.equal(other.title, 'Varal: material para o piloto');
   assert.equal(other.body, '### What was done\n- Danielle pediu o filtro.');
   assert.deepEqual(publicPullRequest({ ...run, title: 'Daniel: ajustes', prOutcome: null }, [], names, 'en'), { title: 'wip/integracao-diarios', body: 'wip/integracao-diarios' });
+});
+
+test("a crew step asks the owner to choose with the context first: what it is about, where it came from, why it matters, what each option changes", async () => {
+  const { promptParts } = await import('../src/runs.mjs');
+  const rules = promptParts({
+    run: { id: 'r', project: 'site', title: 'Fix', branch: 'work/fix', steps: [{ agent: 'generalist', part: 'Do it.' }] }, step: { agent: 'generalist', part: 'Do it.' },
+    project: { name: 'Site' }, finalReview: false, previous: [], changes: '', traces: [], config: { owner: 'Ana', projects: {} }, libraries: [], base: 'main', access: {}, built: null, agents: null,
+  }).flatMap(p => p.lines).join('\n');
+  assert.match(rules, /needs-you "<the context, then the question, in English>" --options "<option>\|<option>" --recommend <option> --why/);
+  assert.match(rules, /Ana looks after many projects and may not remember this one, so the text starts with its context in two or three plain sentences: what it is about and where it came from \(the task, or their own request\), and why the choice matters; then the question, and what each option changes in practice, one line each/);
 });
