@@ -587,8 +587,10 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 once the owner clicks "Not now". The owner reads the text whole, its
                                                 lines kept, up to 4000 characters; --url: a web address, or a file of
                                                 this computer (file:///C:/... or its path), shown as the app's link to it
-  node src/cli.mjs needs-you "<question>" --options "A|B" [--recommend A] [--why "<one sentence>"]
-                                                for a step of a run: asks the owner to choose, one button per option
+  node src/cli.mjs needs-you "<context, then the question>" --options "A|B" [--recommend A] [--why "<one sentence>"]
+                                                for a step of a run: asks the owner to choose, the text starting with
+                                                what it is about, where it came from and why it matters, then what each
+                                                option changes in practice; one button per option
                                                 (the recommended one marked) and a field to write, and waits for the
                                                 answer: the option, what the owner wrote, or both
   node src/cli.mjs say "<one short line>"       for a step of a run: what the agent is doing and why, in the first

@@ -200,10 +200,10 @@ Chiefmate records the request in the run and calls you at once: the call bar at 
 - with `browser_cdp` set (the address of your own browser started with remote debugging, such as `http://127.0.0.1:9333`), in a new tab of that browser, where you are already signed in. Mind the risk: while remote debugging is on, any program on this computer, the crew's shell commands included, can drive that browser and its signed-in sessions. Prefer a separate browser profile for it (recent Chrome versions only allow remote debugging with their own `--user-data-dir`);
 - without it, in your default browser (see "Which browser opens" below), where you are already signed in to your sites.
 
-When the step needs you to choose rather than act, it asks a question instead:
+When the step needs you to choose rather than act, it asks a question instead. Its text starts with the context in plain words, for when you don't remember the matter: what it is about and where it came from, why the choice matters, then the question and what each option changes in practice:
 
 ```
-node <chiefmate>/src/cli.mjs needs-you "Resend or SES?" --options "Resend|SES" [--recommend Resend] [--why "<one short sentence>"]
+node <chiefmate>/src/cli.mjs needs-you "Sign-up e-mails (task 42, your request of Monday): the site needs a service to send them. Which one? Resend: ready today, free up to 3,000 e-mails a month. SES: cheaper past that, a day to set up." --options "Resend|SES" [--recommend Resend] [--why "<one short sentence>"]
 ```
 
 The notice then has one button per option (2 to 6), the recommended one filled in the accent, with "Recommends: Resend" and the reason just above them, where the notice is listed (In progress, the project's page, the run's log and the agent's panel); the band at the top shows **Answer**, which leads there. Under the question, a field (**Explain / another answer**) takes what you want to write: it goes with the option you click, or alone with **Send** when none of the options fits. A question always waits, and what you answered (the option, your words, or both) is what the command hands to the agent; it stays in the run's conversation and in "Asked of you" in its log. **I did it** is kept for what you do outside the app (signing in, confirming something).
@@ -1481,8 +1481,10 @@ node src/cli.mjs audience export [--json|--csv] [--days n] [--project <id>]
                                               the same date
 node src/cli.mjs needs-you "..." [--url <address>] [--wait] [--check "<command>"]
                                               for a step: asks you to act and, with --wait, waits for "I did it"
-node src/cli.mjs needs-you "..." --options "A|B" [--recommend A] [--why "..."]
-                                              for a step: asks you to choose, one button per option (or in your words), and waits
+node src/cli.mjs needs-you "<context, then the question>" --options "A|B" [--recommend A] [--why "..."]
+                                              for a step: asks you to choose, the text starting with what it is about, where it came
+                                              from and why it matters, then what each option changes; one button per option (or in
+                                              your words), and waits
 node src/cli.mjs say "..."                     for a step: one short line for its speech bubble in the app
 node src/cli.mjs prompts-sync                 brings the prompt builder's document up to date (the library's copy, or Google Docs)
 node src/cli.mjs limits --window-5h 0.85 --plan-week 0.9
