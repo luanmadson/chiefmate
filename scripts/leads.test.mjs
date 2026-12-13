@@ -1,6 +1,7 @@
 // Tests of the delegated review's checks (src/leads.mjs, settleDelegation and finalReviewLines): a check that fails
 // after the team lead approved escalates the review with its last lines, so the manager can tell a flaky failure from
-// a real one (defects 113 and 122). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one.
+// a real one (defects 113 and 122); and the project's memory, kept whole, a line taken out going to its archive. They
+// keep their own data folder: CHIEFMATE_DATA when given, else a temporary one.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -87,4 +88,16 @@ test("a fact for the project's memory is kept whole, however long (nothing of th
   assert.ok(fact.length > 600);
   assert.equal(addMemoryLine('whole', fact, { source: 'owner, 11/12', at: new Date('2026-12-11T12:00:00Z') }).added, true);
   assert.equal(readMemory('whole'), `- 2026-12-11 ${fact.trim()} (owner, 11/12)`);
+});
+
+test("a line taken out of the project's memory goes to its archive, with when and who (nothing of the memory is deleted)", async () => {
+  const { memoryFile, readMemory, removeMemoryLine, saveMemory } = await import('../src/leads.mjs');
+  const { readFileSync } = await import('node:fs');
+  saveMemory('kept', '# Facts\n- 2026-12-12 The alerts stay off until the owner approves the texts. (Lia)\n- The site deploys from main.');
+  assert.match(removeMemoryLine('kept', 2, { by: 'manager', at: new Date('2026-12-13T12:00:00Z') }), /alerts stay off/);
+  assert.equal(readMemory('kept'), '# Facts\n- The site deploys from main.');
+  assert.equal(removeMemoryLine('kept', 2, { at: new Date('2026-12-13T12:00:00Z') }), '- The site deploys from main.');
+  const archive = readFileSync(memoryFile('kept').replace(/\.md$/, '.archive.md'), 'utf8');
+  assert.equal(archive, '- 2026-12-13 out (manager): The alerts stay off until the owner approves the texts. (Lia)\n- 2026-12-13 out (owner): The site deploys from main.\n');
+  assert.equal(removeMemoryLine('kept', 9), null);
 });

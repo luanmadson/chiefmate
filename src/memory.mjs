@@ -7,9 +7,10 @@
 // 4. its pitfalls in the project (data/agents/<key>/memory/<project>.md, its whole memory there until 2026-12-12);
 // 5. its fronts of work in the project (<project>.now.md): where each stands and its next step.
 // The agent never gives a drawer back whole: it says only what changed, one entry per line (applyMemory), and Chiefmate
-// puts each in its drawer with the date. What it drops or closes goes to the drawer's archive (<file>.archive.md): no
-// line is ever deleted. A block in the old form (the whole memory, from a step or a live session that started before the
-// drawers) only adds the lines no drawer has yet, to its pitfalls (mergeWhole): it never takes one out.
+// puts each in its drawer with the date. What it drops or closes, and a front's text it rewrites, goes to the drawer's
+// archive (<file>.archive.md): no line is ever deleted. A block in the old form (the whole memory, from a step or a live
+// session that started before the drawers) only adds the lines no drawer has yet, to its pitfalls (mergeWhole): it never
+// takes one out.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -171,7 +172,7 @@ export function memoryRule(config, projectName, { live = false } = {}) {
     'done: <a front of work that came to an end>',
     'drop: <the first words of a line, in any drawer, that no longer holds>',
     '~~~',
-    `Only the entries that change, never a drawer whole: Chiefmate puts each line in its drawer with the date and takes the block out of ${live ? `what ${owner} reads` : 'your report'}; what you drop or close goes to an archive, never deleted. A decision that replaces an older one: drop the older one in the same block. Nothing is cut, so keep each line short and plain. Leave out the history of tasks (git and the board keep it), what is read fresh each time (a pull request's status, today's numbers), what your instructions already say, and secrets, passwords or personal data. With nothing to change, send no block.`,
+    `Only the entries that change, never a drawer whole: Chiefmate puts each line in its drawer with the date and takes the block out of ${live ? `what ${owner} reads` : 'your report'}; what you drop, close or rewrite goes to an archive, never deleted. When what you learn makes a line of any drawer untrue (a decision replaced, a fact that changed, something now done), drop that line in the same block and write what holds now: a line left there is read as true. Decisions, notes, craft and pitfalls hold what stays true; a state that will change (off until someone approves, waiting for an answer, a pull request open) goes only in a front of work. A front is rewritten whole at its next update, so a lasting fact goes in a note, not only in a front. Nothing is cut, so keep each line short and plain. Leave out the history of tasks (git and the board keep it), what is read fresh each time (a pull request's status, today's numbers), what your instructions already say, and secrets, passwords or personal data. With nothing to change, send no block.`,
   ];
 }
 
@@ -267,20 +268,29 @@ function dropLine(words, { key, projectId, at, by }) {
   return drawer;
 }
 
-/** Writes or replaces a front of work; done: closes it, to the archive. Whether anything changed. */
+// A front's lines, with no heading: what it says, whatever the day it was updated.
+const frontBody = text => text.split('\n').filter(l => !/^###\s/.test(l)).join('\n').trim();
+
+/**
+ * Writes or replaces a front of work; done: closes it, to the archive. A front rewritten with other words leaves its
+ * previous text in the archive, so nothing it said is lost. Whether anything changed.
+ */
 function setFront(file, entry, { at, by, done = false }) {
   const list = fronts(readText(file));
   const k = frontKey(entry.front);
   const i = list.findIndex(f => frontKey(f.name) === k);
+  const toArchiveAs = (front, what) => appendFileSync(archiveOf(file), `${front.text.replace(/^(###[^\n]*)/, `$1 · ${what} ${day(at)} (${by})`)}\n\n`);
   if (done) {
     if (i < 0) return false;
     const [gone] = list.splice(i, 1);
-    appendFileSync(archiveOf(file), `${gone.text.replace(/^(###[^\n]*)/, `$1 · closed ${day(at)} (${by})`)}\n\n`);
+    toArchiveAs(gone, 'closed');
   } else {
     if (!entry.lines.length) return false;
     const text = [`### ${entry.front} (updated ${day(at)})`, ...entry.lines].join('\n');
-    if (i >= 0) list[i] = { name: entry.front, text };
-    else list.push({ name: entry.front, text });
+    if (i >= 0) {
+      if (frontBody(list[i].text) !== frontBody(text)) toArchiveAs(list[i], 'rewritten');
+      list[i] = { name: entry.front, text };
+    } else list.push({ name: entry.front, text });
   }
   writeText(file, list.map(f => f.text).join('\n\n'));
   return true;
