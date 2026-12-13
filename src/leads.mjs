@@ -5,7 +5,7 @@
 // text), returns the work to the crew with what to fix (at most MAX_ROUNDS times) or escalates it to the manager, who
 // also reviews when the project's checks fail. In any other run, its review is an opinion the final review reads.
 // The lead only runs as steps of the project's runs: it is never on when the project has no work.
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { taskEffort, taskModel } from './effort.mjs';
 import { formatDateTime, t } from './i18n.mjs';
@@ -69,15 +69,18 @@ export function addMemoryLine(projectId, text, { source = null, at = new Date() 
 
 /**
  * Takes out a line of the project's memory by its number as project-memory lists them (blank lines are not counted, so
- * a memory written by a lead or by hand is numbered the same way): the line, or null.
+ * a memory written by a lead or by hand is numbered the same way), to the archive beside it (memory.archive.md, where a
+ * crew member's "drop:" puts one, src/memory.mjs), with when and who: the line, or null.
  */
-export function removeMemoryLine(projectId, n) {
+export function removeMemoryLine(projectId, n, { by = 'owner', at = new Date() } = {}) {
   const lines = readMemory(projectId).split('\n');
   const listed = lines.map((l, i) => (l.trim() ? i : -1)).filter(i => i >= 0);
   const k = Number(n) - 1;
   if (!Number.isInteger(k) || k < 0 || k >= listed.length) return null;
   const [gone] = lines.splice(listed[k], 1);
   saveMemory(projectId, lines.join('\n'));
+  const words = gone.trim().replace(/^[-*•]\s*/, '').replace(/^\d{4}-\d{2}-\d{2}\s+/, '');
+  appendFileSync(memoryFile(projectId).replace(/\.md$/, '.archive.md'), `- ${at.toISOString().slice(0, 10)} out (${by}): ${words}\n`);
   return gone;
 }
 

@@ -2423,7 +2423,7 @@ async function main() {
       const lead = projectLead(config, project);
       if (lead) throw new Error(`${project} has a team lead (${lead.name ?? lead.id}), who keeps its memory: send it what to remember.`);
       if (action === 'remove') {
-        const gone = leads.removeMemoryLine(project, more[0] ?? option('--line'));
+        const gone = leads.removeMemoryLine(project, more[0] ?? option('--line'), { by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
         if (!gone) throw new Error(`No line ${more[0] ?? ''} in the memory of ${project}: project-memory ${project} lists them.`);
         console.log(`Removed: ${gone}`);
         return;

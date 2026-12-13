@@ -1,6 +1,7 @@
 // Tests of the crew's memory in five drawers (src/memory.mjs): the owner's decisions (for every project, one or several), the
 // project's technical notes, the agent's craft, its pitfalls and its fronts of work; an agent says only what changed, each
-// line goes to its drawer with the date, what it drops or closes goes to the archive, and a memory given back whole (the
+// line goes to its drawer with the date, what it drops, closes or rewrites goes to the archive, a fact that changed takes
+// the older line out and a state that will change stays in a front, and a memory given back whole (the
 // old form) only adds what no drawer has. Everything is made up, in its own data folder: CHIEFMATE_DATA when given, else
 // a temporary one.
 import assert from 'node:assert/strict';
@@ -80,11 +81,17 @@ test('memory: a decision for several projects holds in each of them and in no ot
   assert.equal(memory.holdsIn('- [shopping] x', 'shop'), false, 'a whole id, never a part of one');
 });
 
-test('memory: a front is replaced by its name, closed to the archive, and what matches nothing is said', () => {
+test('memory: a front is replaced by its name, its older text and a closed one to the archive, and what matches nothing is said', () => {
   applyMemory(config, { key: 'designer', projectId: 'site', body: 'now header: approved by Mira.\nNext: build it.\nnow Footer: links checked.', by: 'Lia', at });
   const now = readNow('designer', 'site');
   assert.equal(now.match(/^### /gm).length, 2, 'one header, one footer');
   assert.match(now, /^### header \(updated 2026-12-12\)\napproved by Mira\.\nNext: build it\.$/m);
+  const archived = () => read(archiveOf(agentNowFile('designer', 'site')));
+  assert.match(archived(), /^### Header \(updated 2026-12-12\) · rewritten 2026-12-12 \(Lia\)\nthe new header is drafted\.\nNext: Mira looks at it\.$/m, 'what the front said before is kept');
+  const before = archived();
+  applyMemory(config, { key: 'designer', projectId: 'site', body: 'now Footer: links checked.', by: 'Lia', at: new Date('2026-12-13T10:00:00Z') });
+  assert.equal(archived(), before, 'the same words on another day: nothing to keep');
+  assert.match(readNow('designer', 'site'), /^### Footer \(updated 2026-12-13\)$/m);
   const r = applyMemory(config, { key: 'designer', projectId: 'site', body: 'done: Header\ndone: Sidebar', by: 'Lia', at });
   assert.deepEqual([r.closed, r.missed], [1, ['done: Sidebar']]);
   assert.doesNotMatch(readNow('designer', 'site'), /header/i);
@@ -135,6 +142,9 @@ test('memory: the block is taken out of the report, and a step reads its drawers
   assert.match(lines, /### In progress: your fronts of work in Site \(Lia's own\)\n### Footer/);
   assert.match(lines, /~~~agent-memory\ndecision: <what Mira decided for Site/);
   assert.match(lines, /never a drawer whole/);
+  assert.match(lines, /makes a line of any drawer untrue \(a decision replaced, a fact that changed, something now done\), drop that line/, 'not only a decision');
+  assert.match(lines, /a state that will change \(off until someone approves[^)]*\) goes only in a front of work/);
+  assert.match(lines, /a lasting fact goes in a note, not only in a front/);
   assert.doesNotMatch(lines, /banner is green/, 'the decisions come in their own part, before');
 });
 
