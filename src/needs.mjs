@@ -392,10 +392,14 @@ export function ownerMessages(at = Date.now()) {
  * conversation: [{ who, text, at }] ("you" is the owner), ownerMessages() by default.
  */
 export function ownerWordsFound(words, conversation = ownerMessages(), at = Date.now()) {
-  const wanted = plain(words);
-  if (wanted.length < 2) return null;
   const since = at - WORDS_HOURS * 3_600_000;
-  return [...conversation].reverse().find(m => m.who === 'you' && Date.parse(m.at) >= since && saysThem(plain(m.text), wanted)) ?? null;
+  return [...conversation].reverse().find(m => m.who === 'you' && Date.parse(m.at) >= since && wordsIn(m.text, words)) ?? null;
+}
+
+/** Whether a text has the words whole, as ownerWordsFound reads them (case, spaces and quotes aside). */
+export function wordsIn(text, words) {
+  const wanted = plain(words);
+  return wanted.length >= 2 && saysThem(plain(text), wanted);
 }
 
 /** The refusal of words that ownerWordsFound did not find. */
