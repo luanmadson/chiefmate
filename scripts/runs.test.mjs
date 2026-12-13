@@ -1,7 +1,8 @@
 // Tests of a run's wait for the AI service (src/runs.mjs, networkWaitNext): each try waits longer, the first cut is kept
 // as its start, and after a day of it, or after the step failed again NETWORK_REACHED_MAX times with the service
 // answering, there is no more wait; only an error that passes by itself waits (passingApiError); the connection is
-// checked where the calls go (serviceTarget), and a cancel asked meanwhile ends the run. They keep their own data folder: CHIEFMATE_DATA when given,
+// checked where the calls go (serviceTarget), and a cancel asked meanwhile ends the run. Also the text a pull request of
+// a project with no trace shows on GitHub (publicPullRequest). They keep their own data folder: CHIEFMATE_DATA when given,
 // else a temporary one removed at the end.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -125,4 +126,35 @@ test('network wait: a cancel asked while the connection is checked ends the run,
   } finally {
     connection.probe = probe;
   }
+});
+
+test('a project with no trace: its pull request shows what the work does, never the crew, the review or Chiefmate', async () => {
+  const { publicPullRequest, traceNames } = await import('../src/runs.mjs');
+  const names = traceNames({ manager: { name: 'Vicente (Gerente-geral)' }, generalist: { name: 'Daniel' }, lead: { name: '' } }, { owner: 'Capitão' });
+  assert.deepEqual(names, ['Vicente', 'Daniel', 'Capitão']);
+  const run = {
+    id: '2026-12-12-2146-generalist', title: 'Varal: material para o piloto', branch: 'wip/integracao-diarios',
+    prOutcome: {
+      title: 'Varal: material para o piloto com os diários',
+      done: ['Escrevemos o documento com as quatro respostas.', 'O Daniel pôs no projeto a lista de 98 editais.', 'Revisado pelo Chiefmate.', 'Corrigimos a regra de duplicados.'],
+      change: 'Nada muda por enquanto para quem usa o site.',
+      needs: 'Quando o Aleksander enviar o endereço, guardar na variável do .env.',
+    },
+  };
+  const checks = [{ command: 'npm test', ok: true }, { command: 'npm run build', ok: false }];
+  const { title, body } = publicPullRequest(run, checks, names, 'pt-BR');
+  assert.equal(title, 'Varal: material para o piloto com os diários');
+  assert.equal(body, [
+    '### O que foi feito', '- Escrevemos o documento com as quatro respostas.', '- Corrigimos a regra de duplicados.', '',
+    '### O que muda', 'Nada muda por enquanto para quem usa o site.', '',
+    '### Verificação', '- ✅ `npm test`', '- ❌ `npm run build`',
+  ].join('\n'));
+  for (const left of [/Daniel/, /Chiefmate/i, /Aleksander/, /Run `/, /Feito pelo/, /Precisa de você/, /veredito|verdict/i]) assert.doesNotMatch(body, left);
+
+  // A name inside another word stays ("Danielle"), the owner's title and Claude's credit go, and a summary with nothing
+  // left falls back to the title.
+  const other = publicPullRequest({ ...run, prOutcome: { done: ['Danielle pediu o filtro.', 'O Capitão aprovou.'], change: 'Generated with Claude Code' } }, [], names, 'en');
+  assert.equal(other.title, 'Varal: material para o piloto');
+  assert.equal(other.body, '### What was done\n- Danielle pediu o filtro.');
+  assert.deepEqual(publicPullRequest({ ...run, title: 'Daniel: ajustes', prOutcome: null }, [], names, 'en'), { title: 'wip/integracao-diarios', body: 'wip/integracao-diarios' });
 });

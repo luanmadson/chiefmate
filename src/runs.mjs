@@ -18,7 +18,7 @@ import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.
 import { askedLevels, currentEffort, effortChangeLine, runEffortChanges, taskEffort, taskLevels, taskModel } from './effort.mjs';
 import { askOwner, fileRule, finishRequest, markRead, needsSettings, settlingNow } from './needs.mjs';
 import {
-  fullReport, generateBrief, generateOutcome, mergeOutcomes, outcomeLine, outcomeMarkdown, outcomeTemplate, parseOutcome, shortSummary, shortTitle, verdictIn,
+  fullReport, generateBrief, generateOutcome, mergeOutcomes, outcomeLabels, outcomeLine, outcomeMarkdown, outcomeTemplate, parseOutcome, shortSummary, shortTitle, verdictIn,
   TITLE_MAX,
 } from './digest.mjs';
 import { formatDate, formatDateTime, formatDuration, formatNumber, formatPercent, t } from './i18n.mjs';
@@ -50,7 +50,7 @@ import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
   advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
-  headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, parseBranchName, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
+  headCommit, installSetup, keepOutOfGit, namesChiefmate, newCommits, noTrace, openPullRequest, parseBranchName, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, runCopy, scratchAside, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
   keptScratch, SCRATCH, scratchOwner,
 } from './workspace.mjs';
@@ -1994,6 +1994,33 @@ function pullRequestBody(run, checks, agents, lang) {
   ].join('\n');
 }
 
+/** The crew's own names (the part before a role in parentheses, "Vicente (Gerente-geral)") and the owner's title. */
+export const traceNames = (agents, config) => [...Object.values(agents ?? {}).map(a => String(a?.name ?? '').replace(/\s*\(.*$/, '')), config?.owner ?? '']
+  .map(n => n.trim()).filter(n => n.length >= 3);
+
+/**
+ * The title and text a pull request of a project with no trace shows on GitHub, in the project's language (lang): what
+ * was done and what changes (its final summary) and the checks run. Never the crew's reports, the review's verdict,
+ * the steps, what the owner is asked nor the run's id; a line that still names Chiefmate, credits Claude or names one
+ * of names (traceNames) is left out. The whole text (pullRequestBody) stays in the run's folder, for the app.
+ */
+export function publicPullRequest(run, checks, names, lang) {
+  const list = [...new Set(names ?? [])].map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const named = list.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${list.join('|')})(?![\\p{L}\\p{N}])`, 'iu') : null;
+  const clean = text => !!String(text ?? '').trim() && !namesChiefmate(text) && !named?.test(String(text));
+  const outcome = run.prOutcome;
+  const done = (outcome?.done ?? []).filter(clean).map(d => `- ${d}`);
+  const change = clean(outcome?.change) ? outcome.change : '';
+  const checkList = (checks ?? []).filter(c => clean(c.command)).map(c => `- ${c.ok ? '✅' : '❌'} \`${c.command}\``);
+  const title = [outcome?.title, run.title].find(clean) ?? run.branch;
+  const body = [
+    ...(done.length ? [`### ${outcomeLabels(lang).done}`, ...done, ''] : []),
+    ...(change ? [`### ${t('What changes', {}, lang)}`, change, ''] : []),
+    ...(checkList.length ? [`### ${t('Checks', {}, lang)}`, ...checkList] : []),
+  ].join('\n').trim();
+  return { title, body: body || title };
+}
+
 /**
  * The lead's answers to its crew's messages and defects (src/leads.mjs, applyAnswers): a defect it answered is closed
  * with its answer (it was not one of Chiefmate's, or it is settled), unless it left the lead meanwhile (reported from
@@ -2673,8 +2700,13 @@ export async function execute(run, { front = false } = {}) {
 
     log(t('Pushing the branch and opening the pull request'));
     l.doing = t('opening the pull request');
+    // A project with no trace shows on GitHub only what the work does (publicPullRequest); the whole text, with the
+    // verdict its card reads, stays in the run's folder.
+    const shown = noTrace(project) ? publicPullRequest(run, run.checks, traceNames(agents, config), prLang) : null;
+    if (shown) writeFileSync(bodyFile, body);
     run.pullRequest = await openPullRequest(dir, {
-      base, branch: run.branch, title: `${run.prOutcome?.title || run.title} (${formatDate(run.created)})`, body, bodyFile,
+      base, branch: run.branch, title: `${shown?.title ?? (run.prOutcome?.title || run.title)} (${formatDate(run.created)})`,
+      ...(shown ? { body: shown.body, bodyFile: path.join(runDir(run.id), 'pull-request.public.md') } : { body, bodyFile }),
     });
     const result = failed ? t('Pull request opened, but {count} {count:check|checks} failed.', { count: failed }) : t('Pull request opened and verified.');
     Object.assign(run, { status: 'done', ended: now(), result });
