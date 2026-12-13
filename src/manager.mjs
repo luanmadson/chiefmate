@@ -27,7 +27,7 @@ import { awayInfo, awayLine, eventClass, foldOlder, noteQuiet, summaryTimes, tak
 import { notify } from './notify.mjs';
 import { backupLine, computerLine, planLine } from './plan.mjs';
 import { openPrsLine } from './openprs.mjs';
-import { openQuestions, pushesLine, questionsLine } from './decisions.mjs';
+import { pushesLine, questionsLine } from './decisions.mjs';
 import { gapsLine } from './gaps.mjs';
 import { requestsLine } from './charge.mjs';
 import { cleanupLine } from './cleanup.mjs';
@@ -330,10 +330,10 @@ export function situation(libraries = []) {
   if (efforts.length) lines.push(`Effort set for one project only: ${efforts.map(([id]) => `${id} (${Object.entries(projectEfforts(config, id)).map(([m, e]) => `${m} ${e}`).join(', ')})`).join('; ')}.`);
   const lastEfforts = effortHistory().slice(-3);
   if (lastEfforts.length) lines.push(`Latest effort changes: ${lastEfforts.map(effortChangeLine).join('; ')}.`);
-  // The agents by project, with their names, ranks and records, and the proposals of a rank (src/agents.mjs). A project
-  // with a crew of its own takes only its members (you, the manager, stay global).
+  // The agents by project, with their names and how many tasks each did (src/agents.mjs). A project with a crew of its
+  // own takes only its members (you, the manager, stay global).
   try {
-    lines.push(...teamLines(config, agentsView({ config, runs, agents, questions: openQuestions() }), config.owner || 'the owner'));
+    lines.push(...teamLines(config, agentsView({ config, runs, agents })));
   } catch (error) {
     lines.push(`Agents: could not be read (${error.message}).`);
   }

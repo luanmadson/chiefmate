@@ -298,8 +298,8 @@ export const leadBase = (config = loadConfig()) => readAgent(`${LEAD_BASE}.md`, 
 
 const joinParts = parts => parts.map(p => p.text).join('');
 // A base agent without what is each agent's own (src/agents.mjs): a project's member or lead never takes its base's
-// status nor rank, so deactivating or ranking an agent of the general crew leaves them as they are, nor its look: each
-// agent has a face of its own (ui/looks.js makes one from its id when its settings give none).
+// status, so deactivating an agent of the general crew leaves them as they are, nor its look: each agent has a face of
+// its own (ui/looks.js makes one from its id when its settings give none). Nor a "rank" an older setting still has.
 const NOT_INHERITED = new Set(['status', 'rank', 'look']);
 const baseOf = agent => Object.fromEntries(Object.entries(agent).filter(([k]) => !NOT_INHERITED.has(k)));
 /** An agent's instruction parts; an agent made elsewhere (without them) has one: its whole instructions. */
@@ -382,24 +382,22 @@ export function memberId(agent, projectId) {
 // The ids an agent of the settings may not take: the manager, the team lead and the agents' files (the roles).
 export const reservedAgentId = (id, agents) => id === 'manager' || id === 'lead' || Object.hasOwn(agents, id);
 
-const RANK_WORDS = { junior: 'junior', mid: 'mid-level', senior: 'senior', lead: 'team lead' };
-
 /**
  * An agent of the settings ("agents.<id>", docs/crew.md) as a crew member: its base agent's face, tools and
- * instructions, its own name, specialty, rank and instructions, and its own model, effort, tool and time limit over the
- * base's. projectId: the project it works in now (its notes and memory are that project's). null when the id is
- * reserved or its base is not an agent (the manager is never a base).
+ * instructions, its own name, specialty and instructions, and its own model, effort, tool and time limit over the
+ * base's (the agents have no ranks: a "rank" an older setting still has is left out). projectId: the project it works
+ * in now (its notes and memory are that project's). null when the id is reserved or its base is not an agent (the
+ * manager is never a base).
  */
 export function explicitAgent(config, id, agents = loadAgents(config), projectId = null) {
   const spec = config.agents?.[id];
   if (!spec || typeof spec !== 'object' || reservedAgentId(id, agents)) return null;
-  const { base: baseId, projects, instructions, extra_instructions: extra, specialty, name, rank, status, hired_at: hired, ...settings } = spec;
+  const { base: baseId, projects, instructions, extra_instructions: extra, specialty, name, rank: _rank, status, hired_at: hired, ...settings } = spec;
   const base = agents[baseId];
   if (!base || baseId === 'manager') return null;
   const shown = name || id;
   const who = [`In this crew you are ${shown} (\`${id}\`): the role above is your base.`];
   if (specialty) who.push(`Your specialty: ${specialty}.`);
-  who.push(`Your rank: ${RANK_WORDS[rank] ?? RANK_WORDS.mid}.`);
   const instructionParts = [
     ...partsOf(base),
     { key: 'agent-identity', source: `agents.${id}`, text: `\n\n## Who you are\n\n${who.join(' ')}` },
@@ -408,7 +406,7 @@ export function explicitAgent(config, id, agents = loadAgents(config), projectId
     ...(extra ? [{ key: 'agent-extra', source: `agents.${id}.extra_instructions`, text: `\n\n## Notes for this installation\n\n${extra}` }] : []),
   ];
   return {
-    ...baseOf(base), ...settings, id, name: shown, base: baseId, explicit: true, specialty: specialty || null, rank: rank || null, status: status || 'active',
+    ...baseOf(base), ...settings, id, name: shown, base: baseId, explicit: true, specialty: specialty || null, status: status || 'active',
     hired_at: hired || null, projects: Array.isArray(projects) ? projects : [], role: specialty || base.role,
     ...(projectId ? { project: projectId } : {}), instructions: joinParts(instructionParts), instructionParts,
   };

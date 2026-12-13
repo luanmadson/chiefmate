@@ -1,7 +1,7 @@
 // Unit tests with no dependency (node:test): the file viewer's checks of paths, its choice among a project's copies and
 // its readers of tables; a copy behind its origin and the fast forward of a clone; the approval levels; the app's dictation;
 // the band of what a live session asks; the warning before Claude Code's sign-in expires; each agent's effort; the agents as entities
-// (their crews, memory, record and ranks); the redacted backup of the settings, and its copies that fail, told once per
+// (their crews, memory and record); the redacted backup of the settings, and its copies that fail, told once per
 // cause; the percentages on claude.ai's usage page (what is left against what is used); the usage resets' countdowns;
 // the session's spending modes, the queue's fair turn and the session's spare; the manager's answer cut off by the plan's
 // usage limit; the team leads' delegated review and the crew writing to its lead first; what a step that comes back to
@@ -32,8 +32,8 @@ import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs
 import { backupCause, backupConfig, backupProblems, explicitAgent, faceSeed, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
 import {
-  agentHistory, agentKey, agentMemoryFile, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
-  rankProposal, roster, settleRank, teamLines, memoryBody,
+  agentHistory, agentKey, agentMemoryFile, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent,
+  roster, teamLines, memoryBody,
 } from '../src/agents.mjs';
 import { askedLevels, conflictLevels, effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, compareKind, embedImages, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
@@ -3455,7 +3455,6 @@ test('a phone folds a project crew and header into one line that says who waits 
   assert.match(waits, /data-level="important"/);
   assert.match(waits, /fold-line-count" aria-hidden="true">2<.*<strong>Needs you: 2<\/strong> · <span class="working">At work: Ana/s, 'what needs the owner comes first');
   assert.match(crew({ needs: { count: 1, urgent: 1 }, crew: [], live: [] }), /data-level="urgent">[^]*data-urgent/);
-  assert.match(crew({ needs: { count: 0 }, crew: [], live: [] }, { proposals: 1 }), /data-level="important">[^]*1 proposal of the manager waiting for you/);
 
   const head = projectLine({ name: 'Shop', word: 'Needs <you>', level: 'urgent', needs: 2, urgent: true, mark: '<i>mark</i>' }, ui);
   assert.match(head, /data-fold="project" aria-expanded="false" data-level="urgent">\s*<span class="fold-line-count" data-urgent aria-hidden="true">2<[^]*<strong>Needs &lt;you><\/strong>/);
@@ -4015,19 +4014,21 @@ test('agents: the settings\' agents join their projects\' crews, the roles and t
   assert.equal(list.filter(a => a.key === 'writer').length, 1, "an agent of the settings never takes a role's id");
   assert.deepEqual(list.find(a => a.key === 'generalist').projects, ['site'], 'a role works in the projects without a crew of their own');
   assert.equal(list.find(a => a.key === 'promoter').status, 'inactive');
-  assert.equal(list.find(a => a.key === 'ana').rank, 'senior');
-  assert.equal(list.find(a => a.key === 'generalist').rank, 'mid', 'the rank by default');
-  // A base agent's status and rank are its own: a project's member or team lead based on it keeps its own.
+  // No ranks: the "rank" an older setting still has (ana's) is read by nothing.
+  assert.ok(list.every(a => !('rank' in a)), 'an agent with a rank');
+  // A base agent's status is its own: a project's member or team lead based on it keeps its own.
   const based = { ...agentsConfig(), crew: { generalist: { status: 'inactive', rank: 'senior' } } };
   based.projects.shop.lead = { agent: 'generalist' };
   assert.ok(projectCrew(based, 'shop').generalist && projectCrew(based, 'shop').lead && !projectCrew(based, 'site').generalist, 'a base agent deactivated leaves the members and leads based on it at work');
-  assert.equal(roster(based).find(a => a.key === 'generalist@shop').rank, 'mid', "a member never takes its base's rank");
+  assert.equal(projectCrew(based, 'shop').generalist.rank, undefined, "a member never takes its base's old rank");
 
   const site = projectCrew(config, 'site');
   assert.ok(site.ana && site.generalist && !site.promoter && !site.old, 'an inactive agent takes no new work');
   assert.ok(projectCrew(config, 'site', undefined, { inactive: true }).old, 'a run already queued still finds it');
   assert.deepEqual(Object.keys(projectCrew(config, 'shop')).sort(), ['ana', 'curator', 'generalist', 'manager']);
-  assert.match(site.ana.instructions, /In this crew you are Ana \(`ana`\)[\s\S]*Your specialty: Accessible front end\.[\s\S]*Your rank: senior\.[\s\S]*## Your own instructions\n\nCheck the contrast\./);
+  assert.match(site.ana.instructions, /In this crew you are Ana \(`ana`\)[\s\S]*Your specialty: Accessible front end\.[\s\S]*## Your own instructions\n\nCheck the contrast\./);
+  assert.doesNotMatch(site.ana.instructions, /rank|junior|senior/i, 'an agent is never told a rank');
+  assert.equal(site.ana.rank, undefined);
   assert.deepEqual([site.ana.base, site.ana.effort, site.ana.role], ['designer', 'xhigh', 'Accessible front end']);
   assert.equal(effortSource(config, null, explicitAgent(config, 'ana')), 'member');
 
@@ -4038,14 +4039,14 @@ test('agents: the settings\' agents join their projects\' crews, the roles and t
   assert.equal(memberId('generalist@shop', 'site'), 'generalist@shop', "another project's key is not this project's member");
 });
 
-test('agents: hired, adjusted and deactivated by the owner; the manager adjusts but never hires, deactivates or ranks', () => {
+test('agents: hired, adjusted and deactivated by the owner; the manager adjusts but never hires nor deactivates', () => {
   let config = agentsConfig();
   const save = c => { config = c; };
   const file = path.join(temp, 'agents-history.jsonl');
   const effortFile = path.join(temp, 'agents-effort.jsonl');
   const hired = changeAgent({ action: 'add', key: 'leo', fields: { base: 'writer', projects: 'blog,site', specialty: 'Long reads' } }, { config, save, file });
   assert.equal(hired.agent, 'leo');
-  assert.deepEqual([config.agents.leo.name, config.agents.leo.rank, config.agents.leo.status, config.agents.leo.projects], ['Leo', 'junior', 'active', ['blog', 'site']]);
+  assert.deepEqual([config.agents.leo.name, config.agents.leo.rank, config.agents.leo.status, config.agents.leo.projects], ['Leo', undefined, 'active', ['blog', 'site']], 'hired with no rank');
   assert.match(config.agents.leo.hired_at, /^\d{4}-\d{2}-\d{2}$/);
   assert.throws(() => changeAgent({ action: 'add', key: 'leo', fields: { base: 'writer' } }, { config, save, file }), /already an agent/);
   assert.throws(() => changeAgent({ action: 'add', key: 'designer', fields: { base: 'writer' } }, { config, save, file }), /base agent/);
@@ -4058,7 +4059,8 @@ test('agents: hired, adjusted and deactivated by the owner; the manager adjusts 
   assert.deepEqual(Object.keys(set.changes).sort(), ['effort', 'specialty']);
   assert.deepEqual([config.agents.leo.specialty, config.agents.leo.effort], ['Short reads', 'max']);
   assert.equal(effortHistory({ file: effortFile }).at(-1).member, 'leo', 'the effort goes through its own history');
-  assert.throws(() => changeAgent({ action: 'set', key: 'leo', fields: { rank: 'senior' }, by: 'manager' }, { config, save, file }), /owner's/);
+  assert.throws(() => changeAgent({ action: 'set', key: 'leo', fields: { rank: 'senior' } }, { config, save, file }), /Nothing to change/, 'a rank is no field');
+  assert.throws(() => changeAgent({ action: 'set', key: 'leo', fields: { status: 'inactive' }, by: 'manager' }, { config, save, file }), /owner's/);
   assert.throws(() => changeAgent({ action: 'deactivate', key: 'leo', by: 'manager' }, { config, save, file }), /owner's/);
   assert.throws(() => changeAgent({ action: 'add', key: 'zed', fields: { base: 'writer' }, by: 'manager' }, { config, save, file }), /owner's/);
   assert.throws(() => changeAgent({ action: 'set', key: 'generalist', fields: { projects: 'site' } }, { config, save, file }), /general crew/);
@@ -4080,7 +4082,7 @@ test('agents: hired, adjusted and deactivated by the owner; the manager adjusts 
   assert.deepEqual(agentSettings(config, 'writer@blog').settings.instructions, 'Short paragraphs.');
 });
 
-test("agents: each one's record from every crew step, the corrections member by member, and what the rank suggests", () => {
+test("agents: each one's record from every crew step and the corrections member by member, never a grade", () => {
   const config = agentsConfig();
   const run = (id, steps, report, extra = {}) => ({
     id, project: 'shop', kind: 'task', title: `Task ${id}`, status: 'done', updated: id, checks: [{ command: 'npm test', ok: true }], steps,
@@ -4108,19 +4110,15 @@ test("agents: each one's record from every crew step, the corrections member by 
   assert.deepEqual([ana.all.count, ana.all.clean, ana.all.corrected, ana.all.failed, ana.defects, ana.all.last], [2, 0, 1, 1, 1, '2026-11-01T11:00:00Z']);
   assert.equal(ana.latest[0].run, 'r1', 'the latest first');
 
-  assert.deepEqual(rankAdvice('mid', { count: 12, clean: 11, failed: 0 }), { move: 'promote', to: 'senior', count: 12, clean: 11, failed: 0 });
-  assert.equal(rankAdvice('mid', { count: 9, clean: 9, failed: 0 }), null, 'too few tasks to tell');
-  assert.equal(rankAdvice('senior', { count: 6, clean: 2, failed: 0 }).move, 'demote');
-  assert.equal(rankAdvice('senior', { count: 4, clean: 0, failed: 4 }), null, 'never demoted on too few tasks');
-  assert.equal(rankAdvice('lead', { count: 30, clean: 30, failed: 0 }), null, 'no rank above team lead');
-  assert.equal(rankAdvice('junior', { count: 9, clean: 1, failed: 5 }), null, 'no rank below junior');
-
-  const view = agentsView({ config, runs: [two, older], records: [], defects: [], questions: [] });
+  const view = agentsView({ config, runs: [two, older], records: [], defects: [] });
   const shopDev = view.list.find(a => a.key === 'generalist@shop');
   assert.deepEqual([shopDev.record.all.count, shopDev.record.all.clean, shopDev.kind, shopDev.name], [1, 1, 'member', 'Shop dev']);
+  assert.ok(view.list.every(a => !('rank' in a) && !('advice' in a) && !('proposal' in a)) && !('ranks' in view), 'no rank, suggestion nor proposal');
   const lines = teamLines(config, view).join('\n');
   assert.match(lines, /General crew, in site: .*Generalist \[generalist\]/);
-  assert.match(lines, /Project shop \(only these take its tasks\): Shop dev \[generalist@shop\]/);
+  assert.match(lines, /Project shop \(only these take its tasks\): Shop dev \[generalist@shop\] \(based on generalist, 1 task\(s\)\)/);
+  assert.match(lines, /Ana \[ana\] \(based on designer, "Accessible front end", 2 task\(s\)\)/);
+  assert.doesNotMatch(lines, /%|rank|senior|propose|criteria/i, 'the manager sees no grade nor rank');
   assert.match(lines, /Inactive, taking no new work: .*Promoter \[promoter\]/);
 });
 
@@ -4171,7 +4169,7 @@ test('agents: only a real error the review fixed counts against the record, neve
   assert.deepEqual([sum.count, sum.clean, sum.corrected, sum.unclear], [6, 3, 3, 1]);
 });
 
-test("agents: the memory stays the agent's in each project, whole; a rank is the manager's proposal and the owner's answer", async () => {
+test("agents: the memory stays the agent's in each project, whole", async () => {
   const { memoryRule, takeMemoryBlock } = await import('../src/memory.mjs');
   assert.deepEqual(takeMemoryBlock('Report.\n\n~~~agent-memory\n- the owner likes short PRs\n~~~\n'), { memory: '- the owner likes short PRs', report: 'Report.' });
   assert.deepEqual(takeMemoryBlock('No block here.'), { memory: null, report: 'No block here.' });
@@ -4182,27 +4180,6 @@ test("agents: the memory stays the agent's in each project, whole; a rank is the
   assert.ok(agentMemoryFile('generalist@shop', 'shop').includes(path.join('agents', 'generalist@shop', 'memory', 'shop.md')));
   const lines = memoryRule({ owner: 'Ana' }, 'Site').join('\n');
   assert.match(lines, /~~~agent-memory[\s\S]*secrets, passwords or personal data/);
-
-  let config = agentsConfig();
-  const save = c => { config = c; };
-  const file = path.join(temp, 'agents-rank.jsonl');
-  const ana = findAgent(config, 'ana');
-  const card = rankProposal(ana, 'lead', 'Leads the front end well.', { stats: { count: 20, clean: 19, failed: 0 } });
-  assert.deepEqual([card.rank.from, card.rank.to, card.options.length, card.level, card.project], ['senior', 'lead', 2, 2, null]);
-  assert.match(card.question, /Promote Ana from Senior to Team lead\?/);
-  assert.match(card.context, /19 of the latest 20/);
-  assert.throws(() => rankProposal(ana, 'senior', 'Why not.'), /already/);
-  assert.throws(() => rankProposal(ana, 'boss', 'Why not.'), /Unknown rank/);
-  assert.throws(() => rankProposal(ana, 'lead', ''), /Say why/);
-  assert.throws(() => rankProposal(ana, 'lead', 'Again.', { open: [{ id: 4, status: 'open', rank: { agent: 'ana' } }] }), /question #4/);
-  assert.throws(() => rankProposal(findAgent(config, 'old'), 'mid', 'Back.'), /inactive/);
-  const kept = settleRank({ id: 7, status: 'answered', answer: card.options[1], options: card.options, rank: card.rank }, { config, save, file });
-  assert.equal(kept.applied, false);
-  assert.equal(config.agents.ana.rank, 'senior');
-  const applied = settleRank({ id: 8, status: 'answered', answer: card.options[0], options: card.options, rank: card.rank }, { config, save, file });
-  assert.equal(applied.applied, true);
-  assert.equal(config.agents.ana.rank, 'lead');
-  assert.deepEqual(agentHistory({ agent: 'ana', file }).map(e => [e.action, e.proposal]), [['rank-kept', 7], ['set', 8]]);
 });
 
 test("the settings' backup: a redacted copy in backup_dir, the full one only on this computer", () => {
@@ -8937,7 +8914,7 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
   assert.deepEqual(cardOutcomes({ kind: 'push' }, t).map(r => r.label), ['Allow push', 'Refuse']);
   assert.deepEqual(cardOutcomes({ kind: 'cleanup' }, t).map(r => r.label), ['Allow once', 'Refuse']);
   // A question: its options (the recommended one tagged), Close unanswered and Not now; a request of an agent in
-  // charge, a rank and a restart have their own "no" among the options, each with its effect, and no Close.
+  // charge and a restart have their own "no" among the options, each with its effect, and no Close.
   const question = { kind: 'question', question: 1, options: ['Monday', 'Friday'], recommend: 'Friday' };
   assert.deepEqual(marked(cardOutcomes(question, t)).map(b => b.label), ['Friday']);
   assert.deepEqual(buttons(cardOutcomes(question, t)).map(b => b.label), ['Monday', 'Friday', 'Close unanswered', 'Not now']);
@@ -8945,7 +8922,6 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
   const asked = cardOutcomes(request, t);
   assert.deepEqual([asked.map(r => r.label), marked(asked).map(r => r.label)], [['Authorize', 'Wait', 'Refuse', 'Not now'], ['Wait']]);
   assert.equal(new Set(asked.map(r => r.line)).size, 4, 'each of its options says its own effect');
-  assert.deepEqual(cardOutcomes({ kind: 'question', question: 3, rank: { name: 'Ana' }, options: ['Approve', 'Keep as is'], recommend: 'Approve' }, t).map(r => r.line.slice(0, 10)), ["Ana's rank", 'The rank s', notNowLine(t).slice(0, 10)]);
   const restart = cardOutcomes({ kind: 'question', question: 4, restartYes: 'Restart', options: ['Restart', "Don't restart"], recommend: 'Restart' }, t);
   assert.deepEqual([restart.map(r => r.label), marked(restart).map(r => r.label)], [['Restart', "Don't restart", 'Not now'], ['Restart']]);
   // What the manager asks you to do, an action card's own buttons and a session's spare usage.

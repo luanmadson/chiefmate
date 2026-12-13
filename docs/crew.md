@@ -1,6 +1,6 @@
-# Agents: who they are, their memory, their record and their rank
+# Agents: who they are, their memory and their record
 
-Each crew member is an agent of its own: a name, a base agent (its role), the projects it works in, a specialty, a rank and a status, plus a memory in each of its projects and a record of everything it did. This is the first of three phases (see "What comes next" at the end).
+Each crew member is an agent of its own: a name, a base agent (its role), the projects it works in, a specialty and a status, plus a memory in each of its projects and a record of everything it did. This is the first of three phases (see "What comes next" at the end).
 
 ## Three kinds of agent
 
@@ -20,14 +20,14 @@ An agent of your own joins the crew of each project it lists, whether that proje
     "name": "Ana", "base": "designer", "projects": ["site"],
     "specialty": "Accessible front end", "instructions": "Check the contrast of every color you add.",
     "model": "claude-opus-5-5", "effort": "high", "tool": "claude", "max_minutes": 60,
-    "rank": "junior", "status": "active", "hired_at": "2026-11-27"
+    "status": "active", "hired_at": "2026-11-27"
   }
 }
 ```
 
-- `base` gives the tools and the instructions (`agents/<base>.md`, with the installation's notes for that base, `crew.<base>.extra_instructions`); `instructions` comes after them, under "Your own instructions" (an `extra_instructions` written there too comes last, under "Notes for this installation"), and the prompt says who the agent is (name, specialty, rank).
+- `base` gives the tools and the instructions (`agents/<base>.md`, with the installation's notes for that base, `crew.<base>.extra_instructions`); `instructions` comes after them, under "Your own instructions" (an `extra_instructions` written there too comes last, under "Notes for this installation"), and the prompt says who the agent is (name and specialty).
 - `model`, `effort`, `tool` and `max_minutes` override the base's. The effort follows [docs/effort.md](effort.md): `effort <id> <level>` writes `agents.<id>.effort`, and `projects.<id>.effort` still sets it for one project.
-- `status`: `active`, or `inactive` for an agent that takes no new work (tasks, missions, the team lead's plans and the board stop offering it). A run already queued for it still runs. The base agents and the projects' members take `status` too, in `crew.<id>` and in the project's crew. A base agent's status and rank are its own, in the general crew: a project's member or team lead based on it keeps its own.
+- `status`: `active`, or `inactive` for an agent that takes no new work (tasks, missions, the team lead's plans and the board stop offering it). A run already queued for it still runs. The base agents and the projects' members take `status` too, in `crew.<id>` and in the project's crew. A base agent's status is its own, in the general crew: a project's member or team lead based on it keeps its own.
 - Tasks, missions, `ask` (the lead plans for the agents of the project's crew) and `plan triage --agent` take the agent's id, or its key: `generalist@site` names the member `generalist` of the project `site`.
 
 ## Its portrait
@@ -73,22 +73,11 @@ Every crew step that runs is recorded once when its run ends: each step of a run
 - **Defects found**: the defects of Chiefmate the agent reported from a step (`defect report`).
 - **By model and effort**: the same tasks split by the model and effort each step ran with (its own, or the ones chosen for the task, see "A model and an effort for one task" in [effort.md](effort.md)): tasks, % approved with no correction, mean time and mean tokens. Steps recorded before the model and effort were are left out of it.
 
-## Its rank
+## No ranks
 
-| Rank | What it means | Up, over its latest 20 tasks | Down, over its latest 20 tasks (from 5 tasks on) |
-|---|---|---|---|
-| Junior | Small, well-bounded tasks, always with a final review (the manager's, or its team lead's in a delegated review) | 5 tasks or more, 70% or more with no correction, no failure | — |
-| Mid-level | The usual tasks of its role (the rank by default) | 10 tasks or more, 80% or more, at most 1 failure | under 50%, or 3 failures or more |
-| Senior | Larger tasks and work in several parts | 20 tasks or more, 85% or more, at most 1 failure | under 60%, or 3 failures or more |
-| Team lead | Leads a project's team | — | under 70%, or 3 failures or more |
+The agents have no ranks, grades nor promotions (your decision of 2026-12-10): with a crew of one or two agents they only made cards for you. The record says what happened, never a grade, and nothing proposes a promotion or a demotion. A `rank` left in the settings from before is read by nothing: not shown, not in the agent's prompt. The lessons stay (see "Lessons it can't change" above): what the final review corrected and your words on a delivery, which the agent reads at every step so as not to repeat the error.
 
-A higher rank means more autonomy and responsibility: larger tasks, reviewing colleagues, leading a team, a higher effort. In this phase the rank is shown and weighed, and changes only this way:
-
-1. Chiefmate checks the criteria (`RANK_RULES` in `src/agents.mjs`) and shows what the record suggests, to the manager (its situation) and to you (the Crew section). A suggestion changes nothing.
-2. The manager proposes: `node src/cli.mjs agents propose <key> --rank <rank> --why "<one sentence>"`. The proposal becomes a card in Needs you, with the agent's recent record.
-3. You decide on the card (or on the agent's card in the Crew section): **Approve** changes the rank in the settings at once; **Keep as is**, a discard or an answer in your own words keep it. The manager hears of it.
-
-Hiring, deactivating and changing a rank directly are yours: the app, or the command line in your own terminal. The manager may adjust an agent (name, specialty, instructions, model, effort, tool, time limit, projects) with `agents set`.
+Hiring and deactivating are yours: the app, or the command line in your own terminal. The manager may adjust an agent (name, specialty, instructions, model, effort, tool, time limit, projects) with `agents set`.
 
 ## Consulting a member in real time
 
@@ -96,11 +85,11 @@ An agent at work can ask another member of its project's crew for a view it lack
 
 ## Where to see and change it
 
-- **The app**, Crew section: the summary first (agents active, the manager's proposals waiting for you, what the records suggest, how the ranks work), then the org chart of each project (who answers to whom first, as in the README's "The crew writes to its lead first"; then the manager, the team lead and the agents ranked team lead, then the agents), each agent's row with its rank, specialty and record; its card unfolds with the tool, model and effort, the whole record, its latest tasks, its memory in that project (read when opened) and **Give a task** (the project's task form in its **Tasks** tab, that agent chosen; a base agent in several projects asks which first), **Adjust**, **Deactivate** or **Reactivate**. **Hire an agent** opens the same form for a new one. Each project's org chart there also shows what the crew wrote to its team lead (a project's **Crew now** card opens it, `#crew/<id>`), and the project's **Tasks** tab says who reviewed each of its latest runs.
-- **The command line**: `agents` (all of them, or `--project <id>`), `agents show <key>`, `agents memory <key> --project <id>`, `agents history [<key>]`, `agents add <id> --base <agent> --projects <id>[,<id>]`, `agents set <key> ...`, `agents deactivate|activate <key>` and `agents propose`. Every change goes to `data/agents/history.jsonl` (who, when, from and to).
-- **The manager** sees the agents by project in its situation, with their names, ranks and records, the inactive ones, its proposals waiting for you and what the records suggest.
+- **The app**, Crew section: the summary first (agents active and deactivated), then the org chart of each project (who answers to whom first, as in the README's "The crew writes to its lead first"; then the manager, the team lead, then the agents), each agent's row with its specialty and how many tasks it did; its card unfolds with the tool, model and effort, the whole record, its latest tasks, its memory in that project (read when opened) and **Give a task** (the project's task form in its **Tasks** tab, that agent chosen; a base agent in several projects asks which first), **Adjust**, **Deactivate** or **Reactivate**. **Hire an agent** opens the same form for a new one. Each project's org chart there also shows what the crew wrote to its team lead (a project's **Crew now** card opens it, `#crew/<id>`), and the project's **Tasks** tab says who reviewed each of its latest runs.
+- **The command line**: `agents` (all of them, or `--project <id>`), `agents show <key>`, `agents memory <key> --project <id>`, `agents history [<key>]`, `agents add <id> --base <agent> --projects <id>[,<id>]`, `agents set <key> ...` and `agents deactivate|activate <key>`. Every change goes to `data/agents/history.jsonl` (who, when, from and to).
+- **The manager** sees the agents by project in its situation, with their names and how many tasks each did, and the inactive ones.
 
 ## What comes next
 
-- **Phase 2: requests between agents.** An agent asks another for help or a review through Chiefmate, never directly: the request goes to the project's team lead (or to the manager where there is none), as the crew's messages and defects already do, who accepts it, sends it to the right agent and follows it, all on the record. (A quick question with no work in it already goes directly: see "Consulting a member in real time".) The rank sets what each one may ask and review (seniors review juniors' work; team leads plan and supervise). An agent ranked team lead may become a project's `lead`.
-- **Phase 3: HR.** The manager proposes hiring an agent (its base, specialty, projects and why) and dismissing one whose record stays under its rank's floor, on cards like the rank's; you decide. A dismissal deactivates; its memory and record stay.
+- **Phase 2: requests between agents.** An agent asks another for help or a review through Chiefmate, never directly: the request goes to the project's team lead (or to the manager where there is none), as the crew's messages and defects already do, who accepts it, sends it to the right agent and follows it, all on the record. (A quick question with no work in it already goes directly: see "Consulting a member in real time".)
+- **Phase 3: HR.** The manager proposes hiring an agent (its base, specialty, projects and why) and dismissing one, on a card; you decide. A dismissal deactivates; its memory and record stay.

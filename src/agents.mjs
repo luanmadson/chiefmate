@@ -1,6 +1,6 @@
 // The agents as entities (docs/crew.md): each one with a name, a base agent (its role, from agents/*.md), the
-// projects it works in, a specialty, a rank, a status, its own memory in each project and its record. Three kinds:
-// - "agent": one of the settings' "agents" ({ name, base, projects, specialty, instructions, model, effort, tool, rank,
+// projects it works in, a specialty, a status, its own memory in each project and its record. Three kinds:
+// - "agent": one of the settings' "agents" ({ name, base, projects, specialty, instructions, model, effort, tool,
 //   status, hired_at }), with its own id;
 // - "role": an agent of agents/*.md, the general crew, in every project without a crew of its own;
 // - "member": a member of a project's own crew (projects.<id>.crew), known as "<member>@<project>".
@@ -17,31 +17,13 @@ import { listRuns, stepsOf } from './store.mjs';
 import { agentTool, cleanRecord, levelSummary, localDay, readQuality, rereadRecords, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
 import { clip, DATA, ensureDir, now } from './util.mjs';
 
-/** The ranks, from the first to the highest: more autonomy and responsibility as they go up (docs/crew.md). */
-export const RANKS = ['junior', 'mid', 'senior', 'lead'];
-export const RANK_DEFAULT = 'mid';
+// The agents have no ranks, grades nor promotions (the owner's decision of 2026-12-10): a "rank" an older setting still
+// has is left alone and read by nothing.
 export const STATUSES = ['active', 'inactive'];
-/** How many of an agent's latest tasks its rank weighs. */
-export const RANK_WINDOW = 20;
-/**
- * When the record suggests a promotion (up) or a demotion (down), over the latest RANK_WINDOW tasks: at least "tasks"
- * of them, the share approved with no correction at least (up) or under (down) "clean", and at most (up) or at least
- * (down) "failed" failures. Only a suggestion: the manager proposes, the owner decides.
- */
-export const RANK_RULES = {
-  junior: { up: { tasks: 5, clean: 0.7, failed: 0 } },
-  mid: { up: { tasks: 10, clean: 0.8, failed: 1 }, down: { tasks: 5, clean: 0.5, failed: 3 } },
-  senior: { up: { tasks: 20, clean: 0.85, failed: 1 }, down: { tasks: 5, clean: 0.6, failed: 3 } },
-  lead: { down: { tasks: 5, clean: 0.7, failed: 3 } },
-};
 
 const agentsDir = () => path.join(DATA, 'agents');
 const historyFile = () => path.join(agentsDir(), 'history.jsonl');
 
-/** A rank in the owner's words. */
-export const rankName = rank => ({ junior: t('Junior'), mid: t('Mid-level'), senior: t('Senior'), lead: t('Team lead') })[rank] ?? rank;
-
-const rankOf = a => (RANKS.includes(a?.rank) ? a.rank : RANK_DEFAULT);
 const statusOf = a => (a?.status === 'inactive' ? 'inactive' : 'active');
 
 // ---------- Who the agents are ----------
@@ -50,13 +32,13 @@ function entry({ key, id, kind, member, projects, source }) {
   return {
     key, id, kind, source, projects, member,
     name: member.name ?? id, base: member.base ?? id, title: member.title ?? null, specialty: member.specialty || member.role || null,
-    rank: rankOf(member), status: statusOf(member), hired_at: member.hired_at ?? null,
+    status: statusOf(member), hired_at: member.hired_at ?? null,
   };
 }
 
 /**
- * Every agent, explicit or not: [{ key, id (its id in a project's crew), kind, name, base, title, specialty, rank,
- * status, hired_at, projects, source (where its settings are), member (the crew member as built) }]. The manager and
+ * Every agent, explicit or not: [{ key, id (its id in a project's crew), kind, name, base, title, specialty, status,
+ * hired_at, projects, source (where its settings are), member (the crew member as built) }]. The manager and
  * the team leads are not among them: the manager is global, each lead is its project's (docs/crew.md).
  */
 export function roster(config = loadConfig(), agents = loadAgents(config)) {
@@ -339,15 +321,15 @@ function sumUp(list) {
 }
 
 /**
- * One agent's record from its steps' records: all of them, the latest RANK_WINDOW (what its rank weighs), by project,
- * by the model and effort its steps ran with (byLevels, src/tools.mjs levelSummary), the latest five and how many
- * defects of Chiefmate it reported.
+ * One agent's record from its steps' records: all of them, by project, by the model and effort its steps ran with
+ * (byLevels, src/tools.mjs levelSummary), the latest five and how many defects of Chiefmate it reported. What happened,
+ * never a grade: the agents have no ranks.
  */
 export function agentPerformance(list, defects = 0) {
   const sorted = [...list].sort((a, b) => when(a).localeCompare(when(b)));
   const projects = [...new Set(sorted.map(r => r.project))];
   return {
-    all: sumUp(sorted), recent: sumUp(sorted.slice(-RANK_WINDOW)), defects,
+    all: sumUp(sorted), defects,
     byProject: Object.fromEntries(projects.map(p => [p, sumUp(sorted.filter(r => r.project === p))])),
     byLevels: levelSummary(sorted),
     latest: sorted.slice(-5).reverse().map(r => ({
@@ -373,28 +355,12 @@ export function defectsBy(config, runs, defects = readDefects()) {
   return count;
 }
 
-/**
- * What the record suggests for the rank (RANK_RULES), or null: { move: promote | demote, to, count, clean, failed }.
- * recent: the record of the latest RANK_WINDOW tasks.
- */
-export function rankAdvice(rank, recent) {
-  const at = RANKS.indexOf(rankOf({ rank }));
-  const { up, down } = RANK_RULES[RANKS[at]];
-  const { count = 0, clean = 0, failed = 0 } = recent ?? {};
-  const rate = count ? clean / count : 0;
-  const facts = { count, clean, failed };
-  if (down && count >= down.tasks && (rate < down.clean || failed >= down.failed)) return { move: 'demote', to: RANKS[at - 1], ...facts };
-  if (up && count >= up.tasks && rate >= up.clean && failed <= up.failed) return { move: 'promote', to: RANKS[at + 1], ...facts };
-  return null;
-}
-
 // ---------- Changes: hiring, adjusting, deactivating ----------
 
 const ID = /^[a-z][a-z0-9_-]{1,31}$/;
 const MAX_TEXT = { name: 40, specialty: 160, instructions: 4000, model: 60 };
 /** What may be changed, with "agents set" and the app's "Adjust". */
-export const AGENT_FIELDS = ['name', 'base', 'projects', 'specialty', 'instructions', 'model', 'effort', 'tool', 'rank', 'status', 'max_minutes'];
-const OWNER_FIELDS = ['rank', 'status'];
+export const AGENT_FIELDS = ['name', 'base', 'projects', 'specialty', 'instructions', 'model', 'effort', 'tool', 'status', 'max_minutes'];
 // Where a field is kept for each kind (the rest under its own name).
 const STORED = { agent: {}, role: { instructions: 'extra_instructions' }, member: { instructions: 'extra_instructions', base: 'agent' } };
 
@@ -435,7 +401,6 @@ function fieldValue(field, value, { config, agents }) {
     case 'base': return one(Object.keys(agents).filter(id => id !== 'manager'), t('The base must be one of the agents: {list}.', { list: Object.keys(agents).filter(id => id !== 'manager').join(', ') }));
     case 'effort': return one(EFFORTS, t('Unknown effort "{level}". Use: {list}.', { level: text, list: EFFORTS.join(', ') }));
     case 'tool': return one(TOOLS, t('Unknown tool "{tool}". Use: {list}.', { tool: text, list: TOOLS.join(', ') }));
-    case 'rank': return one(RANKS, t('Unknown rank "{rank}". Use: {list}.', { rank: text, list: RANKS.join(', ') }));
     case 'status': return one(STATUSES, t('Unknown status "{status}". Use: {list}.', { status: text, list: STATUSES.join(', ') }));
     case 'max_minutes': {
       const n = Number(text);
@@ -468,14 +433,14 @@ function settingsOf(config, a) {
 
 /**
  * Hires, adjusts, deactivates or activates an agent. action: add | set | deactivate | activate. key: the new agent's id
- * (add) or the agent's key. fields: { name, base, projects, specialty, instructions, model, effort, tool, rank, status,
- * max_minutes } ("" or "default" clears one, back to its base's). by: owner or manager; hiring, the status and the rank
- * are the owner's (the manager proposes a rank: rankProposal). The effort goes through src/effort.mjs, so its history
- * records it. Each change is recorded in data/agents/history.jsonl, its instructions' in the instructions' history too
- * (src/instructions.mjs). reason: why, optional; via: app | cli. save, file, effortFile and instructions: for the tests.
- * Returns { agent, action, changes: { field: { from, to } } }.
+ * (add) or the agent's key. fields: { name, base, projects, specialty, instructions, model, effort, tool, status,
+ * max_minutes } ("" or "default" clears one, back to its base's). by: owner or manager; hiring and the status are the
+ * owner's. The effort goes through src/effort.mjs, so its history records it. Each change is recorded in
+ * data/agents/history.jsonl, its instructions' in the instructions' history too (src/instructions.mjs). reason: why,
+ * optional; via: app | cli. save, file, effortFile and instructions: for the tests. Returns { agent, action, changes:
+ * { field: { from, to } } }.
  */
-export function changeAgent({ action, key, project = null, fields = {}, by = 'owner', proposal = null, reason = null, via = 'cli' }, { config = loadConfig(), save = saveConfig, file = historyFile(), effortFile, instructions = save === saveConfig ? HISTORY_FILE : null } = {}) {
+export function changeAgent({ action, key, project = null, fields = {}, by = 'owner', reason = null, via = 'cli' }, { config = loadConfig(), save = saveConfig, file = historyFile(), effortFile, instructions = save === saveConfig ? HISTORY_FILE : null } = {}) {
   const why = cleanReason(reason);
   // An agent's instructions changed are recorded in the instructions' history too (src/instructions.mjs), with the reason.
   const noteInstructions = next => recordConfigChange(config, next, { by, via: via === 'app' ? 'app' : 'cli', reason: why, file: instructions });
@@ -483,9 +448,7 @@ export function changeAgent({ action, key, project = null, fields = {}, by = 'ow
   if (action === 'deactivate' || action === 'activate') {
     Object.assign(asked, { status: action === 'deactivate' ? 'inactive' : 'active' });
   } else if (action !== 'add' && action !== 'set') throw new Error(t('Unknown action: {action}', { action }));
-  if (by !== 'owner' && (action !== 'set' || OWNER_FIELDS.some(f => f in asked))) {
-    throw new Error(t('Hiring, deactivating and changing a rank are the owner\'s: the manager proposes a rank with "agents propose".'));
-  }
+  if (by !== 'owner' && (action !== 'set' || 'status' in asked)) throw new Error(t("Hiring and deactivating an agent are the owner's."));
   const agents = loadAgents(config);
   const next = structuredClone(config);
   const changes = {};
@@ -502,7 +465,7 @@ export function changeAgent({ action, key, project = null, fields = {}, by = 'ow
     if (!spec.base) throw new Error(t('Say which agent it is based on: --base <agent>.'));
     const hired = {
       name: spec.name ?? id.charAt(0).toUpperCase() + id.slice(1), base: spec.base, projects: spec.projects ?? [], ...spec,
-      rank: spec.rank ?? 'junior', status: 'active', hired_at: localDay(),
+      status: 'active', hired_at: localDay(),
     };
     next.agents = { ...(next.agents ?? {}), [id]: hired };
     for (const [f, v] of Object.entries(hired)) changes[f] = { from: null, to: v };
@@ -547,76 +510,28 @@ export function changeAgent({ action, key, project = null, fields = {}, by = 'ow
     const e = setEffort({ member: a.id, level: effort, project: a.kind === 'member' ? a.projects[0] : null, by, config: Object.keys(changes).length ? next : config, save, ...(effortFile ? { file: effortFile } : {}) });
     if (e.changed) changes.effort = { from: e.from, to: e.to };
   }
-  if (Object.keys(changes).length) record({ by, agent: a.key, action, changes, ...(proposal ? { proposal } : {}), ...(why ? { reason: why } : {}) }, file);
+  if (Object.keys(changes).length) record({ by, agent: a.key, action, changes, ...(why ? { reason: why } : {}) }, file);
   return { agent: a.key, action, changes };
-}
-
-// ---------- The manager's proposals of a rank, decided by the owner ----------
-
-/**
- * The manager's proposal to change an agent's rank, as the fields of the owner's question card (addQuestion in
- * src/decisions.mjs): its first option applies it once the owner answers (settleRank). open: the questions open, to
- * refuse a second proposal for the same agent. stats: the agent's recent record, said on the card.
- */
-export function rankProposal(a, to, why, { stats = null, by = 'manager', open = [] } = {}) {
-  if (!RANKS.includes(to)) throw new Error(t('Unknown rank "{rank}". Use: {list}.', { rank: to, list: RANKS.join(', ') }));
-  if (a.status === 'inactive') throw new Error(t('{name} is inactive.', { name: a.name }));
-  if (to === a.rank) throw new Error(t('{name} is already {rank}.', { name: a.name, rank: rankName(to) }));
-  const waiting = open.find(q => q.status === 'open' && q.rank?.agent === a.key);
-  if (waiting) throw new Error(t('A proposal for {name} already waits for the owner: question #{id}.', { name: a.name, id: waiting.id }));
-  const reason = String(why ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
-  if (!reason) throw new Error(t('Say why, in one sentence: --why "<reason>".'));
-  const up = RANKS.indexOf(to) > RANKS.indexOf(a.rank);
-  const names = { name: a.name, from: rankName(a.rank), to: rankName(to) };
-  const facts = stats?.count ? t('Record: {clean} of the latest {count} {count:task|tasks} approved with no correction, {failed} failed.', { clean: stats.clean, count: stats.count, failed: stats.failed }) : t('No task recorded yet.');
-  return {
-    question: up ? t('Promote {name} from {from} to {to}?', names) : t('Move {name} down from {from} to {to}?', names),
-    context: `${reason} ${facts}`,
-    options: [t('Approve'), t('Keep as is')],
-    recommend: t('Approve'),
-    project: a.projects.length === 1 ? a.projects[0] : null,
-    level: 2,
-    rank: { agent: a.key, name: a.name, from: a.rank, to, why: reason, by },
-  };
-}
-
-/**
- * The owner's answer to a rank proposal (a question card with "rank"): its first option applies it; another option, a
- * discard or words alone keep the rank, and so does the manager closing it ("by"). Returns { applied, agent, name, from, to }.
- */
-export function settleRank(q, { config = loadConfig(), save = saveConfig, file = historyFile(), by = 'owner' } = {}) {
-  const p = q.rank;
-  if (q.status !== 'answered' || q.answer !== q.options?.[0]) {
-    record({ by, agent: p.agent, action: 'rank-kept', changes: { rank: { from: p.from, to: p.from } }, proposal: q.id, ...(q.note ? { note: q.note } : {}) }, file);
-    return { applied: false, ...p };
-  }
-  const a = findAgent(config, p.agent);
-  if (!a) throw new Error(t('{agent} is no longer one of the agents.', { agent: p.agent }));
-  changeAgent({ action: 'set', key: a.key, fields: { rank: p.to }, by: 'owner', proposal: q.id }, { config, save, file });
-  return { applied: true, ...p };
 }
 
 // ---------- What the app and the manager see ----------
 
 /**
- * The agents for the app (state.agents): each one's facts, tool, model and effort, record, the rank the record suggests,
- * the manager's proposal waiting for the owner and its memory in each project (size only: the text is read apart).
+ * The agents for the app (state.agents): each one's facts, tool, model and effort, record and its memory in each
+ * project (size only: the text is read apart).
  */
-export function agentsView({ config = loadConfig(), runs = listRuns(), agents = loadAgents(config), records = readQuality(), defects = readDefects(), questions = [] } = {}) {
+export function agentsView({ config = loadConfig(), runs = listRuns(), agents = loadAgents(config), records = readQuality(), defects = readDefects() } = {}) {
   const all = agentRecords({ config, runs, records, agents });
   const mine = new Map();
   for (const r of all) if (r.who) mine.set(r.who, [...(mine.get(r.who) ?? []), r]);
   const found = defectsBy(config, runs, defects);
-  const proposals = questions.filter(q => q.status === 'open' && q.rank);
   return {
-    memoryOn: memoryOn(config), ranks: RANKS, rules: RANK_RULES, window: RANK_WINDOW,
+    memoryOn: memoryOn(config),
     list: roster(config, agents).map(a => {
       const m = a.member;
       const choice = agentTool(config, m);
-      const perf = agentPerformance(mine.get(a.key) ?? [], found[a.key] ?? 0);
-      const open = proposals.find(q => q.rank.agent === a.key);
       return {
-        key: a.key, id: a.id, kind: a.kind, name: a.name, base: a.base, title: a.title, specialty: a.specialty, rank: a.rank, status: a.status,
+        key: a.key, id: a.id, kind: a.kind, name: a.name, base: a.base, title: a.title, specialty: a.specialty, status: a.status,
         hired_at: a.hired_at, projects: a.projects, source: a.source,
         model: choice.tool === 'claude' ? m.model ?? config.default_model ?? null : toolModel(choice.tool, m.model),
         tool: choice.tool, toolAsked: choice.asked, toolUntil: choice.until, toolReason: choice.reason,
@@ -624,8 +539,7 @@ export function agentsView({ config = loadConfig(), runs = listRuns(), agents = 
         color: m.color ?? null, face: m.face ?? null, look: m.look ?? null, seed: faceSeed(m),
         // Instructions of its own, besides its base's (the agent's, the project crew's or the installation's).
         own: (m.instructionParts ?? []).some(p => ['agent-own', 'project-member', 'installation'].includes(p.key)),
-        record: perf, advice: a.status === 'active' ? rankAdvice(a.rank, perf.recent) : null,
-        proposal: open ? { question: open.id, card: `question:${open.id}`, rev: open.rev ?? 1, from: open.rank.from, to: open.rank.to, why: open.rank.why, at: open.at, options: open.options } : null,
+        record: agentPerformance(mine.get(a.key) ?? [], found[a.key] ?? 0),
         memory: Object.fromEntries(a.projects.map(p => [p, agentMemoryInfo(a.key, p)])),
       };
     }),
@@ -634,7 +548,7 @@ export function agentsView({ config = loadConfig(), runs = listRuns(), agents = 
 
 /**
  * An agent's own settings, as the app's "Adjust" shows them: { key, kind, name, settings: { name, base, projects,
- * specialty, instructions, model, effort, tool, rank, max_minutes } }, each one its own (null: its base's).
+ * specialty, instructions, model, effort, tool, max_minutes } }, each one its own (null: its base's).
  */
 export function agentSettings(config, key) {
   const a = findAgent(config, key);
@@ -645,7 +559,7 @@ export function agentSettings(config, key) {
   const stored = STORED[a.kind];
   const settings = Object.fromEntries(AGENT_FIELDS.filter(f => f !== 'status').map(f => [f, own[stored[f] ?? f] ?? null]));
   if (a.kind === 'member' && !settings.base) settings.base = a.base;
-  return { key: a.key, kind: a.kind, name: a.name, base: a.base, rank: a.rank, projects: a.projects, settings };
+  return { key: a.key, kind: a.kind, name: a.name, base: a.base, projects: a.projects, settings };
 }
 
 /** An agent's memory in one of its projects, for the app's card (src/memory.mjs): { text (its pitfalls), now (its fronts of work), craft, info }. */
@@ -659,11 +573,9 @@ export function agentMemoryText(config, key, projectId) {
   };
 }
 
-const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');
-
-/** The manager's lines about the agents (its situation): the team by project with names, ranks and records, and the proposals. */
-export function teamLines(config, view, owner = 'the owner') {
-  const line = a => `${a.name} [${a.key}] (${a.kind === 'role' ? '' : `based on ${a.base}, `}${a.rank}${a.kind === 'agent' && a.specialty ? `, "${clip(a.specialty, 70)}"` : ''}; ${a.record.all.count ? `${a.record.all.count} task(s), ${percent(a.record.all)} with no correction` : 'no task yet'})`;
+/** The manager's lines about the agents (its situation): the team by project, with names and how many tasks each did. */
+export function teamLines(config, view) {
+  const line = a => `${a.name} [${a.key}] (${[a.kind === 'role' ? '' : `based on ${a.base}`, a.kind === 'agent' && a.specialty ? `"${clip(a.specialty, 70)}"` : '', a.record.all.count ? `${a.record.all.count} task(s)` : 'no task yet'].filter(Boolean).join(', ')})`;
   const active = view.list.filter(a => a.status === 'active');
   const lines = [`Agents by project (each keeps its own memory in each project and a record; \`node src/cli.mjs agents [show <key>]\`; in task, ask and plan use the key, or the id before "@" with its project):`];
   const roles = active.filter(a => a.kind === 'role');
@@ -675,11 +587,5 @@ export function teamLines(config, view, owner = 'the owner') {
   }
   const off = view.list.filter(a => a.status === 'inactive');
   if (off.length) lines.push(`- Inactive, taking no new work: ${off.map(a => `${a.name} [${a.key}]`).join(', ')}.`);
-  const waiting = view.list.filter(a => a.proposal);
-  if (waiting.length) lines.push(`- Your rank proposals waiting for ${owner}'s card: ${waiting.map(a => `#${a.proposal.question} ${a.name} [${a.key}] ${a.proposal.from} to ${a.proposal.to}`).join('; ')}.`);
-  const advised = active.filter(a => a.advice && !a.proposal);
-  if (advised.length) {
-    lines.push(`- The record meets the criteria (docs/crew.md) to ${advised.map(a => `${a.advice.move} ${a.name} [${a.key}] to ${a.advice.to} (${a.advice.clean} of the latest ${a.advice.count} approved with no correction, ${a.advice.failed} failed)`).join('; ')}. When you agree, propose it: \`node src/cli.mjs agents propose <key> --rank <rank> --why "<one sentence>"\`.`);
-  }
   return lines;
 }
