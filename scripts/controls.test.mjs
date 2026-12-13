@@ -145,18 +145,19 @@ test('discard-delivery: a local delivery replaced, or of a project set aside, an
   saveRun(run('2026-12-12-0900-gone', { project: 'old', delivered: 'C:/clone', branch: 'cm/gone' }));
   saveRun(run('2026-12-12-0900-busy', { status: 'running', branch: 'cm/busy' }));
 
-  assert.throws(() => discardLocal('2026-12-10-0900-old', { replacedBy: '2026-12-11-0900-new' }, config), /Say why/);
-  assert.throws(() => discardLocal('2026-12-10-0900-old', { reason: 'Old' }, config), /Nothing lets you discard/);
-  assert.throws(() => discardLocal('2026-12-10-0900-old', { reason: 'Old', replacedBy: '2026-12-11-0900-other' }, config), /Nothing says/);
-  assert.throws(() => discardLocal('2026-12-11-0900-pr', { reason: 'Old', replacedBy: '2026-12-11-0900-new' }, config), /close-pr/);
-  assert.throws(() => discardLocal('2026-12-12-0900-busy', { reason: 'Old' }, config), /no delivery waiting/);
+  await assert.rejects(discardLocal('2026-12-10-0900-old', { replacedBy: '2026-12-11-0900-new' }, config), /Say why/);
+  await assert.rejects(discardLocal('2026-12-10-0900-old', { reason: 'Old' }, config), /Nothing lets you discard/);
+  await assert.rejects(discardLocal('2026-12-10-0900-old', { reason: 'Old', replacedBy: '2026-12-11-0900-other' }, config), /Nothing says[^]*not in a clone/);
+  await assert.rejects(discardLocal('2026-12-11-0900-pr', { reason: 'Old', replacedBy: '2026-12-11-0900-new' }, config), /close-pr/);
+  await assert.rejects(discardLocal('2026-12-12-0900-busy', { reason: 'Old' }, config), /no delivery waiting/);
   assert.throws(() => localReplacement(readRun('2026-12-10-0900-old'), readRun('2026-12-10-0900-old')), /does not replace itself/);
+  assert.throws(() => localReplacement(readRun('2026-12-10-0900-old'), readRun('2026-12-11-0900-other')), /Nothing says/);
 
-  const done = discardLocal('2026-12-10-0900-old', { reason: 'The newer run carries it', replacedBy: '2026-12-11-0900-new' }, config);
+  const done = await discardLocal('2026-12-10-0900-old', { reason: 'The newer run carries it', replacedBy: '2026-12-11-0900-new' }, config);
   assert.match(done.ground, /same board item #42/);
   assert.deepEqual([readRun('2026-12-10-0900-old').discarded.by, readRun('2026-12-10-0900-old').discarded.how], ['manager', 'local']);
-  assert.throws(() => discardLocal('2026-12-10-0900-old', { reason: 'again', replacedBy: '2026-12-11-0900-new' }, config), /already discarded/);
-  assert.match(discardLocal('2026-12-12-0900-gone', { reason: 'Project asleep' }, config).ground, /hibernated/);
+  await assert.rejects(discardLocal('2026-12-10-0900-old', { reason: 'again', replacedBy: '2026-12-11-0900-new' }, config), /already discarded/);
+  assert.match((await discardLocal('2026-12-12-0900-gone', { reason: 'Project asleep' }, config)).ground, /hibernated/);
 
   const back = await restoreLocal('2026-12-10-0900-old');
   assert.equal(back.run, '2026-12-10-0900-old');
@@ -172,11 +173,96 @@ test('discard-delivery of a run a newer one of the same item replaced: the item 
   saveRun(run('2026-12-09-1127-second', { plan: item.id, delivered: 'C:/clone', branch: 'cm/second' }));
   const now = () => planItems().find(i => i.id === item.id);
   assert.deepEqual([now().run, now().status], ['2026-12-09-1127-second', 'waiting_owner']);
-  discardLocal('2026-12-07-1708-first', { reason: 'The newer run carries it', replacedBy: '2026-12-09-1127-second' }, config);
+  await discardLocal('2026-12-07-1708-first', { reason: 'The newer run carries it', replacedBy: '2026-12-09-1127-second' }, config);
   assert.deepEqual([now().run, now().status], ['2026-12-09-1127-second', 'waiting_owner'], 'the item went back to the older run, or to a decision');
   // An older run saved again (its status read once more) does not take the item back either; merged, it does.
   saveRun({ ...readRun('2026-12-07-1708-first') });
   assert.equal(now().run, '2026-12-09-1127-second');
+});
+
+test("discard-delivery on the owner's word: their words in the conversation, or their answer on a question about the run", async () => {
+  const config = { projects: { site: { name: 'Site' } } };
+  const stamp = new Date().toISOString();
+  saveRun(run('2026-12-12-0815-word', { mission: 'mails', delivered: 'C:/clone', branch: 'cm/word' }));
+  saveRun(run('2026-12-12-0815-card', { mission: 'mails', delivered: 'C:/clone', branch: 'cm/card' }));
+  saveRun(run('2026-12-12-0815-mine', { delivered: 'C:/clone', branch: 'cm/mine' }));
+  const conversation = [{ who: 'you', text: 'Ok, descarte. Aceitei os 600.', at: stamp }, { who: 'chiefmate', text: 'Pode descartar tudo', at: stamp }];
+  const questions = [
+    { id: 159, status: 'answered', answer: 'Descartar', answered_at: stamp, link: { run: '2026-12-12-0815-card' } },
+    { id: 160, status: 'answered', answer: 'Apagar', answered_at: stamp, link: { run: '2026-12-12-0815-other' } },
+    { id: 161, status: 'closed', answer: null, link: { run: '2026-12-12-0815-word' } },
+  ];
+  const ask = { conversation, questions };
+
+  await assert.rejects(discardLocal('2026-12-12-0815-word', { reason: 'Old', ownerSaid: 'pode descartar tudo' }, config, ask), /not in the owner's messages[^]*question about/, "the manager's own words are not the owner's");
+  const said = await discardLocal('2026-12-12-0815-word', { reason: 'The next reading has it', ownerSaid: 'ok, descarte' }, config, ask);
+  assert.match(said.ground, /the owner said "ok, descarte"/);
+  assert.deepEqual([said.discarded.by, said.discarded.ownerSaid], ['manager', 'ok, descarte']);
+
+  await assert.rejects(discardLocal('2026-12-12-0815-card', { reason: 'Old', ownerSaid: 'Apagar' }, config, ask), /not in the owner's messages/, "an answer on another run's question does not count");
+  const answered = await discardLocal('2026-12-12-0815-card', { reason: 'The next reading has it', ownerSaid: 'Descartar' }, config, ask);
+  assert.match(answered.ground, /answered "Descartar" on question #159/);
+
+  await assert.rejects(discardLocal('2026-12-12-0815-mine', { reason: 'Old' }, config, ask), /Nothing lets you discard[^]*--owner-said/);
+  assert.match((await discardLocal('2026-12-12-0815-mine', { reason: 'Not needed', by: 'owner' }, config, ask)).ground, /the owner's own command/);
+});
+
+test('discard-delivery by git: commits carried to another branch, or a later round of the same mission that redid it', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const clone = path.join(temp, `clone-${Date.now()}`);
+  mkdirSync(clone, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Ana', GIT_AUTHOR_EMAIL: 'ana@example.com', GIT_COMMITTER_NAME: 'Ana', GIT_COMMITTER_EMAIL: 'ana@example.com' };
+  const git = (...args) => execFileSync('git', args, { cwd: clone, encoding: 'utf8', windowsHide: true, stdio: 'pipe', env }).trim();
+  const commit = (files, message) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(clone, name), text);
+    git('add', '.');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  const base = commit({ 'pending.md': '- one\n', 'log.md': '- start\n', 'readme.md': '# Mine\n' }, 'Start');
+  const branchAt = (name, from, files) => { git('checkout', '-q', '-b', name, from); commit(files, name); git('checkout', '-q', 'main'); };
+  // Two rounds of a daily reading, each rewriting the same two files; a third round that changed only one of them.
+  branchAt('wip/mails-5', base, { 'pending.md': '- one\n- two\n', 'log.md': '- start\n- 12/12\n' });
+  branchAt('wip/mails-6', base, { 'pending.md': '- one\n- two\n- three\n', 'log.md': '- start\n- 13/12\n' });
+  git('merge', '-q', '--no-ff', '--no-edit', 'refs/heads/wip/mails-6');
+  const later = git('rev-parse', 'HEAD');
+  branchAt('wip/mails-7', later, { 'pending.md': '- four\n' });
+  git('merge', '-q', '--no-ff', '--no-edit', 'refs/heads/wip/mails-7');
+  // An article a day: each round adds a file of its own.
+  branchAt('wip/article-1', base, { 'one.md': 'First\n' });
+  branchAt('wip/article-2', base, { 'two.md': 'Second\n' });
+  git('merge', '-q', '--no-ff', '--no-edit', 'refs/heads/wip/article-2');
+  // Two deliveries joined: the second branch carries the first one's commits.
+  branchAt('luan/idecan', base, { 'idecan.md': 'IDECAN\n' });
+  git('checkout', '-q', '-b', 'luan/vunesp', 'refs/heads/luan/idecan');
+  commit({ 'vunesp.md': 'VUNESP\n' }, 'VUNESP');
+  git('checkout', '-q', 'main');
+
+  const config = { projects: { home: { name: 'Home', local_clone: clone } } };
+  const delivery = (id, fields) => saveRun({ id, project: 'home', title: id, status: 'done', delivered: clone, base: 'main', ...fields });
+  delivery('2026-12-12-0815-mails', { mission: 'mails', branch: 'wip/mails-5', baseCommit: base });
+  delivery('2026-12-13-0815-mails', { mission: 'mails', branch: 'wip/mails-6', baseCommit: base, merged: { by: 'manager', how: 'local' } });
+  delivery('2026-12-14-0815-mails', { mission: 'mails', branch: 'wip/mails-7', baseCommit: later, merged: { by: 'manager', how: 'local' } });
+  delivery('2026-12-11-0930-article', { mission: 'articles', branch: 'wip/article-1', baseCommit: base });
+  delivery('2026-12-12-0930-article', { mission: 'articles', branch: 'wip/article-2', baseCommit: base, merged: { by: 'owner', how: 'local' } });
+  delivery('2026-12-10-0930-article', { mission: 'articles', branch: 'wip/article-2', baseCommit: base, merged: { by: 'owner', how: 'local' } });
+  delivery('2026-12-09-1127-idecan', { branch: 'luan/idecan', baseCommit: base });
+  delivery('2026-12-09-1127-vunesp', { branch: 'luan/vunesp', baseCommit: base });
+  delivery('2026-12-15-0815-mails', { mission: 'mails', branch: 'wip/mails-8', baseCommit: later });
+
+  await assert.rejects(discardLocal('2026-12-12-0815-mails', { reason: 'Old', replacedBy: '2026-12-14-0815-mails' }, config), /did not change log\.md/, 'a later round that skipped a file');
+  await assert.rejects(discardLocal('2026-12-11-0930-article', { reason: 'Old', replacedBy: '2026-12-10-0930-article' }, config), /not a later round/, 'an earlier round never replaces a later one');
+  await assert.rejects(discardLocal('2026-12-11-0930-article', { reason: 'Old', replacedBy: '2026-12-12-0930-article' }, config), /did not change one\.md/, 'an article a day is never replaced by the next one');
+  await assert.rejects(discardLocal('2026-12-12-0815-mails', { reason: 'Old', replacedBy: '2026-12-09-1127-vunesp' }, config), /not rounds of one mission/);
+  await assert.rejects(discardLocal('2026-12-12-0815-mails', { reason: 'Old', replacedBy: '2026-12-15-0815-mails' }, config), /no work delivered|not merged/);
+
+  const round = await discardLocal('2026-12-12-0815-mails', { reason: 'The reading of 13/12 reread it all', replacedBy: '2026-12-13-0815-mails' }, config);
+  assert.match(round.ground, /later round of the mission mails, merged, that changed every file this one did \(log\.md, pending\.md\)/);
+  const carried = await discardLocal('2026-12-09-1127-idecan', { reason: 'Joined to VUNESP', replacedBy: '2026-12-09-1127-vunesp' }, config);
+  assert.match(carried.ground, /its commits are all in luan\/vunesp/);
+  assert.equal(readRun('2026-12-09-1127-idecan').discarded.replacedBy, '2026-12-09-1127-vunesp');
 });
 
 test('project memory with no team lead: dated lines, no repeats, within its ceiling', () => {

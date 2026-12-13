@@ -21,7 +21,7 @@ import { loadConfig, projectCrew } from './config.mjs';
 import { verdictIn } from './digest.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
-import { notOwnerWords, ownerWordsFound } from './needs.mjs';
+import { notOwnerWords, ownerWordsFound, wordsIn } from './needs.mjs';
 import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
 import { awaitsSend, repoOf } from './pushes.mjs';
@@ -399,11 +399,12 @@ export async function closeReplaced(id, replacedBy, { by = 'owner' } = {}, confi
 // ---------- The manager's discard of a local delivery nobody needs (level 1) ----------
 
 /**
- * Why a newer run replaces an old local delivery, or throws: of the same project, done with its work delivered (a
- * branch, a pull request, or merged) and not discarded, and on the same board item, the fix of the old one, or with an
- * instruction that names it (as replacement, for pull requests).
+ * Why a newer run replaces an old local delivery by what the records say, null when they say nothing, or throws when the
+ * newer run can't replace anything: of the same project, done with its work delivered (a branch, a pull request, or
+ * merged) and not discarded, and on the same board item, the fix of the old one, or with an instruction that names it
+ * (as replacement, for pull requests).
  */
-export function localReplacement(old, newer) {
+function recordedReplacement(old, newer) {
   if (!newer) throw new Error(t('Run not found.'));
   if (old.id === newer.id) throw new Error(t('A run does not replace itself.'));
   if (newer.project !== old.project) throw new Error(t('{new} is of another project: it does not replace {old}.', { new: newer.id, old: old.id }));
@@ -413,16 +414,74 @@ export function localReplacement(old, newer) {
   if (old.plan && String(old.plan) === String(newer.plan)) return `replaced by ${newer.id}, on the same board item #${old.plan}`;
   const named = newer.fixOf === old.id ? old.id : namedIn(String(newer.instruction ?? ''), old);
   if (named) return `replaced by ${newer.id}, whose instruction names ${named}`;
-  throw new Error(t('Nothing says {new} replaces {old}: neither the same board item nor its instruction naming the old run.', { new: newer.id, old: old.id }));
+  return null;
+}
+
+/** Why a newer run replaces an old local delivery by what the records say (recordedReplacement), or throws. */
+export function localReplacement(old, newer) {
+  const ground = recordedReplacement(old, newer);
+  if (!ground) throw new Error(t('Nothing says {new} replaces {old}: neither the same board item nor its instruction naming the old run.', { new: newer.id, old: old.id }));
+  return ground;
+}
+
+/** The files a local delivery changed from the commit it started from (its branch, else its last commit), or null. */
+async function deliveryFiles(run, dir) {
+  const branch = run.branch && (await git(dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${run.branch}`)).code === 0 ? `refs/heads/${run.branch}` : null;
+  const tip = branch ?? run.deliveredCommit;
+  if (!run.baseCommit || !tip) return null;
+  const r = await git(dir, 'diff', '--name-only', run.baseCommit, tip);
+  if (r.code !== 0) return null;
+  return r.output.split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(?:warning|hint):/i.test(l));
+}
+
+/**
+ * Why a newer run replaces an old local delivery by what git shows in the owner's clone: { ground }, or { miss } with
+ * what failed. Either the old branch's commits are all in the newer run's branch (carried there, as when two deliveries
+ * were joined), or the newer run is a later round of the same mission, already merged, that changed every file the old
+ * round did: a routine that redoes its work each time, such as a daily reading that rereads from the start. A round
+ * that made something of its own (an article a day) changed a file the next round didn't, and stays the owner's.
+ */
+async function replacedInGit(old, newer, config) {
+  const dir = localDeliveryClone(old, config) ?? old.delivered;
+  if (!dir || !old.branch || !existsSync(path.join(dir, '.git'))) return { miss: `its branch is not in a clone on this computer` };
+  const has = async branch => !!branch && (await git(dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`)).code === 0;
+  if (!(await has(old.branch))) return { miss: `its branch ${old.branch} is not in ${dir}` };
+  if (newer.branch && newer.branch !== old.branch && await has(newer.branch)
+    && (await git(dir, 'merge-base', '--is-ancestor', `refs/heads/${old.branch}`, `refs/heads/${newer.branch}`)).code === 0) {
+    return { ground: `replaced by ${newer.id}: its commits are all in ${newer.branch}` };
+  }
+  if (!old.mission || newer.mission !== old.mission) return { miss: 'its commits are not in the newer branch, and the two are not rounds of one mission' };
+  if (!(newer.id > old.id)) return { miss: `${newer.id} is not a later round of the mission ${old.mission}` };
+  if (!newer.merged) return { miss: `${newer.id}, the later round of the mission ${old.mission}, is not merged yet` };
+  const [mine, theirs] = await Promise.all([deliveryFiles(old, dir), deliveryFiles(newer, dir)]);
+  if (!mine?.length || !theirs) return { miss: `git could not tell which files the two rounds changed` };
+  const missing = mine.filter(f => !theirs.includes(f));
+  if (missing.length) return { miss: `the later round of the mission ${old.mission} did not change ${clip(missing.join(', '), 200)}, which this one did: it may hold something of its own` };
+  return { ground: `replaced by ${newer.id}, a later round of the mission ${old.mission}, merged, that changed every file this one did (${clip(mine.join(', '), 200)})` };
+}
+
+/**
+ * The owner's word for setting a delivery aside, as the manager quotes it, or throws: found whole in the owner's
+ * messages of the last day (ownerWordsFound, src/needs.mjs), or in their answer on a question about this run (ask-owner
+ * --run): the option they chose, or the words they wrote on it. conversation and questions: for the tests.
+ */
+async function ownerWordFor(run, said, { conversation, questions } = {}) {
+  questions ??= (await import('./decisions.mjs')).allQuestions();
+  const card = [...questions].reverse().find(q => q.link?.run === run.id && q.status === 'answered' && [q.answer, q.note].some(a => a && wordsIn(a, said)));
+  if (card) return `the owner answered "${said}" on question #${card.id}`;
+  if (ownerWordsFound(said, conversation)) return `the owner said "${said}"`;
+  throw new Error(`${notOwnerWords()} Their answer on a question about ${run.id} (ask-owner --run ${run.id}) counts too. Nothing was discarded.`);
 }
 
 /**
  * Sets aside a local delivery (a branch in the owner's clone, never sent to GitHub) that no longer needs the owner: one
- * a newer run replaces (localReplacement), or one of a project hibernated or retired. The manager's own call, within
- * level 1: nothing is deleted, the branch stays where it is, and restoreLocal brings its card back. Anything else
- * (a pull request, work nothing replaces) stays the owner's. { run, title, project, branch, ground, discarded }.
+ * a newer run replaces (by the records, localReplacement, or by git, replacedInGit), one the owner said to discard (their
+ * words quoted with ownerSaid, ownerWordFor), or one of a project hibernated or retired; the owner's own command needs
+ * none of these. Within level 1: nothing is deleted, the branch stays where it is, and restoreLocal brings its card
+ * back. Anything else (a pull request, work nothing replaces) stays the owner's. { run, title, project, branch, ground,
+ * discarded }. conversation and questions: the owner's messages and the questions on record, for the tests.
  */
-export function discardLocal(id, { reason, replacedBy = null, by = 'manager' } = {}, config = loadConfig()) {
+export async function discardLocal(id, { reason, replacedBy = null, ownerSaid = null, by = 'manager' } = {}, config = loadConfig(), { conversation, questions } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(`Unknown run: ${id ?? ''}`);
   if (run.merged) throw new Error(t('This run was already merged.'));
@@ -431,14 +490,24 @@ export function discardLocal(id, { reason, replacedBy = null, by = 'manager' } =
   if (run.status !== 'done' || !(run.delivered || run.branch)) throw new Error(`${run.id} has no delivery waiting (${run.status}).`);
   const why = clip(String(reason ?? '').replace(/\s+/g, ' ').trim(), 200);
   if (!why) throw new Error('Say why, in a sentence the owner reads: --reason "<why>".');
+  const said = clip(String(ownerSaid ?? '').replace(/\s+/g, ' ').trim(), 500);
   let ground;
-  if (replacedBy) ground = localReplacement(run, readRun(String(replacedBy)));
+  if (replacedBy) {
+    const newer = readRun(String(replacedBy));
+    ground = recordedReplacement(run, newer);
+    if (!ground) {
+      const shown = await replacedInGit(run, newer, config);
+      if (!shown.ground) throw new Error(`Nothing says ${newer.id} replaces ${run.id}: not the same board item, no instruction naming it, and ${shown.miss}. Quote the owner's word for it instead (--owner-said), or ask them (ask-owner --run ${run.id}).`);
+      ground = shown.ground;
+    }
+  } else if (said) ground = await ownerWordFor(run, said, { conversation, questions });
   else {
     const state = archivedState(config, run.project);
-    if (!state) throw new Error(`Nothing lets you discard ${run.id} on your own: name the run that replaces it (--replaced-by <run>), or its project must be hibernated or retired. Otherwise it is the owner's decision: ask-owner with --run ${run.id}.`);
-    ground = `its project is ${state}`;
+    if (state) ground = `its project is ${state}`;
+    else if (by === 'owner') ground = "the owner's own command";
+    else throw new Error(`Nothing lets you discard ${run.id} on your own: name the run that replaces it (--replaced-by <run>: the same board item, its fix, a newer instruction naming it, a branch that carries its commits, or a later round of its mission that redid it), quote the owner's word for it (--owner-said "<their words in the conversation, or their answer on a question about this run>"), or its project must be hibernated or retired. Otherwise ask the owner: ask-owner with --run ${run.id}, then discard it on their answer with --owner-said.`);
   }
-  run.discarded = { at: now(), by, how: 'local', reason: why, ground, ...(replacedBy ? { replacedBy: String(replacedBy) } : {}) };
+  run.discarded = { at: now(), by, how: 'local', reason: why, ground, ...(replacedBy ? { replacedBy: String(replacedBy) } : {}), ...(said && !replacedBy ? { ownerSaid: said } : {}) };
   saveRun(run);
   return { run: run.id, title: run.title, project: run.project, branch: run.branch, ground, discarded: run.discarded };
 }

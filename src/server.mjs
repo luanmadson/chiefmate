@@ -1698,12 +1698,12 @@ export function startServer() {
           return reply(res, 200, await closeUnreplaced(close, { by, via: 'cli', config: loadConfig() }));
         }
         case '/api/delivery': {
-          // A local delivery a newer run replaces, or of a project set aside: the manager sets it aside, with its
-          // reason, and the owner (or the manager, on their word) brings it back. Nothing is deleted.
+          // A local delivery a newer run replaces, one the owner said to discard, or of a project set aside: the manager
+          // sets it aside, with its reason, and the owner (or the manager, on their word) brings it back. Nothing is deleted.
           const by = isOwner(req.headers) ? 'owner' : 'manager';
           if (body.action === 'restore') return reply(res, 200, await restoreLocal(body.run));
           if (body.action !== 'discard') return reply(res, 400, { error: 'Use action "discard" or "restore".' });
-          return reply(res, 200, discardLocal(body.run, { reason: body.reason, replacedBy: body.replacedBy ?? null, by }, loadConfig()));
+          return reply(res, 200, await discardLocal(body.run, { reason: body.reason, replacedBy: body.replacedBy ?? null, ownerSaid: body.ownerSaid ?? null, by }, loadConfig()));
         }
         case '/api/manager': {
           // Accepted at any time: while the manager answers, the owner's message reaches it at its next safe point and

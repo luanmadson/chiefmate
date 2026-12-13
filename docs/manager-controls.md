@@ -52,14 +52,17 @@ The manager first does its part, quietly, then gives the check one line in the s
 
 ## What the manager sets aside on its own (level 1)
 
-- **A local delivery nobody needs.** A local delivery is a branch in the owner's clone, never sent to GitHub. The manager may set one aside in two cases:
-  - a newer run replaced it: the newer run is on the same board item, is its fix, or has an instruction that names it; the newer run must be done, with its work delivered;
+- **A local delivery nobody needs.** A local delivery is a branch in the owner's clone, never sent to GitHub. The manager may set one aside in three cases:
+  - a newer run replaced it, done with its work delivered: the newer run is on the same board item, is its fix, or has an instruction that names it; or, as git shows in the owner's clone, its branch carries all the old branch's commits (two deliveries joined), or it is a later round of the same mission, already merged, that changed every file the old round did (a routine that redoes its work each time, such as a daily reading of the e-mails). A round that made something of its own, such as an article a day, changed a file the next round didn't, and stays the owner's;
+  - the owner said to discard it: their words, quoted as they wrote them in their messages of the last day, or their answer on a question about it (`ask-owner --run <run>`), the option they chose or what they wrote there (`--owner-said`);
   - its project is hibernated or retired.
 
   ```
-  node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run>]
+  node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run> | --owner-said "<their words>"]
   node src/cli.mjs restore-delivery <run>
   ```
+
+  From the owner's own terminal, with their key, it needs none of these.
 
   Nothing is deleted: the branch stays, and `restore-delivery` brings its card back, with the board item that follows it. A pull request replaced by a newer one is closed with `close-pr <run> --replaced-by <run>`, which already existed. Anything else stays the owner's decision.
 - **A triaged item of level 1.** One that no longer makes sense, or that has waited over 7 days, may go to later or be discarded with a reason (`plan later <n>`, `plan discard <n> --reason ".."`). The manager says so in the next summary, and the owner brings it back with Restore.

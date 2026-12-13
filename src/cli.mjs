@@ -311,11 +311,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 or one with --project; every crew member reads those that hold for it
   node src/cli.mjs check                         the daily check now: what has been left standing and asks for your
                                                 action (it comes with the day's first summary by itself)
-  node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run>]
+  node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run> | --owner-said "<their words>"]
                                                 sets aside a local delivery (a branch never sent to GitHub) that no longer
                                                 needs the owner: one a newer run replaces (the same board item, its fix,
-                                                or a newer instruction naming it), or one of a project hibernated or
-                                                retired. Nothing is deleted: restore-delivery <run> brings its card back
+                                                a newer instruction naming it, a branch carrying its commits, or a later
+                                                round of its mission, merged, that changed every file it did), one the
+                                                owner said to discard (their words, or their answer on a question about
+                                                the run), or one of a project hibernated or retired. Nothing is
+                                                deleted: restore-delivery <run> brings its card back
   node src/cli.mjs remind <when> "<what>" [--project <id>] [--plan <n>] [--run <id>] [--quiet]
                                                 the manager's reminder: at its time ("2026-12-15", "15/12 09:30",
                                                 "tomorrow", "17:00", "+2h", "+3d"; a day alone is at 08:00) a
@@ -2817,8 +2820,8 @@ async function main() {
       if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) crewRefused('Only the manager or the owner sets a delivery aside.');
       const [run] = words();
       const restore = command === 'restore-delivery';
-      if (!run || (!restore && !option('--reason'))) throw new Error('Use: node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run>] | restore-delivery <run>');
-      const r = await api('/api/delivery', { action: restore ? 'restore' : 'discard', run, reason: option('--reason') ?? null, replacedBy: option('--replaced-by') ?? null, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+      if (!run || (!restore && !option('--reason'))) throw new Error('Use: node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run> | --owner-said "<the owner\'s words>"] | restore-delivery <run>');
+      const r = await api('/api/delivery', { action: restore ? 'restore' : 'discard', run, reason: option('--reason') ?? null, replacedBy: option('--replaced-by') ?? null, ownerSaid: option('--owner-said') ?? null, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
       console.log(restore
         ? `${r.run} "${r.title}" (project ${r.project}) waits for the owner again: branch ${r.branch}${r.item ? `, item #${r.item}` : ''}.`
         : `${r.run} "${r.title}" (project ${r.project}) set aside: ${r.ground}. Its branch ${r.branch} stays; restore-delivery ${r.run} brings its card back.`);
