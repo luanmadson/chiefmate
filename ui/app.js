@@ -5222,11 +5222,10 @@ function drawCrew() {
     const busy = online && a.status !== 'idle';
     let last = t('No work yet');
     if (a.last) last = a.last.chat ? t('Answered you {when}', { when: relative(a.last.at) }) : t('{when}: {title}', { when: relative(a.last.at), title: a.last.title });
-    const rank = a.id === 'manager' ? '' : rankMark(agentByKey(a.id)?.rank ?? a.rank);
     return `<article class="crew-card${a.inactive ? ' inactive' : ''}" style="--agent:${esc(faceColor(a))}"${online ? opensPanel(a.runs?.[0]) : ''}>
       ${face(a, faceState(a), 88, `${t(a.name)}: ${status[0]}`)}
       <div>
-        <div class="crew-top"><div><h2>${esc(t(a.name))} ${rank}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>
+        <div class="crew-top"><div><h2>${esc(t(a.name))}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>
         ${stateHtml(status)}
         ${busy ? `<div class="crew-now">${esc(agentDetail(a))}</div>` : ''}
         ${speechBubble(speechFor(a.id))}
@@ -5276,20 +5275,18 @@ const plainRow = (a, project, bubbles) => `<div class="team-member"${online ? op
 
 /** An agent the state lists (state.agents), by its key ("ana", "writer", "generalist@site"). */
 const agentByKey = key => (state?.agents?.list ?? []).find(a => a.key === key) ?? null;
-const rankLabel = rank => ({ junior: t('Junior'), mid: t('Mid-level'), senior: t('Senior'), lead: t('Team lead') })[rank] ?? rank ?? '';
-const rankMark = rank => (rank ? `<span class="rank-mark" data-rank="${esc(rank)}" title="${esc(t('Rank'))}">${esc(rankLabel(rank))}</span>` : '');
 const share = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%` : '—');
 const dayLabel = day => (day ? new Date(`${day}T12:00:00`).toLocaleDateString(locale()) : '—');
 
-/** A record in one short line: its tasks and the share approved with no correction. */
-const recordShort = s => (s?.count ? t('{count} {count:task|tasks} · {rate} with no correction', { count: s.count, rate: share(s.clean, s.count) }) : t('No task recorded yet'));
+/** A record in one short line: how many tasks (what happened, never a grade: the agents have no ranks). */
+const recordShort = s => (s?.count ? t('{count} {count:task|tasks}', { count: s.count }) : t('No task recorded yet'));
 
 /** The whole record in words: tasks, approved with no correction, corrected by the review, failed and the mean time. */
 function recordLong(s) {
   if (!s?.count) return t('No task recorded yet');
   const mean = s.meanMs ? t('{minutes} min', { minutes: Math.max(1, Math.round(s.meanMs / 60000)) }) : '—';
-  return t('{count} {count:task|tasks}: {clean} approved with no correction ({rate}), {corrected} corrected by the review, {failed} failed; mean time {mean}', {
-    count: s.count, clean: s.clean, rate: share(s.clean, s.count), corrected: s.corrected, failed: s.failed, mean,
+  return t('{count} {count:task|tasks}: {clean} approved with no correction, {corrected} corrected by the review, {failed} failed; mean time {mean}', {
+    count: s.count, clean: s.clean, corrected: s.corrected, failed: s.failed, mean,
   });
 }
 
@@ -5299,36 +5296,11 @@ const levelsHtml = list => list.map(x => `<div>${esc(t('{model} · {effort}: {co
   minutes: x.meanMs ? Math.max(1, Math.round(x.meanMs / 60000)) : '—', tokens: x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '—',
 }))}</div>`).join('');
 
-/** What the record suggests for the rank: only a suggestion, the manager proposes and you decide. */
-function adviceText(x) {
-  if (!x) return '';
-  const values = { rank: rankLabel(x.to), clean: x.clean, count: x.count, failed: x.failed };
-  return x.move === 'promote'
-    ? t('The record meets the criteria to promote it to {rank} ({clean} of the latest {count} with no correction, {failed} failed).', values)
-    : t("The record is under its rank's floor: it suggests {rank} ({clean} of the latest {count} with no correction, {failed} failed).", values);
-}
-
 /** Where an agent comes from, in words. */
 function agentOrigin(a) {
   if (a.kind === 'agent') return a.hired_at ? t('your own agent, hired on {date}', { date: dayLabel(a.hired_at) }) : t('your own agent');
   if (a.kind === 'member') return t("a member of this project's own crew");
   return t('the general crew (agents/{id}.md)', { id: a.id });
-}
-
-/** The manager's proposal of a rank, waiting for the owner: what changes, why, and the two answers. */
-function proposalHtml(a) {
-  const p = a.proposal;
-  if (!p) return '';
-  const ranks = state.agents?.ranks ?? [];
-  const values = { name: t(a.name), from: rankLabel(p.from), to: rankLabel(p.to) };
-  return `<div class="agent-proposal">
-      <div class="label">${esc(t("The manager's proposal"))}</div>
-      <p>${esc(ranks.indexOf(p.to) > ranks.indexOf(p.from) ? t('Promote {name} from {from} to {to}.', values) : t('Move {name} down from {from} to {to}.', values))} <span class="hint">${esc(p.why)}</span></p>
-      <div class="actions left">
-        <button type="button" class="button small" data-agent-decide="${esc(p.card)}" data-rev="${esc(p.rev ?? 1)}" data-option="${esc(p.options?.[0] ?? '')}">${esc(t('Approve'))}</button>
-        <button type="button" class="button secondary small" data-agent-decide="${esc(p.card)}" data-rev="${esc(p.rev ?? 1)}" data-option="${esc(p.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button>
-      </div>
-    </div>`;
 }
 
 // An agent's memory, read when the owner opens it: "<key>|<project>": { text, updated }.
@@ -5355,7 +5327,6 @@ function agentCard(a, m, project) {
   const here = a.projects.length > 1 ? a.record.byProject?.[project] ?? { count: 0 } : null;
   const facts = [
     [t('Specialty'), esc(a.specialty ? t(a.specialty) : '—')],
-    [t('Rank'), `${rankMark(a.rank)}${a.advice ? `<div class="hint">${esc(adviceText(a.advice))}</div>` : ''}`],
     [t('Based on'), `${esc(agentName(a.base))} <span class="hint">· ${esc(agentOrigin(a))}</span>`],
     [t('Works on'), `${toolBadge(a)} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span> ${m && !inactive ? effortPick(m, { project }) : effortBadge(a.effort)}`],
     [t('Track record'), esc(recordLong(a.record.all))],
@@ -5380,7 +5351,6 @@ function agentCard(a, m, project) {
     `<button type="button" class="button secondary small" data-agent-status="${esc(a.key)}" data-to="${inactive ? 'active' : 'inactive'}">${esc(inactive ? t('Reactivate') : t('Deactivate'))}</button>`,
   ];
   return `<div class="agent-card">
-      ${proposalHtml(a)}
       <dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>
       ${latest.length ? `<details class="agent-latest" data-keep-open="latest:${esc(a.key)}|${esc(project)}"><summary>${esc(t('Latest tasks ({count})', { count: latest.length }))}</summary><ul>${latest.map(x => `<li>${mark(x)} <a href="#log/${encodeURIComponent(x.run)}">${esc(x.task)}</a> <span class="hint">· ${esc([projectName(x.project), x.at ? relative(x.at) : '', x.note].filter(Boolean).join(' · '))}</span></li>`).join('')}</ul></details>` : ''}
       ${memoryHtml(a, project)}
@@ -5388,14 +5358,13 @@ function agentCard(a, m, project) {
     </div>`;
 }
 
-/** An agent's row in a project's org chart (summary first: name, rank, specialty, record, state), its card folded. */
+/** An agent's row in a project's org chart (summary first: name, specialty, record, state), its card folded. */
 function agentRow(a, m, project, bubbles) {
   const inactive = a.status === 'inactive';
   const who = m ?? { ...a, status: 'idle' };
   const status = inactive ? [t('Deactivated'), 'neutral'] : m ? agentStatus(m) : [t('Standing by'), 'ok'];
-  const waiting = a.proposal ? ` <span class="attn-mark" data-level="important" title="${esc(t("The manager's proposal waits for you"))}">!</span>` : '';
   return `<details class="agent-row${inactive ? ' inactive' : ''}" data-keep-open="agent:${esc(project)}:${esc(a.key)}">
-      <summary class="team-member">${face(who, inactive ? 'still' : faceState(who), 44)}<div><div class="name">${esc(t(a.name))} ${rankMark(a.rank)}${waiting}</div><div class="hint">${esc([a.specialty ? t(a.specialty) : '', recordShort(a.record.all)].filter(Boolean).join(' · '))}</div>${bubbles && m ? speechBubble(speechFor(m.id, project)) : ''}</div><div class="team-side">${stateHtml(status)}</div></summary>
+      <summary class="team-member">${face(who, inactive ? 'still' : faceState(who), 44)}<div><div class="name">${esc(t(a.name))}</div><div class="hint">${esc([a.specialty ? t(a.specialty) : '', recordShort(a.record.all)].filter(Boolean).join(' · '))}</div>${bubbles && m ? speechBubble(speechFor(m.id, project)) : ''}</div><div class="team-side">${stateHtml(status)}</div></summary>
       ${agentCard(a, m, project)}
     </details>`;
 }
@@ -5431,8 +5400,7 @@ function leadInbox(team) {
 }
 
 /**
- * A project's org chart: who answers to whom first (teamChain), then the manager, the team lead (and the agents
- * ranked team lead), then the agents, each row with its card folded (with bubbles: their speech bubbles too). The
+ * A project's org chart: who answers to whom first (teamChain), then the manager, the team lead, then the agents, each row with its card folded (with bubbles: their speech bubbles too). The
  * deactivated agents of the project come last.
  */
 function teamBody(team, bubbles = false) {
@@ -5440,55 +5408,32 @@ function teamBody(team, bubbles = false) {
   const rows = team.members.map(m => ({ m, a: list.find(a => a.key === (m.key ?? m.id)) ?? null }));
   const off = list.filter(a => a.status === 'inactive' && a.projects.includes(team.project) && !rows.some(r => r.a?.key === a.key));
   const row = r => (r.a ? agentRow(r.a, r.m, team.project, bubbles) : plainRow(r.m, team.project, bubbles));
-  const chiefs = rows.filter(r => r.a?.rank === 'lead');
-  const crewRows = rows.filter(r => r.a?.rank !== 'lead');
   const chief = member('manager');
   return `<div class="org">
       ${teamChain(team)}
       <div class="org-top">${face(chief, faceState(chief), 36)}<span>${esc(t(chief.name ?? 'Chiefmate'))}</span><span class="hint">${esc(team.lead?.delegated ? t('Manager: reviews the runs its team lead does not review, and talks to you') : t('Manager: reviews every run and talks to you'))}</span></div>
       <div class="org-level org-leads">
-        ${team.lead ? teamLead(team.lead, team.project, bubbles) : ''}${chiefs.map(row).join('')}
+        ${team.lead ? teamLead(team.lead, team.project, bubbles) : ''}
       </div>
       <div class="org-level org-members">
-        ${crewRows.map(row).join('')}${off.map(a => agentRow(a, null, team.project, bubbles)).join('')}
+        ${rows.map(row).join('')}${off.map(a => agentRow(a, null, team.project, bubbles)).join('')}
         ${rows.length || off.length ? '' : `<div class="hint">${esc(t('No members.'))}</div>`}
       </div>
     </div>`;
 }
 
-/** How the ranks work: what each one does and the criteria the record weighs. */
-function rankRulesHtml(v) {
-  const does = {
-    junior: t('Small, well-bounded tasks, always with a final review.'),
-    mid: t('The usual tasks of its role.'),
-    senior: t('Larger tasks and work in several parts; later, reviewing colleagues.'),
-    lead: t("Leads a project's team; later, plans and supervises the requests between agents."),
-  };
-  const up = r => (r ? t('Up: at least {tasks} tasks, {clean} or more with no correction, at most {failed} {failed:failure|failures}.', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
-  const down = r => (r ? t('Down: under {clean} with no correction, or {failed} failures or more (from {tasks} tasks on).', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
-  return `${hintHelp(t('A higher rank means more autonomy and responsibility.'), t('The criteria weigh the latest {window} tasks of each agent; the manager proposes a change and you decide it on its card.', { window: v.window }), { key: 'rank' })}
-    <dl class="facts rank-facts">${(v.ranks ?? []).map(r => `<dt>${rankMark(r)}</dt><dd>${esc(does[r] ?? '')}<div class="hint">${esc([up(v.rules?.[r]?.up), down(v.rules?.[r]?.down)].filter(Boolean).join(' '))}</div></dd>`).join('')}</dl>`;
-}
-
-/** The summary first: how many agents, the manager's proposals waiting for you, what the records suggest, and Hire. */
+/** The summary first: how many agents, and Hire. */
 function drawTeamSummary() {
   const v = state.agents;
   if (!v) return draw('#team-summary', '', '');
   const active = v.list.filter(a => a.status === 'active');
   const off = v.list.length - active.length;
-  const waiting = v.list.filter(a => a.proposal);
-  const advised = active.filter(a => a.advice && !a.proposal);
   const counts = [
     t('{count} active {count:agent|agents} in {projects} {projects:project|projects}', { count: active.length, projects: new Set(active.flatMap(a => a.projects)).size }),
     off ? t('{count} deactivated', { count: off }) : '',
-    waiting.length ? t("{count} {count:proposal|proposals} of the manager waiting for you", { count: waiting.length }) : '',
   ].filter(Boolean).join(' · ');
   const html = `<div class="panel team-summary">
       <div class="team-counts">${esc(counts)}</div>
-      ${waiting.map(a => `<div class="team-proposal"><strong>${esc(t(a.name))}</strong> ${rankMark(a.proposal.from)} → ${rankMark(a.proposal.to)} <span class="hint">${esc(a.proposal.why)}</span>
-        <span class="actions"><button type="button" class="button small" data-agent-decide="${esc(a.proposal.card)}" data-rev="${esc(a.proposal.rev ?? 1)}" data-option="${esc(a.proposal.options?.[0] ?? '')}">${esc(t('Approve'))}</button><button type="button" class="button secondary small" data-agent-decide="${esc(a.proposal.card)}" data-rev="${esc(a.proposal.rev ?? 1)}" data-option="${esc(a.proposal.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button></span></div>`).join('')}
-      ${advised.length ? `<p class="hint">${esc(t('The records suggest (the manager proposes, you decide): {list}.', { list: advised.map(a => `${t(a.name)} → ${rankLabel(a.advice.to)}`).join('; ') }))}</p>` : ''}
-      <details class="rank-rules" data-keep-open="rank-rules"><summary>${esc(t('How the ranks work'))}</summary>${rankRulesHtml(v)}</details>
       <div class="actions left"><button type="button" class="button small" data-agent-hire>${esc(t('Hire an agent'))}</button></div>
     </div>`;
   draw('#team-summary', html, html);
@@ -5513,7 +5458,6 @@ async function openAgentDialog(key = null) {
     const base = s.base ?? current?.base ?? 'generalist';
     fields.push(`<label><span>${esc(t('Based on'))}</span><select name="base">${state.crew.filter(a => a.id !== 'manager').map(a => option(a.id, t(a.name), base === a.id)).join('')}</select></label>`);
   }
-  fields.push(`<label><span>${esc(t('Rank'))}</span><select name="rank">${(state.agents?.ranks ?? []).map(r => option(r, rankLabel(r), (key ? current.rank : 'junior') === r)).join('')}</select></label>`);
   fields.push(`<label><span>${esc(t('Tool'))}</span><select name="tool">${option('', t("Its base's (Claude Code by default)"), !s.tool)}${Object.entries(TOOL_LABELS).map(([x, name]) => option(x, name, s.tool === x)).join('')}</select></label>`);
   fields.push(text('model', t("Model (empty: its base's)"), s.model, 'maxlength="60"'));
   fields.push(`<label><span>${esc(t('Effort'))}</span><select name="effort">${option('', t('default'), !s.effort)}${EFFORTS.map(e => option(e, e, s.effort === e)).join('')}</select></label>`);
@@ -5524,7 +5468,7 @@ async function openAgentDialog(key = null) {
   fields.push(`<label class="wide"><span>${esc(kind === 'agent' ? t('Its own instructions') : t('Instructions for this installation'))}</span><textarea name="instructions" rows="5" maxlength="4000">${esc(s.instructions ?? '')}</textarea></label>`);
   $('#agent-dialog-title').textContent = key ? t('Adjust {name}', { name: t(current.name) }) : t('Hire an agent');
   $('#agent-dialog-text').textContent = !key
-    ? t('A new agent, based on one of the base agents, with its own name, specialty, rank, memory and record. It starts as junior unless you choose another rank.')
+    ? t('A new agent, based on one of the base agents, with its own name, specialty, memory and record.')
     : kind === 'role' ? t('An agent of the general crew: what you change applies to it in every project without a crew of its own.')
       : kind === 'member' ? t("A member of this project's own crew: what you change applies to it in this project.")
         : t('Your own agent: what you change applies from its next step.');
@@ -5544,10 +5488,10 @@ async function saveAgentDialog() {
   const { key, current } = agentDialog ?? {};
   const s = current?.settings ?? {};
   const fields = {};
-  for (const f of ['name', 'specialty', 'base', 'rank', 'tool', 'model', 'effort', 'max_minutes', 'instructions']) {
+  for (const f of ['name', 'specialty', 'base', 'tool', 'model', 'effort', 'max_minutes', 'instructions']) {
     if (!form.elements[f]) continue;
     const value = String(data.get(f) ?? '').trim();
-    const before = f === 'rank' ? current?.rank ?? '' : f === 'base' ? s.base ?? current?.base ?? '' : String(s[f] ?? '');
+    const before = f === 'base' ? s.base ?? current?.base ?? '' : String(s[f] ?? '');
     if (key ? value !== before : value) fields[f] = value;
   }
   if (form.querySelector('[name="projects"]')) {
@@ -5607,18 +5551,13 @@ document.addEventListener('toggle', async event => {
   }
 }, true);
 
-// The agents' actions: hire, adjust, deactivate or reactivate, and the answer to the manager's proposal of a rank.
+// The agents' actions: hire, adjust, deactivate or reactivate.
 document.addEventListener('click', async event => {
-  const b = event.target.closest('[data-agent-hire],[data-agent-adjust],[data-agent-status],[data-agent-decide]');
+  const b = event.target.closest('[data-agent-hire],[data-agent-adjust],[data-agent-status]');
   if (!b || b.disabled) return;
   try {
     if (b.dataset.agentHire !== undefined) return await openAgentDialog();
     if (b.dataset.agentAdjust) return await openAgentDialog(b.dataset.agentAdjust);
-    if (b.dataset.agentDecide) {
-      await api('/api/decide', { card: b.dataset.agentDecide, action: 'answer', option: b.dataset.option, rev: b.dataset.rev });
-      toast(t('Answered: the manager hears of it.'));
-      return await refresh();
-    }
     const key = b.dataset.agentStatus;
     const name = t(agentByKey(key)?.name ?? state.crew.find(a => a.id === key)?.name ?? key);
     const off = b.dataset.to === 'inactive';
@@ -5637,7 +5576,7 @@ function drawTeams() {
   const [teams, aside] = splitAside(state.teams ?? []);
   const teamHtml = team => `
     <div class="team" data-team="${esc(team.project)}"${archived(team.project) ? ' data-standing' : ''}>
-      ${crewLine({ project: team.project, name: team.name, agents: team.members.length + (team.lead ? 1 : 0), pulse: online ? state.pulse?.projects.find(p => p.id === team.project) : null, proposals: (state.agents?.list ?? []).filter(a => a.proposal && a.projects.includes(team.project)).length, nameOf: a => agentName(a, team.project) }, { t, esc })}
+      ${crewLine({ project: team.project, name: team.name, agents: team.members.length + (team.lead ? 1 : 0), pulse: online ? state.pulse?.projects.find(p => p.id === team.project) : null, nameOf: a => agentName(a, team.project) }, { t, esc })}
       <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3>${projectBadge(team.project)}<a class="team-open" href="${esc(projectHash(team.project))}">${esc(t("Open the project's page"))}</a><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}${leadInbox(team)}
     </div>`;
@@ -7443,7 +7382,7 @@ function contextPartTitle(key) {
     case 'agent': return t("The agent's instructions");
     case 'installation': return t('Notes for this installation');
     case 'project-member': return t("Notes for this project's crew");
-    case 'agent-identity': return t('Who the agent is (name, specialty, rank)');
+    case 'agent-identity': return t('Who the agent is (name and specialty)');
     case 'agent-own': return t("The agent's own instructions");
     case 'agent-memory': return t('Its memory: craft, pitfalls and fronts of work');
     case 'decisions': return t('Your decisions');

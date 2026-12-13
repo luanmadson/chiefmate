@@ -144,22 +144,20 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs effort history [--project <id>]
                                                 the recorded effort changes: who, when, from and to
   node src/cli.mjs agents [--project <id>] [--json]
-                                                the agents (docs/crew.md): projects, specialty, rank, status and
-                                                record (tasks, % approved with no correction, failures, mean time)
+                                                the agents (docs/crew.md): projects, specialty, status and record
+                                                (tasks, approved with no correction, failures, mean time)
   node src/cli.mjs agents show <key> | memory <key> --project <id> | history [<key>]
                                                 one agent: its record, latest tasks, memory and changes; a member of a
                                                 project's own crew is "<member>@<project>"
   node src/cli.mjs agents add <id> --base <agent> --projects <id>[,<id>] [--name ".."] [--specialty ".."]
-                                  [--instructions ".."] [--model ..] [--effort ..] [--tool ..] [--rank ..]
+                                  [--instructions ".."] [--model ..] [--effort ..] [--tool ..]
                                                 hires an agent (the owner's)
   node src/cli.mjs agents set <key> [--name ..] [--specialty ..] [--instructions ..] [--projects ..] [--base ..]
-                                  [--model ..] [--effort ..] [--tool ..] [--max-minutes N] [--rank ..] [--reason ".."]
-                                                adjusts one ("" or default clears a field); --rank is the owner's;
-                                                --reason goes with a change of its instructions to their history
+                                  [--model ..] [--effort ..] [--tool ..] [--max-minutes N] [--reason ".."]
+                                                adjusts one ("" or default clears a field); --reason goes with a
+                                                change of its instructions to their history
   node src/cli.mjs agents deactivate|activate <key>
                                                 no new work for it, or back to work (the owner's)
-  node src/cli.mjs agents propose <key> --rank junior|mid|senior|lead --why "<reason>"
-                                                the manager's proposal of a promotion or demotion: a card for the owner
   node src/cli.mjs plan [list] [--project <id>] [--status <s>] [--priority <p>] [--all]
                                                 the planning board: open items by priority (--all: done and archived too),
                                                 each by its reference: its project's code and its number (AP-682); every
@@ -1359,13 +1357,12 @@ async function effortCommand() {
 }
 
 /**
- * "agents": the agents as entities (src/agents.mjs, docs/crew.md). Anyone reads them; the manager adjusts one and
- * proposes a rank; hiring, deactivating and the rank are the owner's; a step only reads.
+ * "agents": the agents as entities (src/agents.mjs, docs/crew.md). Anyone reads them; the manager adjusts one; hiring
+ * and deactivating are the owner's; a step only reads.
  */
 async function agentsCommand() {
   const agents = await import('./agents.mjs');
-  const { openQuestions } = await import('./decisions.mjs');
-  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--rank', '--why', '--max-minutes', '--projects', '--remove']);
+  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--max-minutes', '--projects', '--remove']);
   const [first, key] = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
   const action = first ?? 'list';
   const config = loadConfig();
@@ -1373,20 +1370,18 @@ async function agentsCommand() {
   const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');
   const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
   const recordLine = s => (s.count
-    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review${s.unclear ? ` (${s.unclear} of them unclear: an older review that doesn't tell an error from a retouch)` : ''}, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
+    ? `${s.count} task(s), ${s.clean} approved with no correction, ${s.corrected} corrected by the review${s.unclear ? ` (${s.unclear} of them unclear: an older review that doesn't tell an error from a retouch)` : ''}, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
     : 'no task recorded yet');
-  const view = () => agents.agentsView({ config, questions: openQuestions() });
+  const view = () => agents.agentsView({ config });
   const find = list => {
     const a = list.find(x => x.key === key) ?? list.find(x => x.key === agents.findAgent(config, key, project)?.key);
     if (!a) throw new Error(`Unknown agent: ${key ?? ''}. See node src/cli.mjs agents.`);
     return a;
   };
   const describe = a => [
-    `${a.key.padEnd(20)} ${a.name} · ${a.kind === 'role' ? 'base agent' : `based on ${a.base}`} · ${a.rank} · ${a.status} · ${a.projects.join(', ') || 'no project'} · ${a.tool === 'claude' ? '' : `${a.tool} `}${a.model ?? 'default model'}, effort ${a.effort ?? 'default'}`,
+    `${a.key.padEnd(20)} ${a.name} · ${a.kind === 'role' ? 'base agent' : `based on ${a.base}`} · ${a.status} · ${a.projects.join(', ') || 'no project'} · ${a.tool === 'claude' ? '' : `${a.tool} `}${a.model ?? 'default model'}, effort ${a.effort ?? 'default'}`,
     ...(a.specialty ? [`  ${a.specialty}`] : []),
     `  record: ${recordLine(a.record.all)}${a.record.defects ? `; ${a.record.defects} defect(s) of Chiefmate reported` : ''}`,
-    ...(a.proposal ? [`  waiting for the owner: rank ${a.proposal.from} → ${a.proposal.to} (question #${a.proposal.question})`] : []),
-    ...(a.advice && !a.proposal ? [`  the record meets the criteria to ${a.advice.move} it to ${a.advice.to} (${a.advice.clean} of the latest ${a.advice.count} with no correction, ${a.advice.failed} failed)`] : []),
   ];
   if (action === 'list' || action === 'show') {
     const v = view();
@@ -1460,28 +1455,14 @@ async function agentsCommand() {
     console.log(list.map(e => `${formatDateTime(e.at)} ${e.by}: ${e.agent} ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`).join('\n') || 'No change recorded.');
     return;
   }
-  if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | lessons <key> --project <id> [--remove <n>] | lesson <key> --project <id> "<lesson>" | lesson --run <id> "<lesson>" | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
+  if (!['add', 'set', 'deactivate', 'activate'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | lessons <key> --project <id> [--remove <n>] | lesson <key> --project <id> "<lesson>" | lesson --run <id> "<lesson>" | history [<key>] | add <id> | set <key> | deactivate|activate <key>');
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step only reads the agents: propose a change for the planning board.');
   if (!key) throw new Error(`Use: node src/cli.mjs agents ${action} <key>`);
   // Only the owner's terminal is the owner: a live session adjusts at most, as the manager does.
   const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION ? 'session' : 'owner';
-  if (action === 'propose') {
-    if (by === 'session') throw new Error("A rank is the manager's to propose: tell the manager.");
-    const body = { action, key, project, rank: option('--rank'), why: option('--why'), by };
-    const r = await apiOr('/api/agents', body, async () => {
-      const { addQuestion } = await import('./decisions.mjs');
-      const a = agents.findAgent(config, key, project);
-      if (!a) throw new Error(`Unknown agent: ${key}`);
-      const stats = agents.agentPerformance(agents.agentRecords({ config }).filter(x => x.who === a.key)).recent;
-      const q = addQuestion(agents.rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
-      return { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to };
-    });
-    console.log(`Proposal #${r.question} for the owner: ${r.name} [${r.agent}] from ${r.from} to ${r.to}. It waits as a card in "${t('Needs you')}"; the answer comes back as owner_decided news.`);
-    return;
-  }
   const fields = Object.fromEntries([
     ['name', '--name'], ['base', '--base'], ['specialty', '--specialty'], ['instructions', '--instructions'], ['model', '--model'], ['effort', '--effort'],
-    ['tool', '--tool'], ['rank', '--rank'], ['max_minutes', '--max-minutes'], ['projects', '--projects'],
+    ['tool', '--tool'], ['max_minutes', '--max-minutes'], ['projects', '--projects'],
   ].map(([f, flag]) => [f, option(flag)]).filter(([, v]) => v !== undefined));
   // When hiring, --project lists its projects too; elsewhere it names the project of a member of a project's own crew.
   if (action === 'add' && project && fields.projects === undefined) fields.projects = project;

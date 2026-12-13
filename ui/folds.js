@@ -26,22 +26,21 @@ const needsMark = (count, urgent) => `<span class="fold-line-count"${urgent ? ' 
 
 /**
  * A project's crew in one line: what needs the owner first, then who is at work, then how many agents. pulse: the
- * project's (src/pulse.mjs) or null; proposals: the manager's proposals about its agents that wait for the owner.
+ * project's (src/pulse.mjs) or null.
  */
-export function crewLine({ project, name, agents, pulse = null, proposals = 0, nameOf }, { t, esc }) {
+export function crewLine({ project, name, agents, pulse = null, nameOf }, { t, esc }) {
   const needs = pulse?.needs.count ?? 0;
   const urgent = !!pulse?.needs.urgent;
   const working = [...new Set((pulse?.crew ?? []).map(r => (r.agent ? nameOf(r.agent) : t('preparing'))))];
   const live = (pulse?.live ?? []).length;
   const parts = [
-    needs ? `<strong>${esc(t('Needs you: {count}', { count: needs }))}</strong>` : proposals ? `<strong>${esc(t("{count} {count:proposal|proposals} of the manager waiting for you", { count: proposals }))}</strong>` : '',
+    needs ? `<strong>${esc(t('Needs you: {count}', { count: needs }))}</strong>` : '',
     working.length ? `<span class="working">${esc(t('At work: {who}', { who: working.join(', ') }))}</span>` : '',
     live ? esc(t('{count} live {count:session|sessions}', { count: live })) : '',
     working.length || live ? '' : esc(t('No one at work')),
     esc(agents === 1 ? t('1 agent') : t('{count} agents', { count: agents })),
   ].filter(Boolean);
-  const waits = needs || proposals;
-  return line(`crew:${project}`, { level: waits ? (urgent ? 'urgent' : 'important') : '', mark: waits ? needsMark(needs || proposals, urgent) : '', title: name, under: parts.join(' · '), t, esc });
+  return line(`crew:${project}`, { level: needs ? (urgent ? 'urgent' : 'important') : '', mark: needs ? needsMark(needs, urgent) : '', title: name, under: parts.join(' · '), t, esc });
 }
 
 /**

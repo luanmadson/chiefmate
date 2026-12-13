@@ -99,7 +99,7 @@ test("a question about a project is about one of its tasks: by its number or ref
   // A question with no project needs no task.
   assert.equal(decisions.addQuestion({ question: 'Which day suits you?' }, config).link, undefined);
   // Chiefmate's own questions say what they are about.
-  assert.ok(decisions.addQuestion({ question: 'Promote Bia?', options: 'Yes|No', project, rank: { agent: 'bia', name: 'Bia', from: 'junior', to: 'senior' } }, config));
+  assert.ok(decisions.addQuestion({ question: 'May the agent in charge publish the post?', options: 'Authorize|Wait|Refuse', project, request: 7 }, config));
 });
 
 test('an open question gets its task with "ask-owner edit --plan": the card stays as it was', () => {

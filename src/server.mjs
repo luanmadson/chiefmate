@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterWaits } from './after.mjs';
-import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
+import { agentMemoryText, agentSettings, agentsView, changeAgent } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen, pullRequestReview, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
 import { channels, channelsSummary, markChannelSeen, startMessageBoxes } from './messagebox.mjs';
@@ -616,8 +616,8 @@ function crew(agents, config, runs, going, queue, conversation) {
       effort: agent.effort ?? null, effortFrom: effortSource(config, agent.project ?? null, agent), maxMinutes: agent.max_minutes ?? null,
       ...(agent.id === 'manager' ? { chatEffort: agent.chat_effort ?? agent.effort ?? null } : {}),
       color: agent.color ?? null, face: agent.face ?? null, look: agent.look ?? null, seed: faceSeed(agent), status, run, last, week, waitingFor,
-      // Its rank and whether it was deactivated (src/agents.mjs): an inactive agent takes no new work.
-      rank: agent.rank ?? null, inactive: agent.status === 'inactive',
+      // Whether it was deactivated (src/agents.mjs): an inactive agent takes no new work.
+      inactive: agent.status === 'inactive',
       // The runs this member is at work on now: a click on it opens its panel.
       runs: working.map(r => r.id),
     };
@@ -756,11 +756,11 @@ function buildState() {
     crew: (general = crew(agents, config, runs, going.map(x => x.run), queue, conversation)),
     effortHistory: effortHistory().slice(-12).reverse(),
     teams: teams(config, agents, general, runs, going.map(x => x.run), queue, conversation),
-    // The agents as entities (src/agents.mjs): each one's facts, record, rank, the manager's proposal and memory. A
+    // The agents as entities (src/agents.mjs): each one's facts, record and memory. A
     // failure here leaves the Crew section with its plain rows (null), never the whole app without its state.
     agents: (() => {
       try {
-        return agentsView({ config, runs, agents, questions });
+        return agentsView({ config, runs, agents });
       } catch (error) {
         console.error('Agents:', error.message);
         return null;
@@ -1051,10 +1051,10 @@ const KEYLESS = {
   '/api/energy': b => (b.action ?? 'preview') === 'preview' || (b.by === 'manager' && ['set', 'cancel'].includes(b.action)),
   // Away mode (src/news.mjs): the manager's switch (on only on the owner's words, checked in awayByManager).
   '/api/away': b => b.by === 'manager',
-  // The agents (src/agents.mjs): the manager adjusts them and proposes a rank; hiring, the status and the rank are the owner's.
   // Why a change to the instructions was made, said after it (src/instructions.mjs): the manager's, from its command line.
   '/api/instructions/note': b => b.by === 'manager',
-  '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
+  // The agents (src/agents.mjs): the manager adjusts them; hiring and the status are the owner's.
+  '/api/agents': b => b.by === 'manager' && b.action === 'set' && !Object.hasOwn(Object(b.fields ?? {}), 'status'),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
   // A local delivery set aside by the manager, within level 1 (src/merge.mjs, discardLocal), or brought back.
@@ -1610,17 +1610,9 @@ export function startServer() {
           return reply(res, 200, change);
         }
         case '/api/agents': {
-          // The agents (src/agents.mjs): hiring, adjusting, deactivating and activating one, and the manager's proposal of
-          // a rank, which becomes the owner's question card (its first option applies it).
+          // The agents (src/agents.mjs): hiring, adjusting, deactivating and activating one.
           const config = loadConfig();
           const by = body.by === 'manager' ? 'manager' : 'owner';
-          if (body.action === 'propose') {
-            const a = findAgent(config, body.key, body.project || null);
-            if (!a) throw new Error(t('Unknown agent: {id}', { id: body.key ?? '' }));
-            const stats = agentPerformance(agentRecords({ config }).filter(r => r.who === a.key)).recent;
-            const q = addQuestion(rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
-            return reply(res, 200, { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to });
-          }
           return reply(res, 200, changeAgent({ action: body.action, key: body.key, project: body.project || null, fields: body.fields ?? {}, by, reason: cleanReason(body.reason), via: body.origin === 'cli' ? 'cli' : 'app' }));
         }
         case '/api/level': {

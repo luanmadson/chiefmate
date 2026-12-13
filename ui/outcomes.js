@@ -88,9 +88,8 @@ export function cardOutcomes(c, t) {
     // Questions whose options have a known effect: one row each. Their own "no" is an option, so no Close button.
     const known = c.request != null
       ? [t('The work is queued as a task at once.'), t('The request waits, on hold; nothing is done.'), t('The request is refused; the agent in charge is told.')]
-      : c.rank ? [t("{name}'s rank changes in the settings at once.", { name: c.rank.name }), t('The rank stays as it is.')]
-        : c.restartYes ? options.map(o => (o === c.restartYes ? t('Restarts the computer now (you confirm once more).') : t('Nothing restarts; the manager is told.')))
-          : null;
+      : c.restartYes ? options.map(o => (o === c.restartYes ? t('Restarts the computer now (you confirm once more).') : t('Nothing restarts; the manager is told.')))
+        : null;
     if (known) {
       options.forEach((o, i) => add({ action: 'answer', option: o, label: o, line: known[i] ?? known.at(-1), recommended: o === c.recommend }));
     } else {

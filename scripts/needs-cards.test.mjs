@@ -463,13 +463,6 @@ test('a question whose option starts something: its words stay, and closing it l
   const power = readState().power_log.at(-1);
   assert.deepEqual([power.outcome, power.question ?? null, /Not needed/.test(power.why)], ['refused', null, true]);
 
-  // An agent's rank: kept, recorded as the manager's.
-  const rank = decisions.addQuestion({ question: 'Promote Bia?', options: 'Approve|Keep as is', recommend: 'Approve', rank: { agent: 'bia', name: 'Bia', from: 'junior', to: 'senior', why: 'x', by: 'manager' } }, config);
-  assert.throws(() => decisions.editQuestion(rank.id, { options: 'A|B', recommend: 'none' }, config), /agent's rank/);
-  await decisions.closeOwnQuestion(rank.id, { reason: 'Too soon' }, config);
-  const kept = readFileSync(path.join(temp, 'agents', 'history.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).findLast(x => x.proposal === rank.id);
-  assert.deepEqual([kept.action, kept.by], ['rank-kept', 'manager']);
-
   // A request of an agent in charge: the manager's to answer again, but never to approve.
   const file = path.join(temp, 'manager', 'owner-requests.json');
   const list = charge.readRequests();

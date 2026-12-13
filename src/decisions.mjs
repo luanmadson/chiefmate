@@ -31,7 +31,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { actionCard, isAction } from './actions.mjs';
 import { afterState } from './after.mjs';
-import { addRunLesson, settleRank } from './agents.mjs';
+import { addRunLesson } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, pullRequestReview, unmarkSeen } from './attention.mjs';
 import { ownerAnswered, requestBack } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
@@ -74,7 +74,7 @@ export const mergedByOwner = (config, project) => config?.projects?.[project]?.m
  * of them is settled, it closes by itself), todo (an action of the owner's, outside the app: no options, only "I did
  * it") }. It waits as a card until answered, discarded or closed.
  */
-export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null, close = null, plan = null, run = null, pr = null, todo = false } = {}, config = loadConfig()) {
+export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, close = null, plan = null, run = null, pr = null, todo = false } = {}, config = loadConfig()) {
   const text = clip(question, 300);
   if (!text) throw new Error('The question is missing.');
   if (todo && (given(options) || given(recommend))) throw new Error('With --todo there is nothing to choose: its card has "I did it" and a field to write. Leave --options and --recommend out.');
@@ -86,8 +86,8 @@ export function addQuestion({ question, context, options, recommend, project, le
   taskOfProject(link, id, config);
   // The manager's own question about a project is about one of its tasks: the owner finds it in that task's matter
   // (src/matters.mjs), through the item, its run or its pull request. Chiefmate's own questions (a request, a restart,
-  // a rank, a pull request to close) say what they are about.
-  if (id && !link && request == null && !reboot && !rank && !close) {
+  // a pull request to close) say what they are about.
+  if (id && !link && request == null && !reboot && !close) {
     throw new Error(`A question about a project is about one of its tasks: give --plan <task> (682 or ${projectCodes(config.projects)[id] ?? 'AP'}-682; plan add ${id} "<title>" --matter "<matter>" opens one), --run <id> or --pr <...>.`);
   }
   const questions = readQuestions();
@@ -100,8 +100,6 @@ export function addQuestion({ question, context, options, recommend, project, le
     ...(request != null ? { request: Number(request) } : {}),
     // A restart of the computer the manager asked for (askReboot): its first option starts it.
     ...(reboot ? { reboot } : {}),
-    // The manager's proposal of an agent's rank (rankProposal in src/agents.mjs): its first option applies it.
-    ...(rank ? { rank } : {}),
     // A pull request the manager asks to close with nothing to replace it (askClose): its first option closes it.
     ...(close ? { close } : {}),
   };
@@ -340,14 +338,13 @@ const recordClose = (q, { by, via }, config) => recordDecision({ kind: 'question
 /**
  * The manager closes an open question, with its reason ("cli.mjs ask-owner close"), on record as its own. What an option
  * would start follows: a request of an agent in charge is the manager's to answer again, with the request command (never
- * to approve: the owner was asked); a restart is refused on record; a rank stays.
+ * to approve: the owner was asked); a restart is refused on record.
  */
 export async function closeOwnQuestion(id, { reason } = {}, config = loadConfig()) {
   const open = openOne(id);
   if (!given(reason)) throw new Error('Say why, with --reason "<text>": the owner sees it among the recent decisions.');
   const q = markClosed(open.id, { by: 'manager', reason });
   if (q.reboot) logPower({ action: 'reboot', outcome: 'refused', by: q.reboot.by, reason: q.reboot.reason, why: `the manager closed its question: ${q.closed.reason}` });
-  if (q.rank) settleRank(q, { by: 'manager', config });
   recordClose(q, { by: 'manager', via: 'cli' }, config);
   const request = q.request ? await requestBack(q.request, q.closed.reason) : null;
   return { question: q, request };
@@ -360,7 +357,7 @@ export async function closeOwnQuestion(id, { reason } = {}, config = loadConfig(
 export function editQuestion(id, fields = {}, config = loadConfig()) {
   const q = openOne(id);
   if (q.todo && (given(fields.options) || given(fields.recommend))) throw new Error(`Question ${q.id} asks the owner to do something (--todo): it has no options. Change its words, context, level or project, or close it.`);
-  const starts = q.reboot ? 'restarts the computer' : q.request ? `answers request #${q.request}` : q.rank ? "applies an agent's rank" : q.close ? `closes ${q.close.pr}` : null;
+  const starts = q.reboot ? 'restarts the computer' : q.request ? `answers request #${q.request}` : q.close ? `closes ${q.close.pr}` : null;
   // A close's context shows the comment GitHub gets (askClose): it stays too, or the owner would approve another one.
   if (starts && (given(fields.question) || given(fields.options) || (q.close && given(fields.context)))) {
     throw new Error(`An option of question ${q.id} ${starts}, so its words and options${q.close ? ' (and the comment in its context)' : ''} stay as they are: the owner must answer exactly what would happen. Close it (ask-owner close ${q.id} --reason "...") and ask again instead.`);
@@ -1055,9 +1052,8 @@ function decisionCard(notice, item, config) {
   };
 }
 
-/** How a question is named on its card and on record; a proposal of an agent's rank (src/agents.mjs) says so. */
-const questionLabel = (q, config) => (q.rank ? t("The manager's proposal: {name}'s rank (Crew section)", { name: q.rank.name ?? q.rank.agent })
-  : q.project ? t('Question from the manager about {project}', { project: projectName(config, q.project) }) : t('Question from the manager'));
+/** How a question is named on its card and on record. */
+const questionLabel = (q, config) => (q.project ? t('Question from the manager about {project}', { project: projectName(config, q.project) }) : t('Question from the manager'));
 
 function questionCard(notice, q, config, known) {
   return {
@@ -1067,13 +1063,13 @@ function questionCard(notice, q, config, known) {
     // Its revision goes with the click (an edited one is refused); when it was asked and what changed since.
     rev: q.rev ?? 1, created: q.at, changed: questionChanges(q, { config, ...known }),
     item: q.link?.plan ?? null, url: q.link?.pr ?? null, run: q.link?.run ?? null,
-    title: q.question, what: q.context, change: q.rank ? t('"{option}" changes the rank in the settings at once; any other answer keeps it.', { option: q.options[0] }) : '', risk: '',
+    title: q.question, what: q.context, change: '', risk: '',
     recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', detail: '',
     question: q.id, options: q.options, approve: false, approval: q.todo ? null : q.level ?? null,
     // A restart's question: its yes takes a strong confirmation in the app, as shutting down does.
     restartYes: q.reboot?.yes ?? null,
-    // A request of an agent in charge (Authorize, Wait, Refuse) and a rank proposal: each option's effect is known.
-    request: q.request ?? null, rank: q.rank ? { name: q.rank.name ?? q.rank.agent } : null,
+    // A request of an agent in charge (Authorize, Wait, Refuse): each option's effect is known.
+    request: q.request ?? null,
   };
 }
 
@@ -1328,20 +1324,9 @@ export async function decide({ card, action, option, note, reason, rev, head, pr
     const request = !followed ? '' : followed.error
       ? ` Request #${q.request} could not follow it (${followed.error}).`
       : ` Chiefmate applied it to request #${q.request}: ${followed.status}${followed.run ? `, run ${followed.run} queued` : ''}; don't answer that request again.`;
-    // So does a proposal of an agent's rank: the first option applies it.
-    let ranked = '';
-    if (q.rank) {
-      try {
-        const r = settleRank(q);
-        ranked = r.applied ? ` Chiefmate applied it: ${r.name} [${r.agent}] is now ${r.to}.` : ` ${r.name} [${r.agent}] stays ${r.from}.`;
-      } catch (error) {
-        ranked = ` The rank could not change (${error.message}).`;
-      }
-    }
-    const news = tell(questionNews(q) + request + ranked, ref);
-    // A request of an agent in charge already followed the answer (a run queued, perhaps), and a rank proposal is
-    // settled at once (its rank changed, or kept on the agent's record): those can't be undone.
-    const logged = log({ to: q.status, answer: [q.answer, q.note].filter(Boolean).join(' — ') || null, undo: followed || q.rank ? null : { question: q.id } }, news);
+    const news = tell(questionNews(q) + request, ref);
+    // A request of an agent in charge already followed the answer (a run queued, perhaps): that can't be undone.
+    const logged = log({ to: q.status, answer: [q.answer, q.note].filter(Boolean).join(' — ') || null, undo: followed ? null : { question: q.id } }, news);
     return { card: c.id, done: q.status === 'answered' ? 'answered' : 'discarded', answer: q.answer, note: q.note ?? null, run: followed?.run ?? null, logged };
   }
   throw new Error(t('This decision does not take that action.'));

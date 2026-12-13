@@ -676,16 +676,16 @@ try {
       const same = await (await post('/api/effort', { member: 'manager', level: chief.effort })).json();
       expect(same.changed === false, `the same effort was taken as a change: ${JSON.stringify(same)}`);
     }
-    // The agents (src/agents.mjs): each one with its rank, record and memory; what is the owner's refused without the key,
+    // The agents (src/agents.mjs): each one with its record and memory, and no rank; what is the owner's refused without the key,
     // the rest refused before anything is saved (this Chiefmate's settings are the working copy's: nothing changes them).
-    expect(Array.isArray(state.agents?.list) && state.agents.list.length > 0 && state.agents.list.every(a => a.key && a.kind && a.rank && a.status && a.record?.all && 'memory' in a)
-      && state.agents.ranks?.join() === 'junior,mid,senior,lead' && state.agents.rules?.mid?.up, '/api/state has no agents with their rank, record and memory');
+    expect(Array.isArray(state.agents?.list) && state.agents.list.length > 0 && state.agents.list.every(a => a.key && a.kind && a.status && a.record?.all && 'memory' in a && !('rank' in a) && !('proposal' in a))
+      && !('ranks' in state.agents) && !('rules' in state.agents), '/api/state has no agents with their record and memory, or still has ranks');
     expect(state.teams.every(x => x.members.every(m => m.key)), "a crew member has no agent's key");
     expect((await keyless('/api/agents', { action: 'add', key: 'smokeagent', fields: { base: 'writer' } })).status === 403, "an agent was hired without the owner's key");
-    expect((await keyless('/api/agents', { action: 'set', key: 'writer', fields: { rank: 'senior' }, by: 'manager' })).status === 403, 'the manager changed a rank without the owner');
+    expect((await keyless('/api/agents', { action: 'set', key: 'writer', fields: { status: 'inactive' }, by: 'manager' })).status === 403, "the manager changed an agent's status without the owner");
     expect((await keyless('/api/agents', { action: 'deactivate', key: 'writer', by: 'manager' })).status === 403, 'the manager deactivated an agent');
     expect((await keyless('/api/agents', { action: 'set', key: 'nobody', fields: { specialty: 'x' }, by: 'manager' })).status === 400, 'an unknown agent was adjusted');
-    expect((await keyless('/api/agents', { action: 'propose', key: 'writer', rank: 'boss', why: 'x', by: 'manager' })).status === 400, 'an unknown rank was proposed');
+    expect((await keyless('/api/agents', { action: 'propose', key: 'writer', rank: 'senior', why: 'x', by: 'manager' })).status === 403, 'the manager proposed a rank');
     expect((await fetch(`${base}/api/agents/memory?key=nobody&project=x`)).status === 400, "an unknown agent's memory was read");
     const roleSettings = await (await fetch(`${base}/api/agents/settings?key=writer`)).json();
     expect(roleSettings.kind === 'role' && 'instructions' in roleSettings.settings, "an agent's own settings were not read for Adjust");
@@ -1408,7 +1408,7 @@ try {
     expect(first.steps[0].recorded === true, 'a recorded step is not marked: a retry would record it twice');
     // The command line reads the agents with no Chiefmate running.
     const listed = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
-    expect(/^ana +Ana · based on generalist · junior · active · demo, other/m.test(listed) && /record: 3 task\(s\)/.test(listed) && /memory in demo: 1 line\(s\)/.test(listed),
+    expect(/^ana +Ana · based on generalist · active · demo, other/m.test(listed) && /record: 3 task\(s\)/.test(listed) && /memory in demo: 1 line\(s\)/.test(listed) && !/junior|rank/.test(listed),
       `"agents show" does not show the agent's record and memory: ${listed}`);
     // A model and an effort chosen for one task (--model, --effort): the edit of the run and a retry of its step change
     // them, its crew step runs with them, and its record and the agent's say what it ran with.
