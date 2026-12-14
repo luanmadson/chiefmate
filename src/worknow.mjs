@@ -21,7 +21,7 @@ import { moveImages, takeImages } from './attachments.mjs';
 import { agentKey, droppedMemoryLines, lessonLines, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines } from './agents.mjs';
 import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
-import { consultable, memberKey, ownParts } from './consult.mjs';
+import { consultable, liveText, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory } from './leads.mjs';
 import { projectCodes } from './matters.mjs';
@@ -307,7 +307,8 @@ Read the documentation's index (${apart ? 'your standing instructions say where,
 /**
  * The member's own part of a "Work now" session's standing instructions (workStanding): its instructions as a step of its gets them (its role's
  * file, the installation's and the project's notes for it, its own as an agent of the settings: ownParts, src/consult.mjs,
- * never a team lead's role nor the manager's work), its lessons and its memory's five drawers in the project
+ * never a team lead's role nor the manager's work), the installation's instructions for its live sessions only
+ * ("live_instructions": liveText, src/consult.mjs; its steps never get them), its lessons and its memory's five drawers in the project
  * (src/memory.mjs: the owner's decisions, the project's notes, its craft, its pitfalls and its fronts of work), with how
  * to update them from the session (keepWorkMemory). A team lead's memory is the project's, already among the sections.
  * The instructions go whole, as its steps get them: a cut had dropped, unseen, the rules at their end. Past
@@ -330,6 +331,13 @@ export function memberSections(config, projectId, profile, agents = loadAgents(c
 The instructions your steps in Chiefmate's runs get, with this installation's and this project's notes for you. They hold here too, except what is only for a step of a run (the step's report and its headings, the run's branch, never pushing, a team lead's review): here there is no run, and the rules above and ${owner}'s word come first.
 
 ${own}`);
+  }
+  const live = liveText(who.member);
+  if (live) {
+    parts.push(`## Your instructions for live sessions
+This installation's instructions for you when you work live with ${owner}, as now. Your steps in Chiefmate's runs don't get them.
+
+${live}`);
   }
   const key = workMemoryKey(config, { project: projectId, member: who.id });
   if (key) {

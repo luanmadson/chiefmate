@@ -144,7 +144,7 @@ export function markBackupTold(told, file = BACKUP_PROBLEMS) {
 
 // Free text written by the owner (notes, instructions, descriptions): it is where personal data ends up, so the
 // redacted copy drops it whole, wherever it is (projects, their crews and leads, the crew, the agents, missions, libraries).
-const FREE_TEXT_KEYS = new Set(['about', 'notes', 'agent_notes', 'extra_instructions', 'instructions', 'description', 'part', 'note', 'reason', 'standing_rules']);
+const FREE_TEXT_KEYS = new Set(['about', 'notes', 'agent_notes', 'extra_instructions', 'live_instructions', 'instructions', 'description', 'part', 'note', 'reason', 'standing_rules']);
 // What names a secret: a setting's key, a command's flag ("--api-key") or an address's parameter ("?token=").
 const SECRET = String.raw`token|secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?(?![a-z])|cookie|credential|(?<![a-z])pin(?![a-z])`;
 const SECRET_KEY = new RegExp(SECRET, 'i');
@@ -259,7 +259,10 @@ const needsYouOf = lang => {
  * has no header.
  * {{owner}} and {{language}} in the instructions are filled in from the settings, {{needs_you}} with the app's section
  * "Needs you" as the owner sees it (ui/locales), and "crew" in the settings adjusts an agent for this installation
- * only: { "writer": { "model": "...", "max_minutes": 90, "extra_instructions": "..." } }.
+ * only: { "writer": { "model": "...", "max_minutes": 90, "extra_instructions": "...", "live_instructions": "..." } }.
+ * "live_instructions" go only to its live sessions ("Work now": memberSections in src/worknow.mjs), never to its steps
+ * (CH-771: rules for working live with the owner, read at every step to be skipped there): kept apart, as
+ * "liveInstructions", out of its instructions; its project's members and its agents of the settings take them from it.
  */
 function readAgent(file, config) {
   const lang = config.language || 'en';
@@ -275,12 +278,15 @@ function readAgent(file, config) {
   const parts = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
   if (!parts) return null;
   const id = file.replace(/\.md$/, '');
-  const { extra_instructions: extra, ...settings } = config.crew?.[id] ?? {};
+  const { extra_instructions: extra, live_instructions: live, ...settings } = config.crew?.[id] ?? {};
   // Each part of the instructions with where it comes from (the project's Context tab shows them); joined, they are
   // the instructions, as they are sent.
   const instructionParts = [{ key: 'agent', source: `agents/${file}`, text: fill(parts[2].trim()) }];
   if (extra) instructionParts.push({ key: 'installation', source: `crew.${id}.extra_instructions`, text: `\n\n## Notes for this installation\n\n${fill(extra)}` });
-  return { id, ...parseHeader(parts[1]), ...settings, instructions: joinParts(instructionParts), instructionParts, file: `agents/${file}` };
+  return {
+    id, ...parseHeader(parts[1]), ...settings, instructions: joinParts(instructionParts), instructionParts, file: `agents/${file}`,
+    ...(typeof live === 'string' && live.trim() ? { liveInstructions: fill(live.trim()) } : {}),
+  };
 }
 
 /** The crew: one agent per file in agents/ (but the team leads' base, LEAD_BASE), sorted by "order". */

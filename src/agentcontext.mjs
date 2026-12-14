@@ -2,12 +2,14 @@
 // the owner sees at a glance what each one is told and what changed in it. For each agent, the layers of its
 // instructions in the order they reach it, each with where it comes from (Chiefmate's base text, the installation's
 // settings, a project, or what the agent keeps itself), its approximate size and its latest change (the instructions'
-// history, src/instructions.mjs, new or not for the owner; a memory's file date); then what each of its projects adds.
+// history, src/instructions.mjs, new or not for the owner; a memory's file date), its instructions for live sessions
+// only (out of its steps, and of the size of its rules); then what each of its projects adds.
 // Everything a step gets in one project, put together, is that project's Context tab (src/context.mjs).
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { agentCraftFile, agentKey, agentMemoryFile, agentNowFile, roster } from './agents.mjs';
 import { loadAgents, loadConfig, projectLead } from './config.mjs';
+import { liveText } from './consult.mjs';
 import { tokens } from './context.mjs';
 import { t } from './i18n.mjs';
 import { changesSeen, labelOf } from './instructions.mjs';
@@ -125,6 +127,13 @@ function rulesOf(entry, config, agents, last) {
   if (entry.kind === 'manager') return { layers: managerLayers(config, agents, last), projects: [] };
   const own = { ...entry.agent, id: entry.id, name: entry.name, project: entry.kind === 'member' || entry.kind === 'lead' ? entry.projects[0] : null };
   const layers = partLayers(own, config, last);
+  // Its instructions for live sessions only ("crew.<base>.live_instructions", src/config.mjs): never in its steps.
+  const live = liveText(own);
+  if (live) {
+    const from = entry.kind === 'lead' ? own.base : entry.base ?? entry.id;
+    const source = `crew.${from}.live_instructions`;
+    layers.push(layer('live', 'settings', labelOf('live', { agent: from }, config), source, live, last.get(source) ?? null));
+  }
   // Its craft (one per agent, in every project) and the owner's decisions for the whole crew (src/memory.mjs).
   const craft = entry.kind === 'lead' ? null : fileOf(agentCraftFile(entry.key));
   if (craft?.text) layers.push(layer('agent-craft', 'memory', t('Its craft, in every project'), `data/agents/${String(entry.key).split('@')[0]}/craft.md`, craft.text, { at: craft.at, by: 'agent' }));
@@ -138,8 +147,8 @@ function rulesOf(entry, config, agents, last) {
 }
 
 // The manager's notes are not in every answer (it reads them when it needs to, and gets them whole when its conversation
-// is renewed): its size leaves them out.
-const sum = layers => layers.filter(l => l.key !== 'notes').reduce((n, l) => n + l.tokens, 0);
+// is renewed), nor an agent's instructions for live sessions (only there): its size leaves them out.
+const sum = layers => layers.filter(l => !['notes', 'live'].includes(l.key)).reduce((n, l) => n + l.tokens, 0);
 
 /** The changes of an agent's key, as the app's history below it filters them (ui/agentcontext.js, historyFilter): "<id>@<project>" for a project's member or team lead. */
 function changesOf(changes, key) {

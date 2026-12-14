@@ -163,6 +163,12 @@ export const ownParts = member => (member.instructionParts ?? [{ key: 'agent', t
   .filter(p => p.key !== 'lead-role' && !(member.lead && member.base === 'manager' && ['agent', 'installation'].includes(p.key)));
 
 /**
+ * A member's instructions for its live sessions only ("crew.<base>.live_instructions", src/config.mjs), '' when none:
+ * never a step's. As ownParts, a team lead on the manager's base takes none of the manager's.
+ */
+export const liveText = member => (member?.lead && member.base === 'manager' ? '' : String(member?.liveInstructions ?? '').trim());
+
+/**
  * The consulted member's instructions: its own, its role here (consulted, read only, briefly, in the owner's language),
  * its lessons, the project's notes and its memory's drawers there (src/memory.mjs: the owner's decisions, the project's
  * technical notes, its craft, pitfalls and fronts of work; read, never changed). memory: false leaves out the drawers,
