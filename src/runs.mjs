@@ -42,7 +42,9 @@ import { effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
-import { matterName, parseItemRef } from './matters.mjs';
+import { matterName, parseItemRef, projectCodes } from './matters.mjs';
+import { planItems } from './planning.mjs';
+import { citeContext, nowNote } from './prcites.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
@@ -1102,6 +1104,20 @@ function logAction(l, event) {
 }
 
 /**
+ * What a step's own drawers are marked against (citeContext, src/prcites.mjs): the project's board items, by number and
+ * by its code, and its runs' branches (CH-876: a daily task copied a front's next step about an item done since). Pull
+ * requests are left unmarked: a step has no GitHub reading at its start, as a live session's opening has. null when the
+ * board can't be read.
+ */
+function stepCites(config, projectId) {
+  try {
+    return citeContext('', { items: planItems().filter(i => i.project === projectId), runs: listRuns().filter(r => r.project === projectId), onGithub: false, code: projectCodes(config.projects)[projectId] });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A step's prompt in parts, in order, each with a key and where it comes from (the project's Context tab shows them,
  * src/context.mjs): their lines, joined, are the prompt as it is sent.
  */
@@ -1153,8 +1169,12 @@ export function promptParts({ run, step, project, previous, finalReview, changes
             : "Follow them. If you learn something lasting about the project (a pitfall, where something is), say it in your report: the manager records it."]);
     }
   }
-  // Each crew member's own drawers in this project (src/memory.mjs): read here; what changed in them comes back at the end of its step.
-  if (keeper) add('agent-memory', `data/agents/${keeper}/memory/${run.project}.md`, ownMemoryLines(config, { key: keeper, projectId: run.project, name: agents?.[step.agent]?.name ?? step.agent }));
+  // Each crew member's own drawers in this project (src/memory.mjs): read here, with where the board items and runs'
+  // branches they name stand now (stepCites); what changed in them comes back at the end of its step.
+  if (keeper) {
+    const cites = stepCites(config, run.project);
+    add('agent-memory', `data/agents/${keeper}/memory/${run.project}.md`, ownMemoryLines(config, { key: keeper, projectId: run.project, name: agents?.[step.agent]?.name ?? step.agent, mark: text => nowNote(text, cites) }));
+  }
   if (project.playbook && run.kind === 'mission') {
     add('playbook', `projects.${run.project}.playbook`, ['', `This mission's playbook is \`${project.playbook}\`. Read it before you start: your step is the part of it that "Your part" says, the other steps do theirs.`]);
   }

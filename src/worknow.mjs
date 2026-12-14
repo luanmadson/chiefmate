@@ -24,11 +24,12 @@ import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './confi
 import { consultable, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory } from './leads.mjs';
+import { projectCodes } from './matters.mjs';
 import { applyMemory, drawerLines, memoryDrawers, memoryRule, readCraft, readDecisions, readNow, takeMemoryBlock } from './memory.mjs';
 import { reportEvent } from './news.mjs';
 import { planItems } from './planning.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
-import { citeContext, citeMarks, citeSuffix } from './prcites.mjs';
+import { citeContext, citeMarks, citeSuffix, nowNote } from './prcites.mjs';
 import { repoOf } from './pushes.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, ROOT, WORKSPACES } from './util.mjs';
@@ -480,14 +481,11 @@ function openingCites(config, projectId, { runs = listRuns() } = {}) {
     // no board: no item marked
   }
   const on = onGithub(project);
-  return citeContext(on ? repoOf(project.repository) : '', { github: githubFacts(projectId), items, runs: runs.filter(r => ours(r.project)), onGithub: on });
+  return citeContext(on ? repoOf(project.repository) : '', { github: githubFacts(projectId), items, runs: runs.filter(r => ours(r.project)), onGithub: on, code: projectCodes(config.projects)[projectId] });
 }
 
-/** A line after an old text (a memory, the notes) with where what it names stands now, or ''. */
-function nowLine(text, cites) {
-  const { marks } = citeMarks(text, cites);
-  return marks.length ? `\n\n(Where what this names stands now: ${marks.join('; ')}. This replaces what the text above says of it.)` : '';
-}
+/** A line after an old text (a memory, the notes) with where what it names stands now, or '' (nowNote, src/prcites.mjs). */
+const nowLine = (text, cites) => nowNote(text, cites);
 
 // The project's notes for a member, whole as its steps get them (src/runs.mjs): its own id's, else its base agent's.
 export const memberNoteKey = (project, member, base) => (member && project.agent_notes?.[member] != null ? member : base);

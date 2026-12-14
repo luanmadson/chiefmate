@@ -2,10 +2,10 @@
 // as its start, and after a day of it, or after the step failed again NETWORK_REACHED_MAX times with the service
 // answering, there is no more wait; only an error that passes by itself waits (passingApiError); the connection is
 // checked where the calls go (serviceTarget), and a cancel asked meanwhile ends the run. Also the text a pull request of
-// a project with no trace shows on GitHub (publicPullRequest), and how a crew step asks the owner to choose (crewRules,
-// the context first). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
+// a project with no trace shows on GitHub (publicPullRequest), how a crew step asks the owner to choose (crewRules,
+// the context first), and a step's fronts read with where the board items they name stand now (CH-876). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -167,4 +167,23 @@ test("a crew step asks the owner to choose with the context first: what it is ab
   }).flatMap(p => p.lines).join('\n');
   assert.match(rules, /needs-you "<the context, then the question, in English>" --options "<option>\|<option>" --recommend <option> --why/);
   assert.match(rules, /Ana looks after many projects and may not remember this one, so the text starts with its context in two or three plain sentences: what it is about and where it came from \(the task, or their own request\), and why the choice matters; then the question, and what each option changes in practice, one line each/);
+});
+
+test("a step reads its fronts of work with where the board items they name stand now, by a bare number or the project's code (CH-876)", async () => {
+  const { promptParts } = await import('../src/runs.mjs');
+  const { addItem } = await import('../src/planning.mjs');
+  const { agentNowFile } = await import('../src/agents.mjs');
+  const done = addItem({ project: 'site', title: 'Footer after the exam', status: 'done' });
+  const coded = addItem({ project: 'site', title: 'Header', status: 'done' });
+  const open = addItem({ project: 'site', title: 'Search', status: 'todo' });
+  const file = agentNowFile('generalist', 'site');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `### footer (updated ${new Date().toISOString().slice(0, 10)})\nThe daily reading goes on. Next: take #${done.id} to Ana, then SI-${coded.id}; #${open.id} after.\n`);
+  const text = promptParts({
+    run: { id: 'r', project: 'site', title: 'Daily reading', branch: 'work/daily', steps: [{ agent: 'generalist', part: 'Read the numbers.' }] }, step: { agent: 'generalist', part: 'Read the numbers.' },
+    project: { name: 'Site' }, finalReview: false, previous: [], changes: '', traces: [], config: { owner: 'Ana', projects: { site: { name: 'Site', code: 'SI' } } }, libraries: [], base: 'main', access: {}, built: null, agents: null,
+  }).flatMap(p => p.lines).join('\n');
+  assert.ok(text.includes(`Next: take #${done.id} to Ana`), text);
+  assert.ok(text.includes(`(Where what this names stands now: item #${done.id} done; item #${coded.id} done. This replaces what the text above says of it.)`), text);
+  assert.ok(!text.includes(`item #${open.id} `), 'an open item was marked');
 });

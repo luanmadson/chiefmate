@@ -4,7 +4,8 @@
 // GitHub at the opening (gh faked) with their runs settled, a plain line when GitHub can't answer in time, and the
 // project's runs in the queue or going on (case 2); the earlier summaries' pull requests read on GitHub and marked with
 // where they stand now, and the board items naming one only in their text, or linked to one with no run (CH-873), following it (the real case of a summary
-// saying "await review" of pull requests merged or closed since). Everything is made up, in its own data folder: CHIEFMATE_DATA when
+// saying "await review" of pull requests merged or closed since); a board item named by a bare "#845" or by the project's code
+// marked once it ended (CH-876). Everything is made up, in its own data folder: CHIEFMATE_DATA when
 // given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -23,7 +24,7 @@ const { readRun, saveRun } = await import('../src/store.mjs');
 const { formatDate, formatDateTime } = await import('../src/i18n.mjs');
 const { addItem, followCitedPrs, planItems } = await import('../src/planning.mjs');
 const { followNamedPrs } = await import('../src/openprs.mjs');
-const { citesOf } = await import('../src/prcites.mjs');
+const { citeContext, citeMarks, citesOf } = await import('../src/prcites.mjs');
 
 after(() => {
   if (own) rmSync(temp, { recursive: true, force: true });
@@ -357,4 +358,24 @@ test('the open matters cut nothing: each list past its size says how many more i
   assert.match(text, /- \.\.\. and 3 more open items \(the planning board has them all\), not listed here\./);
   assert.ok(text.length > 9000 && !text.endsWith('…'), 'no ceiling on the whole text');
   assert.doesNotMatch(mattersText(openMatters(config, key, { runs: [], items: items.slice(0, 2), github: null }), 'Ana'), /more open items/, 'none left out, nothing said');
+});
+
+test('a board item named by a bare "#845" or by the project\'s code is marked once it ended; a card, an issue or a pull request with that number is not (CH-876)', () => {
+  const { key, config } = project({ code: 'SP' });
+  const done = addItem({ project: key, title: 'Footer after the exam', status: 'done' });
+  const coded = addItem({ project: key, title: 'Header', status: 'discarded' });
+  const open = addItem({ project: key, title: 'Search', status: 'todo' });
+  const other = addItem({ project: `elsewhere-${key}`, title: 'Elsewhere', status: 'done' });
+  // What a text names: a bare number alone, never inside a pull request's list, a card's, an issue's, another repository's or an entity.
+  assert.deepEqual(citesOf(`Take #${done.id} to Ana; PRs #9012 and #9013; card #9014, issues #9015 and #9016; other/repo#9017; &#38; #9018-a; SP-${coded.id}.`, `acme/${key}`),
+    { prs: [9012, 9013], items: [], bare: [done.id], coded: [{ code: 'SP', n: coded.id }], mentions: [{ n: done.id, kind: 'bare' }, { n: coded.id, kind: 'coded', code: 'SP' }] });
+  // The real case: a front's next step "take #845 to the owner", the item done since.
+  config.projects[key].notes = `Next: take #${done.id} (the footer) to Ana, then SP-${coded.id}; #${open.id} waits; #${other.id} is elsewhere.`;
+  const text = projectSections(config, key, { at: new Date().toISOString() }).join('\n\n');
+  assert.ok(text.includes(`(Where what this names stands now: item #${done.id} done; item #${coded.id} discarded. This replaces what the text above says of it.)`), text);
+  assert.ok(!text.includes(`item #${open.id} `) && !text.includes(`item #${other.id} `), 'an open item, or another project\'s, was marked');
+  const ctx = citeContext('', { items: planItems().filter(i => i.project === key), code: 'SP', onGithub: false });
+  assert.deepEqual(citeMarks(`PR #${done.id} merged; #${done.id} too.`, ctx).marks, [], 'a number the text names as a pull request is no bare item');
+  assert.deepEqual(citeMarks(`XY-${done.id}, card #${done.id}, issue #${done.id}.`, ctx).marks, [], "another project's code, a card or an issue was taken for the item");
+  assert.deepEqual(citeMarks(`Item #${done.id} and SP-${coded.id}.`, ctx).marks, [`item #${done.id} done`, `item #${coded.id} discarded`]);
 });

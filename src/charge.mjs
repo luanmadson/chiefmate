@@ -16,12 +16,13 @@ import { checkBeforeStating } from './ghrules.mjs';
 import { fileRule } from './needs.mjs';
 import { formatDate, formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory, taskTakers } from './leads.mjs';
+import { projectCodes } from './matters.mjs';
 import { reportEvent } from './news.mjs';
 import { deliveryPlace, pendingDeliveries } from './attention.mjs';
 import { planItems } from './planning.mjs';
 import { powerInfo } from './power.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
-import { citeContext, citeMarks } from './prcites.mjs';
+import { citeContext, nowNote } from './prcites.mjs';
 import { awaitsSend, repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
 import { holdReason, readSteer } from './steer.mjs';
@@ -538,11 +539,12 @@ ${owner} talks to you directly from the project's page in the Chiefmate app. You
   const memory = readMemory(projectId);
   // What the memory names (pull requests, board items, runs' branches), with where it stands now (src/prcites.mjs).
   const on = onGithub(project);
-  const marks = memory ? citeMarks(memory, citeContext(on ? repoOf(project.repository) : '', {
+  const marks = memory ? nowNote(memory, citeContext(on ? repoOf(project.repository) : '', {
     github: githubFacts(projectId), onGithub: on, items: planItems().filter(i => i.project === projectId), runs: listRuns().filter(r => r.project === projectId),
-  })).marks : [];
+    code: projectCodes(config.projects)[projectId],
+  }), 'the memory') : '';
   const memoryText = memory
-    ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${memory}${marks.length ? `\n\n(Where what this names stands now: ${marks.join('; ')}. This replaces what the memory says of it.)` : ''}`
+    ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${memory}${marks}`
     : "## The project's memory\n\nNone yet.";
   const matters = mattersText(openMatters(config, projectId, { sessions }), owner, { when: 'as this conversation started' });
   return [parts.map(p => p.text).join('').trim(), role, checkBeforeStating(owner, { shell: false }), `## Files for ${owner}\n\n${fileRule(config, projectId)}`, facts, memoryText, matters].filter(Boolean).join('\n\n');

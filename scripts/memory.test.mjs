@@ -1,8 +1,8 @@
 // Tests of the crew's memory in five drawers (src/memory.mjs): the owner's decisions (for every project, one or several), the
 // project's technical notes, the agent's craft, its pitfalls and its fronts of work; an agent says only what changed, each
 // line goes to its drawer with the date, what it drops, closes or rewrites goes to the archive, a fact that changed takes
-// the older line out and a state that will change stays in a front, and a memory given back whole (the
-// old form) only adds what no drawer has. Everything is made up, in its own data folder: CHIEFMATE_DATA when given, else
+// the older line out and a state that will change stays in a front, a front not updated for two days is marked where it
+// is read (CH-876), and a memory given back whole (the old form) only adds what no drawer has. Everything is made up, in its own data folder: CHIEFMATE_DATA when given, else
 // a temporary one.
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,7 +18,7 @@ const temp = process.env.CHIEFMATE_DATA;
 const memory = await import('../src/memory.mjs');
 const { agentCraftFile, agentMemoryFile, agentNowFile, previousMemoryFile } = await import('../src/agents.mjs');
 const { memoryFile, readMemory, saveMemory } = await import('../src/leads.mjs');
-const { addDecision, applyMemory, archiveOf, decisionsFile, memoryChangeWords, memoryDrawers, ownMemoryLines, parseMemory, readCraft, readDecisions, readNow, removeDecision, takeMemoryBlock } = memory;
+const { addDecision, applyMemory, archiveOf, decisionsFile, frontsShown, memoryChangeWords, memoryDrawers, ownMemoryLines, parseMemory, readCraft, readDecisions, readNow, removeDecision, takeMemoryBlock } = memory;
 
 const config = { owner: 'Mira', projects: { site: { name: 'Site' }, shop: { name: 'Shop' } } };
 const at = new Date('2026-12-12T10:00:00Z');
@@ -160,4 +160,20 @@ test('memory: a decision is taken out by its number, to the archive', () => {
 
 after(() => {
   if (own) rmSync(temp, { recursive: true, force: true });
+});
+
+test('memory: a front not updated for two days is marked where it is read, the drawer unchanged; a step\'s marks follow the drawers (CH-876)', () => {
+  applyMemory(config, { key: 'scout', projectId: 'site', body: "now Showcase: waits for Mira's approval.\nNext: show it to Mira.", by: 'Lia', at: new Date('2026-12-10T10:00:00Z') });
+  applyMemory(config, { key: 'scout', projectId: 'site', body: 'now Search: the box is drafted.', by: 'Lia', at: new Date('2026-12-13T10:00:00Z') });
+  const written = readNow('scout', 'site');
+  const shown = memoryDrawers(config, { key: 'scout', projectId: 'site', name: 'Lia', at: new Date('2026-12-14T09:00:00Z') }).find(d => d.key === 'now').text;
+  assert.match(shown, /^### Showcase \(updated 2026-12-10\) \[not updated for 4 days\]$/m);
+  assert.match(shown, /^### Search \(updated 2026-12-13\)$/m, 'a front updated yesterday is marked');
+  assert.equal(shown.match(/A front not updated for 2 days or more may no longer hold/g)?.length, 1);
+  assert.match(shown, /Before following it, or telling Mira it is pending, check it \(the main branch's git log, the board, Mira's decisions\), then rewrite it or close it/);
+  assert.equal(readNow('scout', 'site'), written, 'the drawer itself changed');
+  assert.equal(frontsShown(written, { at: new Date('2026-12-11T09:00:00Z') }), written, 'no front past the days: the text as written');
+  const lines = ownMemoryLines(config, { key: 'scout', projectId: 'site', name: 'Lia', mark: text => (text.includes('Showcase') ? '\n\n(Where what this names stands now: item #9 done.)' : '') }).join('\n');
+  assert.match(lines, /### In progress: your fronts of work in Site \(Lia's own\)\n### Showcase[\s\S]*\n\n\(Where what this names stands now: item #9 done\.\)\n/);
+  assert.doesNotMatch(ownMemoryLines(config, { key: 'scout', projectId: 'site', name: 'Lia' }).join('\n'), /Where what this names stands now/, 'no marks given, none shown');
 });
