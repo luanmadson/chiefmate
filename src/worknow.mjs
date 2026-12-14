@@ -208,6 +208,10 @@ function workRules(config, project) {
     project.main_push === 'card'
       ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "node ${path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/')} push <this folder> <main branch>". It sends nothing yet: it shows ${owner} a card with what goes; once they allow it, run the same command again, once. Never a forced push, never a deleted branch.`
       : `Never push to the main branch, and never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app.`,
+    // CH-873: an item whose work went into a pull request of a session stayed "to do", and the next opening offered it.
+    ...(project.main_push !== 'card' && onGithub(project)
+      ? [`When the work of an item of the planning board goes into a pull request (one you open, or one already open that you add it to), link them at once: node ${path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/')} plan set <item> --pr <its address>. The item closes by itself once that pull request is merged; unlinked, it stays "to do" and the next session would take it for work not started.`]
+      : []),
     ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
     `When an action is refused, say in a line what it was for and end your turn: Chiefmate shows ${owner} a card with it and tells you when they allow it.`,

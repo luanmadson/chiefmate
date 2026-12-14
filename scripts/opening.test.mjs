@@ -3,7 +3,7 @@
 // one opening now (case 1); board items whose status disagrees with the runs or GitHub warned, the pull requests read on
 // GitHub at the opening (gh faked) with their runs settled, a plain line when GitHub can't answer in time, and the
 // project's runs in the queue or going on (case 2); the earlier summaries' pull requests read on GitHub and marked with
-// where they stand now, and the board items naming one only in their text following it (the real case of a summary
+// where they stand now, and the board items naming one only in their text, or linked to one with no run (CH-873), following it (the real case of a summary
 // saying "await review" of pull requests merged or closed since). Everything is made up, in its own data folder: CHIEFMATE_DATA when
 // given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
@@ -280,10 +280,42 @@ test('a project with no repository on GitHub opens as before: nothing asked, no 
   const facts = await checkProjectPrs(config, key, { gh: async () => (asked++, { code: 0, output: 'OPEN' }), runs: [], items: [] });
   assert.equal(facts, null);
   assert.equal(asked, 0);
-  const local = project({ deliver: 'local' });
+  // A local folder is no repository on GitHub, whatever its delivery (one delivering locally with its repository on
+  // GitHub is read: the next test).
+  const local = project({ deliver: 'local', repository: path.join(temp, 'a-folder') });
   assert.equal(await checkProjectPrs(local.config, local.key, { gh: async () => (asked++, { code: 0, output: 'OPEN' }), runs: [], items: [] }), null);
   assert.equal(asked, 0);
   assert.ok(!mattersText(openMatters(config, key, { runs: [], items: [], github: null }), 'Ana').includes('checked on GitHub'));
+});
+
+test('a board item linked to a pull request with no run follows it: merged, done whatever its status, on a project delivering locally too; closed, noted (CH-873)', async () => {
+  forgetGithub();
+  const { key, config } = project({ deliver: 'local', merge_by_owner: false });
+  const url = n => `https://github.com/acme/${key}/pull/${n}`;
+  // Its work went into a live session's pull request, merged before anyone looked at the board: still "to do".
+  const todo = addItem({ project: key, title: 'Contest page after the exam', status: 'todo', pr: '627' });
+  const proposed = addItem({ project: key, title: 'Footer link', status: 'proposed', pr: url(628) });
+  const closed = addItem({ project: key, title: 'Header name', status: 'in_progress', pr: `acme/${key}#629` });
+  const ownRun = run({ id: id('r-local'), project: key, title: 'Board tidy', status: 'queued' });
+  const withRun = addItem({ project: key, title: 'Board tidy', run: ownRun.id, status: 'queued', pr: '#630' });
+  const before = new Date(Date.parse(todo.created) - 3600_000).toISOString();
+  const states = { 627: `MERGED ${before}`, 628: `MERGED ${before}`, 629: `CLOSED ${before}`, 630: `MERGED ${before}`, 700: `MERGED ${before}` };
+  const gh = async (...args) => ({ code: 0, output: `${states[/\/pull\/(\d+)$/.exec(args[2])?.[1]] ?? 'OPEN'}\n` });
+  const facts = await checkProjectPrs(config, key, { gh, runs: [ownRun], items: planItems() });
+  assert.ok(facts, 'a project whose runs deliver locally, with its repository on GitHub, was not read');
+  const now = i => planItems().find(x => x.id === i.id);
+  assert.equal(now(todo).status, 'done', 'the "to do" item whose own pull request was merged is not done');
+  assert.equal(now(todo).pr, url(627));
+  assert.equal(now(todo).pr_outcomes[`acme/${key}#627`].state, 'merged');
+  assert.equal(now(proposed).status, 'done');
+  assert.equal(now(closed).status, 'in_progress', 'a pull request closed without merging changed its item');
+  assert.equal(now(closed).pr_outcomes[`acme/${key}#629`].state, 'closed');
+  assert.equal(now(withRun).status, 'queued', 'an item with a run of its own was closed by a pull request');
+  assert.equal(now(withRun).pr_outcomes[`acme/${key}#630`].state, 'merged');
+  // Between sessions, the background reading does the same.
+  const later = addItem({ project: key, title: 'Page title', status: 'todo', pr: '#700' });
+  await followNamedPrs(config, { gh, runs: [], items: planItems().filter(i => i.project === key) });
+  assert.equal(now(later).status, 'done', 'the background reading left a merged linked item open');
 });
 
 test("a command, a flag or a date is no pull request: close-pr 2026-12-04-1334-generalist, --pr 12", () => {
