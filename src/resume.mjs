@@ -229,6 +229,60 @@ const SPEECH = /cli\.mjs"?\s+say\s/;
 const MAX_READ = 4_000_000;
 const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 
+/** A step's log from a byte offset on, at most its last MAX_READ bytes, from the start of a line. */
+function logText(file, offset = 0) {
+  const fd = openSync(file, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const from = Math.min(Math.max(0, Number(offset) || 0), size);
+    const start = Math.max(from, size - MAX_READ);
+    const buffer = Buffer.alloc(size - start);
+    readSync(fd, buffer, 0, buffer.length, start);
+    const text = buffer.toString('utf8');
+    return start > from ? text.slice(text.indexOf('\n') + 1) : text; // started in the middle of a line
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The web search or the page a tool call opened (WebSearch, WebFetch, a browser's navigation; Codex's and Grok's come
+ * under the same names): { kind: 'search' | 'page', text }, or null for any other call.
+ */
+function visitOf(name, input = {}) {
+  const visit = input?.url ?? (name === 'WebSearch' ? input?.query : null);
+  if (!visit || !/navigate|fetch|search/i.test(String(name))) return null;
+  return { kind: input?.url ? 'page' : 'search', text: clip(oneLine(visit), 200) };
+}
+
+/**
+ * What a step searched on the web and the pages it opened, from its log, its subagents' turns included, in order and
+ * each once: [{ kind: 'search' | 'page', text }]. For the run's final review (src/runs.mjs, visitLines): a task may
+ * forbid putting something in a search, or ask for given sources, and the reports don't show what was looked up.
+ */
+export function readVisits(file) {
+  if (!file || !existsSync(file)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const line of logText(file).split('\n')) {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event.type !== 'assistant' || !Array.isArray(event.message?.content)) continue;
+    for (const b of event.message.content) {
+      const visit = b?.type === 'tool_use' ? visitOf(String(b.name ?? ''), b.input ?? {}) : null;
+      const key = visit ? `${visit.kind} ${visit.text}` : null;
+      if (!visit || seen.has(key)) continue;
+      seen.add(key);
+      out.push(visit);
+    }
+  }
+  return out;
+}
+
 /**
  * What a step's log (Claude Code's stream-json as runClaude writes it; Codex's and Grok's come in the same shape) says
  * of an attempt, from a byte offset on: the files it wrote, the commands it ran (ok: whether each one's exit status
@@ -239,19 +293,7 @@ const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 export function readAttempt(file, { dir = '', offset = 0, checks = [] } = {}) {
   const seen = { files: [], commands: [], visits: [], tools: {}, looks: 0, said: [], checks: [] };
   if (!file || !existsSync(file)) return seen;
-  let text = '';
-  const fd = openSync(file, 'r');
-  try {
-    const size = fstatSync(fd).size;
-    const from = Math.min(Math.max(0, Number(offset) || 0), size);
-    const start = Math.max(from, size - MAX_READ);
-    const buffer = Buffer.alloc(size - start);
-    readSync(fd, buffer, 0, buffer.length, start);
-    text = buffer.toString('utf8');
-    if (start > from) text = text.slice(text.indexOf('\n') + 1); // started in the middle of a line
-  } finally {
-    closeSync(fd);
-  }
+  const text = logText(file, offset);
   const shown = p => {
     const r = dir ? path.relative(dir, p) : '';
     return (r && !r.startsWith('..') && !path.isAbsolute(r) ? r : String(p)).replaceAll('\\', '/');
@@ -286,8 +328,8 @@ export function readAttempt(file, { dir = '', offset = 0, checks = [] } = {}) {
           if (b.id) byId.set(b.id, command);
         } else if (LOOKS.test(name)) seen.looks++;
         else {
-          const visit = input.url ?? (name === 'WebSearch' ? input.query : null);
-          if (visit && /navigate|fetch|search/i.test(name)) seen.visits.push(clip(oneLine(visit), 200));
+          const visit = visitOf(name, input);
+          if (visit) seen.visits.push(visit.text);
           seen.tools[name] = (seen.tools[name] ?? 0) + 1;
         }
       }

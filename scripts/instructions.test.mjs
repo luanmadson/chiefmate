@@ -402,3 +402,15 @@ test('a change linked to an audit proposal: checked like a library document, sho
   writeFileSync(path.join(workspaces, '.library', 'notes', 'audits', 'week-1.md'), '# Audit\n');
   assert.deepEqual(view().open, { path: path.join(workspaces, '.library', 'notes', 'audits', 'week-1.md') });
 });
+
+test("the manager's final review says why only for a change made since it started, of its project or of the whole crew (defects 149, 181)", () => {
+  const run = { id: '2026-12-14-0830-shop-weekly', project: 'shop', review: { agent: 'manager', status: 'running', started: '2026-12-14T11:41:16.000Z' } };
+  const entry = (at, scope) => ({ id: 'abcd1234', at, scope });
+  assert.equal(ins.reviewMayNote(entry('2026-12-14T11:43:00.000Z', { mission: 'shop-weekly', project: 'shop' }), run), true, "its project's mission, edited during the review");
+  assert.equal(ins.reviewMayNote(entry('2026-12-14T11:43:00.000Z', { agent: 'generalist' }), run), true, "a text of the whole crew");
+  assert.equal(ins.reviewMayNote(entry('2026-12-14T11:41:16.000Z', { project: 'shop' }), run), true, 'the very moment it started');
+  assert.equal(ins.reviewMayNote(entry('2026-12-14T11:40:00.000Z', { project: 'shop' }), run), false, 'a change from before the review');
+  assert.equal(ins.reviewMayNote(entry('2026-12-14T11:43:00.000Z', { project: 'blog' }), run), false, "another project's");
+  assert.equal(ins.reviewMayNote(null, run), false, 'no such entry');
+  assert.equal(ins.reviewMayNote(entry('2026-12-14T11:43:00.000Z', { project: 'shop' }), { ...run, review: { agent: 'manager', status: 'pending' } }), false, 'a review not started');
+});
