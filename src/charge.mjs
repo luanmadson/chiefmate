@@ -23,7 +23,7 @@ import { planItems } from './planning.mjs';
 import { powerInfo } from './power.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
 import { citeContext, nowNote } from './prcites.mjs';
-import { awaitsSend, repoOf } from './pushes.mjs';
+import { awaitsSend, othersReview, repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
 import { holdReason, readSteer } from './steer.mjs';
 import { listRuns, readRun } from './store.mjs';
@@ -300,6 +300,14 @@ export const NEXT_STEP = {
   future: 'kept for later', todo: 'to do, not started', queued: 'its run is in the queue', in_progress: 'its run is going on',
   waiting_owner: 'waits for the owner: approve its delivery or act',
 };
+/**
+ * An open item's status and next step, in words: one waiting on a pull request someone else reviews ("waitsReview",
+ * src/pushes.mjs othersReview) waits for that review, not for the owner.
+ */
+const stateOf = i => (i.waitsReview ? 'waiting for review' : i.status.replace('_', ' '));
+const nextOf = i => (i.waitsReview
+  ? `waits for ${i.waitsReview.reviewer ? `${i.waitsReview.reviewer}'s` : "someone else's"} review of its pull request (merge_by_owner false), not for the owner: nothing for the owner to approve, and it closes by itself once merged`
+  : NEXT_STEP[i.status] ?? i.status);
 
 /** Whether a record's "project" is projectId: its id, or its name. */
 function ofProject(config, projectId) {
@@ -385,7 +393,10 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
     ?? Object.values(i.pr_outcomes ?? {}).find(o => o.state === 'closed')?.url ?? null;
   const open = openItems(items, ours);
   const plan = open.slice(0, MAX.plan)
-    .map(i => ({ id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged, closed) }));
+    .map(i => {
+      const review = othersReview(config, i, i.run ? byId.get(i.run) ?? null : null);
+      return { id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged, closed), ...(review ? { waitsReview: review } : {}) };
+    });
   const order = ['running', 'paused', 'waiting', 'queued'];
   const goingAll = [...byId.values()].filter(r => GOING.includes(r.status));
   const going = goingAll.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || String(a.created).localeCompare(String(b.created)))
@@ -418,7 +429,7 @@ const withMore = (lines, n, what) => (n > 0 ? [...lines, `- ... and ${n} more ${
 const goingLine = r => `- ${r.title} [run ${r.run}]: ${r.status}${r.step ? `, ${r.step}` : ''}${r.hold ? `, ${r.hold}` : ''}.${r.note ? ` ${r.note}` : ''}`;
 
 /** A board item, in one line: its next step, or why the board may be stale. */
-const planLine = i => `- #${i.id} ${i.title} (${i.status.replace('_', ' ')}, ${i.priority} priority): ${i.stale ? `WARNING, ${i.stale}: ${STALE_BOARD}` : `next, ${NEXT_STEP[i.status] ?? i.status}`}.${i.note ? ` ${i.note}` : ''}`;
+const planLine = i => `- #${i.id} ${i.title} (${stateOf(i)}, ${i.priority} priority): ${i.stale ? `WARNING, ${i.stale}: ${STALE_BOARD}` : `next, ${nextOf(i)}`}.${i.note ? ` ${i.note}` : ''}`;
 
 /** The pull requests GitHub was asked about (src/prcheck.mjs), with a plain line when it couldn't answer: [title, lines], or null. */
 function githubSection(github, owner) {
@@ -619,8 +630,8 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
     lines.push(`${seen.going?.[r.run] ? '- Run now: ' : '- Run in the queue or going on: '}${goingLine(r).slice(2)}`);
   }
   for (const i of m.plan.filter(x => seen.plan?.[x.id] !== x.status || (x.stale && !seen.stale?.includes(x.id)))) {
-    const what = seen.plan?.[i.id] === i.status ? i.status.replace('_', ' ') : seen.plan?.[i.id] ? `now ${i.status.replace('_', ' ')}` : `new, ${i.status.replace('_', ' ')}`;
-    lines.push(`- Board #${i.id} ${i.title}: ${what}; ${i.stale ? `WARNING, ${i.stale}: ${STALE_BOARD}` : `next, ${NEXT_STEP[i.status] ?? i.status}`}.`);
+    const what = seen.plan?.[i.id] === i.status ? stateOf(i) : seen.plan?.[i.id] ? `now ${stateOf(i)}` : `new, ${stateOf(i)}`;
+    lines.push(`- Board #${i.id} ${i.title}: ${what}; ${i.stale ? `WARNING, ${i.stale}: ${STALE_BOARD}` : `next, ${nextOf(i)}`}.`);
   }
   for (const id of Object.keys(seen.plan ?? {}).filter(x => !(x in next.plan))) {
     const i = items.find(x => String(x.id) === String(id));

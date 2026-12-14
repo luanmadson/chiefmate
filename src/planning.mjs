@@ -20,7 +20,7 @@ import { t } from './i18n.mjs';
 import { matterKey, matterName, parseItemRef, projectCodes, sameMatter, taskRef } from './matters.mjs';
 import { reportEvent } from './news.mjs';
 import { citesOf } from './prcites.mjs';
-import { githubRepo } from './pushes.mjs';
+import { githubRepo, othersReview } from './pushes.mjs';
 import { itemChanged, prSettled } from './sessionnews.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { parseTool } from './tools.mjs';
@@ -942,7 +942,8 @@ const PROPOSAL_STAGES = ['proposed', 'triaged', 'approved'];
  */
 export function planningLine(owner = 'the owner', config = null) {
   const asleep = config ? archivedProjects(config) : {};
-  const codes = projectCodes((config ?? loadConfig()).projects);
+  const settings = config ?? loadConfig();
+  const codes = projectCodes(settings.projects);
   const short = shortOf(codes);
   const every = planItems().filter(isOpen);
   const open = every.filter(i => !asleep[i.project]);
@@ -950,7 +951,10 @@ export function planningLine(owner = 'the owner', config = null) {
   const archived = apart ? ` ${apart} open item(s) of archived projects left out (they wait there, as they were).` : '';
   if (!open.length) return `Planning board: no open items (node src/cli.mjs plan add ... to add one).${archived}`;
   const high = open.filter(i => i.priority === 'high' && i.status !== 'waiting_owner' && !PROPOSAL_STAGES.includes(i.status));
-  const waiting = open.filter(i => i.status === 'waiting_owner');
+  // One waiting on a pull request someone else reviews waits for that review, not for the owner (src/pushes.mjs).
+  const theirs = i => i.status === 'waiting_owner' && !!othersReview(settings, i, i.run ? readRun(i.run) : null);
+  const waiting = open.filter(i => i.status === 'waiting_owner' && !theirs(i));
+  const reviewing = open.filter(theirs);
   const proposed = open.filter(i => i.status === 'proposed');
   const deciding = open.filter(i => i.status === 'triaged').sort(byRank);
   const approved = open.filter(i => i.status === 'approved').sort(byRank);
@@ -965,6 +969,7 @@ export function planningLine(owner = 'the owner', config = null) {
   if (approved.length) parts.push(`approved by ${owner}, waiting their turn (one task per project at a time): ${list(approved, 8)}`);
   parts.push(high.length ? `high priority: ${high.slice(0, 8).map(i => `${short(i)} (${label(i.status)})`).join('; ')}${more(high, 8)}` : 'no high-priority item open');
   parts.push(waiting.length ? `waiting for ${owner}: ${list(waiting, 8)}` : `nothing waiting for ${owner}`);
+  if (reviewing.length) parts.push(`waiting for someone else's review of their pull request (projects whose work someone else reviews and merges, merge_by_owner false: nothing for ${owner}, and each closes by itself once merged): ${list(reviewing, 8)}`);
   // Every task in a matter: the open ones with none, the crew's proposals apart (they get theirs at your triage).
   const loose = open.filter(i => !i.matter && i.status !== 'proposed');
   if (loose.length) parts.push(`${loose.length} open item(s) with no matter yet, such as ${loose.slice(0, 5).map(i => `${taskRef(i, codes)} ${clip(i.title, 60)}`).join('; ')}: give each one the matter ${owner} would name it by (plan matters --project <id> lists the names in use; plan matter "<name>" <n> <n> ...)`);

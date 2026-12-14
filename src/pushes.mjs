@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DATA, ensureDir } from './util.mjs';
+import { clip, DATA, ensureDir } from './util.mjs';
 
 export const GRANT_MINUTES = 30;
 export const MAIN_BRANCHES = new Set(['main', 'master']);
@@ -38,6 +38,34 @@ export function githubRepo(project) {
  */
 export const awaitsSend = (config, run) => !!run && !run.pullRequest && config?.projects?.[run.project]?.deliver === 'local'
   && !!githubRepo(config.projects[run.project]);
+
+/** Who reviews a project's work, by its settings ("reviewer": a name, or { name }), or null. */
+export function projectReviewer(config, project) {
+  const r = config?.projects?.[project]?.reviewer;
+  const name = typeof r === 'string' ? r : typeof r === 'object' && r ? r.name : null;
+  return clip(name, 60) || null;
+}
+
+/**
+ * Whether a board item waiting on a delivery ("waiting_owner") waits for someone else's review rather than for the
+ * owner: its project's work is reviewed and merged by someone else ("merge_by_owner": false) and its pull request is
+ * open on GitHub (the item's own, as a live session links it, or its run's). Then { reviewer }: who reviews, by the
+ * settings (projectReviewer), or null. null when it waits for the owner: a project of theirs, a delivery not sent yet
+ * (only their OK sends it, awaitsSend), an item with no pull request (their action). The reading of the app's notice
+ * of it (src/attention.mjs), for every other place that says whom it waits for. run: the item's run, when it has one.
+ */
+export function othersReview(config, item, run = null) {
+  if (item?.status !== 'waiting_owner' || config?.projects?.[item.project]?.merge_by_owner !== false) return null;
+  const unsent = !!run?.delivered && !run.pullRequest;
+  return !unsent && (item.pr || run?.pullRequest) ? { reviewer: projectReviewer(config, item.project) } : null;
+}
+
+/** A board item as the app gets it: with "waitsReview" (othersReview) when it waits for someone else's review. runs: where its run is found. */
+export function withReview(item, config, runs = []) {
+  if (item?.status !== 'waiting_owner') return item;
+  const review = othersReview(config, item, item.run ? runs.find(r => r.id === item.run) ?? null : null);
+  return review ? { ...item, waitsReview: review } : item;
+}
 
 // Files that change a database's structure, by the usual conventions: a "migrations" (or "migration", "migrate")
 // folder, Alembic's "alembic/versions", or Flyway's "V<n>__<name>.sql".

@@ -126,10 +126,11 @@ export function projectPulse(state, now = Date.now()) {
       project: n.project, kind: n.run ? 'call' : 'permission', id: `${n.run ?? n.session}:${n.id}`, title: n.title, at: n.at ?? null, item: null, run: n.run ?? null, urgent: true, level: 'urgent', doNow: false,
     })),
   ].map(n => ({ ...n, project: known.has(n.project) ? n.project : null, lights: lightsNeed(n, now) }));
-  // Waiting for the owner on the board with no card: Planning's, no need.
+  // Waiting for the owner on the board with no card: Planning's, no need. One waiting for someone else's review
+  // ("waitsReview", src/pushes.mjs withReview) waits for that person, not for the owner.
   // A project hibernated or retired (src/standing.mjs): what waits there for the owner counts for nothing.
   const asleep = new Set(projects.filter(p => p.standing?.state && p.standing.state !== 'active').map(p => p.id));
-  const boardWaiting = items.filter(i => i.status === 'waiting_owner' && !carded.has(i.id) && !asleep.has(i.project));
+  const boardWaiting = items.filter(i => i.status === 'waiting_owner' && !i.waitsReview && !carded.has(i.id) && !asleep.has(i.project));
   const needsOf = id => {
     const list = all.filter(n => n.project === id);
     const kinds = {};
