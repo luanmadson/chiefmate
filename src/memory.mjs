@@ -5,7 +5,8 @@
 // 2. the project's technical notes (data/projects/<id>/memory.md, the project's memory): for everyone working on it;
 // 3. the agent's craft (data/agents/<id>/craft.md): what it learned of its work, true in every project;
 // 4. its pitfalls in the project (data/agents/<key>/memory/<project>.md, its whole memory there until 2026-12-12);
-// 5. its fronts of work in the project (<project>.now.md): where each stands and its next step.
+// 5. its fronts of work in the project (<project>.now.md): where each stands and its next step; one not updated for
+//    STALE_FRONT_DAYS or more is marked so where it is read (frontsShown), as its next step may be done or decided by then.
 // The agent never gives a drawer back whole: it says only what changed, one entry per line (applyMemory), and Chiefmate
 // puts each in its drawer with the date. What it drops or closes, and a front's text it rewrites, goes to the drawer's
 // archive (<file>.archive.md): no line is ever deleted. A block in the old form (the whole memory, from a step or a live
@@ -118,6 +119,29 @@ function addLine(file, text, { at, source = null }) {
 /** Its fronts of work in a project, as written: "### <front> (updated <date>)" and a few lines each. */
 export const readNow = (key, projectId) => (key ? readText(agentNowFile(key, projectId)) : '');
 
+/** Days without an update past which a front is marked where it is read: its next step may be done, or decided, by then. */
+export const STALE_FRONT_DAYS = 2;
+
+/**
+ * The fronts as a crew member reads them: each one not updated for STALE_FRONT_DAYS days or more gets "[not updated for
+ * N days]" on its heading and, when any does, one sentence after them says to check it before following it (CH-876: a
+ * front waiting for the owner's approval, read two days after the owner gave it, was taken to the owner again). The
+ * drawer itself is never changed.
+ */
+export function frontsShown(text, { owner = 'the owner', at = new Date() } = {}) {
+  const today = Date.parse(day(at));
+  let stale = 0;
+  const lines = String(text ?? '').split('\n').map(line => {
+    const m = /^###\s.*\(updated (\d{4}-\d{2}-\d{2})\)\s*$/i.exec(line);
+    const days = m ? Math.round((today - Date.parse(m[1])) / 86_400_000) : 0;
+    if (days < STALE_FRONT_DAYS) return line;
+    stale++;
+    return `${line} [not updated for ${days} days]`;
+  });
+  if (!stale) return text;
+  return `${lines.join('\n')}\n\n(A front not updated for ${STALE_FRONT_DAYS} days or more may no longer hold: its next step may be done already, or what it waits for decided. Before following it, or telling ${owner} it is pending, check it (the main branch's git log, the board, ${owner}'s decisions), then rewrite it or close it in your memory block.)`;
+}
+
 const frontName = heading => heading.replace(/^#+\s*/, '').replace(/\s*\(updated [^)]*\)\s*$/i, '').trim();
 const frontKey = name => String(name ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -138,7 +162,7 @@ function fronts(text) {
  * The drawers a crew member reads in a project, in order: [{ key, source, heading, text }]. key: the agent's key (its
  * craft, pitfalls and fronts); name: its name; owner: the owner's name.
  */
-export function memoryDrawers(config, { key, projectId, name }) {
+export function memoryDrawers(config, { key, projectId, name, at = new Date() }) {
   const owner = config.owner || 'the owner';
   const projectName = config.projects?.[projectId]?.name ?? projectId;
   const own = String(key ?? '').split('@')[0];
@@ -147,7 +171,7 @@ export function memoryDrawers(config, { key, projectId, name }) {
     { key: 'notes', source: `data/projects/${projectId}/memory.md`, heading: `The technical notes of ${projectName} (for everyone working on it)`, text: readMemory(projectId) },
     { key: 'craft', source: `data/agents/${own}/craft.md`, heading: `Your craft (${name}'s own, in every project)`, text: readCraft(key) },
     { key: 'pitfalls', source: `data/agents/${key}/memory/${projectId}.md`, heading: `Your pitfalls in ${projectName} (${name}'s own)`, text: readAgentMemory(key, projectId) },
-    { key: 'now', source: `data/agents/${key}/memory/${projectId}.now.md`, heading: `In progress: your fronts of work in ${projectName} (${name}'s own)`, text: readNow(key, projectId) },
+    { key: 'now', source: `data/agents/${key}/memory/${projectId}.now.md`, heading: `In progress: your fronts of work in ${projectName} (${name}'s own)`, text: frontsShown(readNow(key, projectId), { owner, at }) },
   ];
 }
 
@@ -181,18 +205,21 @@ export const drawerLines = drawers => drawers.flatMap(d => ['', `### ${d.heading
 
 /**
  * A crew member's own part of a step's prompt (src/runs.mjs, promptParts): its lessons, its craft, pitfalls and fronts
- * (the decisions and the project's notes come before, each in its part), the lines it dropped lately from its old whole
- * memory, and how to update them.
+ * (the decisions and the project's notes come before, each in its part), where what they name stands now (mark: a
+ * function of their text, nowNote in src/prcites.mjs, giving '' when there is nothing to say), the lines it dropped
+ * lately from its old whole memory, and how to update them.
  */
-export function ownMemoryLines(config, { key, projectId, name }) {
+export function ownMemoryLines(config, { key, projectId, name, mark = () => '' }) {
   const drawers = memoryDrawers(config, { key, projectId, name }).filter(d => ['craft', 'pitfalls', 'now'].includes(d.key));
   const projectName = config.projects?.[projectId]?.name ?? projectId;
+  const now = String(mark(drawers.map(d => d.text).join('\n')) ?? '').trim();
   return [
     ...lessonLines(readAgentLessons(key, projectId)),
     '',
     `## Your memory (${name}'s own; kept whole, nothing is cut)`,
     'Your decisions and notes above, and these three drawers below, are what you know from earlier work. Read them all before you start.',
     ...drawerLines(drawers),
+    ...(now ? ['', now] : []),
     ...droppedMemoryLines(readDroppedLines(key, projectId, { memory: memoryDrawers(config, { key, projectId, name }).map(d => d.text).join('\n') })),
     '',
     ...memoryRule(config, projectName),
