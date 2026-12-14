@@ -4,11 +4,11 @@
 // GitHub at the opening (gh faked) with their runs settled, a plain line when GitHub can't answer in time, and the
 // project's runs in the queue or going on (case 2); the earlier summaries' pull requests read on GitHub and marked with
 // where they stand now, and the board items naming one only in their text, or linked to one with no run (CH-873), following it (the real case of a summary
-// saying "await review" of pull requests merged or closed since); a board item named by a bare "#845" or by the project's code
+// saying "await review" of pull requests merged or closed since), a link made once it was merged being a reference (CH-878); a board item named by a bare "#845" or by the project's code
 // marked once it ended (CH-876). Everything is made up, in its own data folder: CHIEFMATE_DATA when
 // given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -22,7 +22,7 @@ const { mattersText, openMatters, turnChanges } = await import('../src/charge.mj
 const { checkProjectPrs, forgetGithub, githubFacts } = await import('../src/prcheck.mjs');
 const { readRun, saveRun } = await import('../src/store.mjs');
 const { formatDate, formatDateTime } = await import('../src/i18n.mjs');
-const { addItem, followCitedPrs, planItems } = await import('../src/planning.mjs');
+const { addItem, followCitedPrs, planItems, updateItem } = await import('../src/planning.mjs');
 const { followNamedPrs } = await import('../src/openprs.mjs');
 const { citeContext, citeMarks, citesOf } = await import('../src/prcites.mjs');
 
@@ -289,7 +289,7 @@ test('a project with no repository on GitHub opens as before: nothing asked, no 
   assert.ok(!mattersText(openMatters(config, key, { runs: [], items: [], github: null }), 'Ana').includes('checked on GitHub'));
 });
 
-test('a board item linked to a pull request with no run follows it: merged, done whatever its status, on a project delivering locally too; closed, noted (CH-873)', async () => {
+test('a board item linked to a pull request with no run follows it: merged after the link, done whatever its status, on a project delivering locally too; closed, noted (CH-873)', async () => {
   forgetGithub();
   const { key, config } = project({ deliver: 'local', merge_by_owner: false });
   const url = n => `https://github.com/acme/${key}/pull/${n}`;
@@ -299,13 +299,15 @@ test('a board item linked to a pull request with no run follows it: merged, done
   const closed = addItem({ project: key, title: 'Header name', status: 'in_progress', pr: `acme/${key}#629` });
   const ownRun = run({ id: id('r-local'), project: key, title: 'Board tidy', status: 'queued' });
   const withRun = addItem({ project: key, title: 'Board tidy', run: ownRun.id, status: 'queued', pr: '#630' });
-  const before = new Date(Date.parse(todo.created) - 3600_000).toISOString();
-  const states = { 627: `MERGED ${before}`, 628: `MERGED ${before}`, 629: `CLOSED ${before}`, 630: `MERGED ${before}`, 700: `MERGED ${before}` };
+  assert.ok(todo.pr_linked, 'the time of the link was not kept');
+  const after = new Date(Date.now() + 60_000).toISOString();
+  const states = { 627: `MERGED ${after}`, 628: `MERGED ${after}`, 629: `CLOSED ${after}`, 630: `MERGED ${after}`, 700: `MERGED ${after}` };
   const gh = async (...args) => ({ code: 0, output: `${states[/\/pull\/(\d+)$/.exec(args[2])?.[1]] ?? 'OPEN'}\n` });
   const facts = await checkProjectPrs(config, key, { gh, runs: [ownRun], items: planItems() });
   assert.ok(facts, 'a project whose runs deliver locally, with its repository on GitHub, was not read');
   const now = i => planItems().find(x => x.id === i.id);
   assert.equal(now(todo).status, 'done', 'the "to do" item whose own pull request was merged is not done');
+  assert.ok(now(todo).done_by_pr, 'not marked as closed by a merge');
   assert.equal(now(todo).pr, url(627));
   assert.equal(now(todo).pr_outcomes[`acme/${key}#627`].state, 'merged');
   assert.equal(now(proposed).status, 'done');
@@ -317,6 +319,44 @@ test('a board item linked to a pull request with no run follows it: merged, done
   const later = addItem({ project: key, title: 'Page title', status: 'todo', pr: '#700' });
   await followNamedPrs(config, { gh, runs: [], items: planItems().filter(i => i.project === key) });
   assert.equal(now(later).status, 'done', 'the background reading left a merged linked item open');
+});
+
+test('a board item linked to a pull request merged already keeps its status, a reference, and so does one linked before the time of a link was kept (CH-878)', () => {
+  const { key, config } = project();
+  const url = n => `https://github.com/acme/${key}/pull/${n}`;
+  const merged = (n, at) => new Map([[`acme/${key}#${n}`, { url: url(n), state: 'merged', at }]]);
+  const soon = () => new Date(Date.now() + 60_000).toISOString();
+  const now = i => planItems().find(x => x.id === i.id);
+  // The real case: a part of its work merged, the item linked to it two minutes later, still under way.
+  const part = addItem({ project: key, title: 'Cart: payment service and nightly job', status: 'in_progress', pr: url(82) });
+  const before = new Date(Date.parse(part.pr_linked) - 2 * 60_000).toISOString();
+  assert.deepEqual(followCitedPrs(merged(82, before), config).map(i => i.id), [part.id], 'the merge was not noted');
+  assert.equal(now(part).status, 'in_progress', 'linked once merged, it closed the item');
+  assert.equal(now(part).pr_outcomes[`acme/${key}#82`].state, 'merged');
+  assert.ok(!now(part).done_by_pr);
+  // A merge GitHub gave no time for: never a guess.
+  const timeless = addItem({ project: key, title: 'No time', status: 'in_progress', pr: '#85' });
+  followCitedPrs(merged(85, null), config);
+  assert.equal(now(timeless).status, 'in_progress', 'a merge with no time closed the item');
+  // Linked before the time of a link was kept (data written before): a reference too.
+  const old = addItem({ project: key, title: 'Old link', status: 'in_progress', pr: '#83' });
+  const file = path.join(temp, 'plan.json');
+  const board = JSON.parse(readFileSync(file, 'utf8'));
+  delete board.items.find(i => i.id === old.id).pr_linked;
+  writeFileSync(file, JSON.stringify(board, null, 2));
+  followCitedPrs(merged(83, soon()), config);
+  assert.equal(now(old).status, 'in_progress', 'a link with no time closed the item');
+  // The app's form sends the same address at every save: the time stays. Another one is a new link; "" takes it away.
+  const page = addItem({ project: key, title: 'Page title', status: 'todo', pr: '#84' });
+  assert.equal(updateItem(page.id, { title: 'Page title, again', pr: '#84' }).pr_linked, page.pr_linked, 'the same address made a new link');
+  assert.ok(!updateItem(page.id, { pr: '' }).pr_linked);
+  assert.ok(updateItem(page.id, { pr: '84' }).pr_linked);
+  // Merged after the link: done, and marked; a new status given by hand takes the mark away, the same one does not.
+  followCitedPrs(merged(84, soon()), config);
+  assert.equal(now(page).status, 'done');
+  assert.ok(now(page).done_by_pr);
+  assert.ok(updateItem(page.id, { title: 'Page title', status: 'done' }).done_by_pr, 'the form sending the same status took the mark away');
+  assert.ok(!updateItem(page.id, { status: 'in_progress' }).done_by_pr);
 });
 
 test("a command, a flag or a date is no pull request: close-pr 2026-12-04-1334-generalist, --pr 12", () => {

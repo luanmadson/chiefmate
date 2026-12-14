@@ -169,7 +169,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 proposal, like plan propose)
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--matter ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
                             [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--after <run>[,<run>]|none] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
-                                                changes item n (--run "" or --pr "" removes the link; --matter ""
+                                                changes item n (--run "" or --pr "" removes the link; --pr: the pull
+                                                request that carries its work, the item done by itself once it is
+                                                merged after the link, one merged before being a reference; --matter ""
                                                 takes it out of its matter; --after: the runs whose work its task
                                                 waits for, as task --after, whoever approves it)
   node src/cli.mjs plan matter "<name>" <n> [<n> ...]

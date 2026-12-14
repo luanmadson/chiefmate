@@ -264,7 +264,10 @@ export async function followNamedPrs(config = loadConfig(), { gh = ghRun, runs =
   const known = read().prs;
   const answers = new Map();
   const problems = [];
-  const ask = keys.filter(k => !['merged', 'closed'].includes(known[k]?.status));
+  // An item's own pull request is weighed against when it was linked (followCitedPrs): asked on GitHub, whose time is
+  // the merge's, never this file's (when Chiefmate heard of it, maybe after a link made once it was merged).
+  const own = new Set(items.filter(i => i.pr).flatMap(i => citedPrKeys(i, config, runOf)));
+  const ask = keys.filter(k => own.has(k) || !['merged', 'closed'].includes(known[k]?.status));
   for (const k of keys.filter(x => !ask.includes(x))) answers.set(k, { url: known[k].url, state: known[k].status, at: known[k].settled ?? null });
   for (const key of ask.sort((a, b) => (namedAsked.get(a) ?? 0) - (namedAsked.get(b) ?? 0)).slice(0, NAMED_MAX)) {
     namedAsked.set(key, Date.now());

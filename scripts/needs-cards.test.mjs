@@ -1,5 +1,6 @@
 // Tests of the cards of "Needs you" (src/openprs.mjs, src/decisions.mjs): the owner's open pull requests that are no
-// run's, with a made-up GitHub, and the manager's questions listed, edited, closed and closed by themselves. Nothing
+// run's, with a made-up GitHub, and the manager's questions listed, edited, closed and closed by themselves (not one
+// whose item a pull request's merge closed by itself, still unanswered: CH-878). Nothing
 // reaches GitHub. They keep their own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass
 // again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ const temp = process.env.CHIEFMATE_DATA;
 const prs = await import('../src/openprs.mjs');
 const decisions = await import('../src/decisions.mjs');
 const { attentionArchive, attentionItems, checkPullRequests } = await import('../src/attention.mjs');
-const { addItem, archiveItem, planItem, planItems, settleWaitingItems, updateItem } = await import('../src/planning.mjs');
+const { addItem, archiveItem, followCitedPrs, planItem, planItems, settleWaitingItems, updateItem } = await import('../src/planning.mjs');
 const { readDecisionLog, saveRun } = await import('../src/store.mjs');
 const charge = await import('../src/charge.mjs');
 const { projectPulse, managerSettles, countedCard } = await import('../src/pulse.mjs');
@@ -523,6 +524,26 @@ test('a question linked to a board item, a run or a pull request closes by itsel
   decisions.closeLinkedQuestions({ config });
   assert.ok(questionOf(asked));
   for (const i of [done, gone]) archiveItem(i.id);
+});
+
+test("a question about an item a pull request's merge closed by itself stays open, the manager told once; done by hand, it closes (CH-878)", async () => {
+  const n = next();
+  const item = addItem({ project: 'shop', title: `Cart job ${n}`, status: 'in_progress', pr: String(n) }, { by: 'manager' });
+  const q = ask({ plan: item.id });
+  const open = () => decisions.openQuestions().find(x => x.id === q.id);
+  followCitedPrs(new Map([[`${repo}#${n}`, { url: `https://github.com/${repo}/pull/${n}`, state: 'merged', at: new Date(Date.now() + 60_000).toISOString() }]]), config);
+  assert.equal(planItem(item.id).status, 'done');
+  assert.ok(!decisions.closeLinkedQuestions({ config }).some(x => x.id === q.id), 'it closed with its item, unanswered');
+  const told = open()?.link.held;
+  assert.ok(told, 'the manager was not told it stays open');
+  decisions.closeLinkedQuestions({ config });
+  assert.equal(open().link.held, told, 'told twice');
+  assert.ok(questionOf(q), 'its card left');
+  // Opened again by hand, then done by hand: the manager's own decision, and the question closes as before.
+  updateItem(item.id, { status: 'in_progress' });
+  updateItem(item.id, { status: 'done' });
+  assert.ok(decisions.closeLinkedQuestions({ config }).some(x => x.id === q.id), 'done by hand, its question stayed open');
+  archiveItem(item.id);
 });
 
 test('a question linked to an item waiting for the owner has no second notice of it', () => {
