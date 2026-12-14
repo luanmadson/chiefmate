@@ -2,7 +2,8 @@
 // An item linked to a run follows it: queued, in progress, then done (or waiting for the owner, with a pull request
 // to approve), or back to "to do" when the run fails or is canceled. Work discarded (its pull request closed without a
 // merge) sends the item back to the owner's decision. An item linked to a pull request with no run (its "pr", as a live
-// session links the item whose work it put there) is done once that pull request is merged (followCitedPrs).
+// session links the item whose work it put there) is done once that pull request is merged after the link
+// (followCitedPrs).
 // Proposals: the crew proposes items (proposed), the manager triages them (triaged: waiting for the owner's decision,
 // with a recommendation), and the owner decides: "do" (approved: it becomes a task for its agent, one per project at a
 // time, in the owner's order), "later" (future) or "discard" (discarded, with a reason; it can come back).
@@ -306,17 +307,23 @@ export function citedPrKeys(item, config = loadConfig(), runOf = readRun) {
 }
 
 const CARRIED = ['in_progress', 'queued', 'waiting_owner']; // an item whose work a pull request it names may carry
+// Whether time a (a merge) came after time b (a link), both known: never a guess.
+const later = (a, b) => Boolean(a && b) && Date.parse(a) > Date.parse(b);
 
 /**
  * The board items that follow pull requests by themselves (citedPrKeys) follow them, as a run's item follows its run.
- * One linked to its own ("pr", no run) is done once that one is merged, whatever its open status and whenever it was
- * merged: the link says the pull request carries its work (CH-873: an item done in a live session's pull request stayed
- * "to do", and the next session's opening offered it as work not started). One that only names them in its text: an
- * item under way (CARRIED) is done once every one it names is merged or closed and one was merged after the item was
- * written (not a follow-up of work merged before); any other keeps its status (the pull request may be one it waits
- * for). One closed without merging, and one with a run of its own (it follows its run: syncRun), keep their status. Each
- * outcome is noted on the item ("pr_outcomes": { key: { url, state, at, seen } }, shown on the board) and told once: to
- * the manager, and to the project's open sessions. answers: GitHub's states now, by key (Map of { url, state, at }).
+ * One linked to its own ("pr", no run) is done once that one is merged after the link ("pr_linked"), whatever its open
+ * status: the link says the pull request carries its work (CH-873: an item done in a live session's pull request stayed
+ * "to do", and the next session's opening offered it as work not started). One merged before the link, or linked before
+ * the link's time was kept, is a reference: the item keeps its status and the manager hears of it (CH-878: an item still
+ * under way, linked to a part of its work merged two minutes earlier, closed, and the owner's question about it with it).
+ * One that only names them in its text: an item under way (CARRIED) is done once every one it names is merged or closed
+ * and one was merged after the item was written (not a follow-up of work merged before); any other keeps its status (the
+ * pull request may be one it waits for). One closed without merging, and one with a run of its own (it follows its run:
+ * syncRun), keep their status. One done here is marked ("done_by_pr", when): a question to the owner about it, still
+ * unanswered, stays open (closeLinkedQuestions in src/decisions.mjs). Each outcome is noted on the item ("pr_outcomes":
+ * { key: { url, state, at, seen } }, shown on the board) and told once: to the manager, and to the project's open
+ * sessions. answers: GitHub's states now, by key (Map of { url, state, at }, "at" when it was merged or closed).
  * Returns the items changed.
  */
 export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun } = {}) {
@@ -324,16 +331,18 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
   const told = [];
   for (const item of board.items) {
     const keys = citedPrKeys(item, config, runOf);
-    const linked = item.pr ? keys[0] ?? null : null; // its own: the one that carries its work
+    const linked = item.pr ? keys[0] ?? null : null; // its own
     const known = { ...item.pr_outcomes };
     const fresh = keys.filter(k => ['merged', 'closed'].includes(answers.get(k)?.state) && known[k]?.state !== answers.get(k).state);
     if (!fresh.length) continue;
     for (const k of fresh) known[k] = { url: answers.get(k).url, state: answers.get(k).state, at: answers.get(k).at ?? null, seen: now() };
     const before = { ...item };
-    const merged = keys.filter(k => known[k]?.state === 'merged' && (k === linked || !(known[k].at && item.created && known[k].at < item.created))).map(k => known[k]);
+    // Its own carries its work when merged after it was linked; merged before, it is a reference.
+    const carries = k => k === linked && known[k]?.state === 'merged' && later(known[k].at, item.pr_linked);
+    const merged = keys.filter(k => known[k]?.state === 'merged' && (carries(k) || !(known[k].at && item.created && known[k].at < item.created))).map(k => known[k]);
     item.pr_outcomes = known;
-    const done = !item.run && (linked ? known[linked]?.state === 'merged' : keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status));
-    if (done) Object.assign(item, { status: 'done', pr: linked ? known[linked].url : merged[0].url });
+    const done = !item.run && (linked ? carries(linked) : keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status));
+    if (done) Object.assign(item, { status: 'done', pr: linked ? known[linked].url : merged[0].url, done_by_pr: now() });
     item.updated = now();
     told.push({ before, item, fresh: fresh.map(k => known[k]), merged: merged.filter(o => fresh.some(f => f.url === o.url)) });
   }
@@ -348,9 +357,13 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
       reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: ${before.pr ? 'its pull request' : 'the pull request it names'}, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config, project: item.project });
     } else if (merged.length) {
       // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work. With a run of
-      // its own, the item follows that run.
+      // its own, the item follows that run. Its own, merged before the link: a reference, not all of its work.
       const why = item.run ? ` (it follows its run, ${item.run})` : '';
-      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}. Its status stays as it was${why}: see whether it is done.`, { routine: true, config, project: item.project });
+      const when = o => (!before.pr_linked ? 'with no time of the link on record' : o.at ? 'before the link' : 'at a time GitHub did not give');
+      const named = before.pr && !item.run
+        ? `is linked to ${merged.map(o => `${o.url}, merged on GitHub${on(o)}, ${when(o)}`).join('; ')}: a reference, not its work`
+        : `names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}`;
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) ${named}. Its status stays as it was${why}: see whether it is done.`, { routine: true, config, project: item.project });
     }
     if (closed.length) {
       reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${closed.map(o => `${o.url}, closed on GitHub without merging${on(o)}`).join('; ')}. Its status stays as it was: see whether it still applies (update it, discard it or link it to the pull request that carries the work).`, { routine: true, config, project: item.project });
@@ -515,16 +528,26 @@ function applyFields(item, fields, by = null, items = []) {
     }
     if (status === 'discarded' && item.status !== 'discarded') item.discarded_at = now();
     if (status !== 'discarded') item.discarded_at = null;
+    // A new status given by hand is a new decision: what a pull request's merge closed by itself no longer stands.
+    if (status !== item.status) delete item.done_by_pr;
     item.status = status;
   }
+  // Its own pull request, with when it was linked ("pr_linked"): one merged after the link carries its work, one merged
+  // before is a reference (followCitedPrs). Only a new address counts: the app's edit form sends the same one at every save.
   if (has('pr')) {
-    const pr = String(fields.pr).trim();
-    item.pr = !pr ? null : /^\d+$/.test(pr) ? `#${pr}` : pr.slice(0, 300);
+    const text = String(fields.pr).trim();
+    const pr = !text ? null : /^\d+$/.test(text) ? `#${text}` : text.slice(0, 300);
+    if (pr !== item.pr) {
+      item.pr = pr;
+      if (pr) item.pr_linked = now();
+      else delete item.pr_linked;
+    }
   }
   if (has('run')) {
     const id = String(fields.run).trim();
     if (!id) Object.assign(item, { run: null, run_status: null });
     else if (id !== item.run) {
+      delete item.done_by_pr;
       // Only a new link counts: the same run again, as the app's edit form sends it, changes nothing.
       if (!RUN_ID.test(id)) throw new Error(`Invalid run id "${id}".`);
       const run = readRun(id);

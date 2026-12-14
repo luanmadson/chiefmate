@@ -4,7 +4,8 @@
 // project beside its number ("PR #34 of Chiefmate").
 // An open pull request of the owner's that is no run's has its card too (src/openprs.mjs): Approve merges the commit the
 // card showed, Discard closes it. The manager can list, edit and close its open questions (cli.mjs ask-owner list, edit,
-// close); one linked to a board item, a run or a pull request closes by itself once that is settled. A question's card
+// close); one linked to a board item, a run or a pull request closes by itself once that is settled, except one whose
+// item a pull request's merge closed by itself, still unanswered: it stays open, and the manager hears. A question's card
 // says what changed since it was asked; a click on one drawn before an edit is refused (its revision, "rev").
 // What only the owner can do (resume a paused run, sign in, use a reset...) is a card too, with the app's own buttons for
 // it (src/actions.mjs); what the manager asks them to do outside the app is a question with "I did it" (--todo).
@@ -260,19 +261,41 @@ const runState = r => (r.merged ? 'merged' : r.discarded ? 'discarded' : r.statu
 /** The addresses the open questions follow (src/openprs.mjs reads their state). */
 export const linkedPrs = () => openQuestions().map(q => q.link?.pr).filter(Boolean);
 
-/** The questions whose item, run or pull request is settled now close, each on record and told to the manager. Returns them. */
+/**
+ * The questions whose item, run or pull request is settled now close, each on record and told to the manager. One whose
+ * item a pull request's merge closed by itself ("done_by_pr", followCitedPrs in src/planning.mjs), with nothing else it is
+ * about settled, stays open: the owner's answer may still be needed (CH-878: an item closed on a part of its work, and the
+ * owner's question about it with it, unanswered); the manager hears of it once ("held" on its link). Returns the ones closed.
+ */
 export function closeLinkedQuestions({ config = loadConfig(), items = null, runs = null } = {}) {
   const linked = openQuestions().filter(q => q.link);
   if (!linked.length) return [];
   items ??= planItems();
   const closed = [];
+  const held = [];
   for (const q of linked) {
-    const settled = linkStands(q.link, { items, runs }).find(x => x.settled);
-    if (!settled) continue;
+    const item = q.link.plan != null ? items.find(i => i.id === q.link.plan) : null;
+    const byPr = Boolean(item && !item.archived && item.status === 'done' && item.done_by_pr);
+    const settled = linkStands(q.link, { items, runs }).find(x => x.settled && !(byPr && x.of === 'plan'));
+    if (!settled) {
+      if (byPr && !q.link.held) held.push({ q, item });
+      continue;
+    }
     const done = markClosed(q.id, { by: 'chiefmate', reason: settled.settled });
     recordClose(done, { by: 'chiefmate', via: 'auto' }, config);
     reportEvent('question_closed', `Your question #${q.id} "${clip(q.question, 120)}" to the owner closed by itself: ${settled.name} is ${settled.state}. Nothing to do.`, { routine: true, config });
     closed.push(done);
+  }
+  if (held.length) {
+    const questions = readQuestions();
+    for (const { q } of held) {
+      const x = questions.find(y => y.id === q.id);
+      if (x?.link) x.link.held = now();
+    }
+    saveQuestions(questions);
+    for (const { q, item } of held) {
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) closed by itself on the merge of ${item.pr}, and your question #${q.id} "${clip(q.question, 120)}" to the owner about it is still unanswered: it stays open. If it no longer applies, close it (ask-owner close ${q.id} --reason "<why>"); if the item is not done, open it again (plan set ${item.id} --status <its status>).`, { routine: true, config, project: item.project });
+    }
   }
   return closed;
 }
