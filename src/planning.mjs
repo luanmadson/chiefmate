@@ -1,7 +1,8 @@
 // The owner's planning board: items by project, with a priority and a status, kept in data/plan.json.
 // An item linked to a run follows it: queued, in progress, then done (or waiting for the owner, with a pull request
 // to approve), or back to "to do" when the run fails or is canceled. Work discarded (its pull request closed without a
-// merge) sends the item back to the owner's decision.
+// merge) sends the item back to the owner's decision. An item linked to a pull request with no run (its "pr", as a live
+// session links the item whose work it put there) is done once that pull request is merged (followCitedPrs).
 // Proposals: the crew proposes items (proposed), the manager triages them (triaged: waiting for the owner's decision,
 // with a recommendation), and the owner decides: "do" (approved: it becomes a task for its agent, one per project at a
 // time, in the owner's order), "later" (future) or "discard" (discarded, with a reason; it can come back).
@@ -18,7 +19,7 @@ import { t } from './i18n.mjs';
 import { matterKey, matterName, parseItemRef, projectCodes, sameMatter, taskRef } from './matters.mjs';
 import { reportEvent } from './news.mjs';
 import { citesOf } from './prcites.mjs';
-import { repoOf } from './pushes.mjs';
+import { githubRepo } from './pushes.mjs';
 import { itemChanged, prSettled } from './sessionnews.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { parseTool } from './tools.mjs';
@@ -274,43 +275,65 @@ export function settleWaitingItems(ids, outcome, pr = null) {
 }
 
 /**
- * The pull requests an open board item names only in its title or description ("PR #263", its address: src/prcites.mjs),
- * as keys "owner/name#n" of its project's repository: none when it has a "pr" of its own or its run has one (those follow
- * their pull request already), or when its project is not on GitHub.
+ * An item's own "pr" as a key "owner/name#n" (lowercase, as src/openprs.mjs keys them): "#12" or "12" is of its
+ * project's repository ("repo", '' when it is not on GitHub); an address or "owner/name#12", of its own. Null otherwise.
+ */
+function ownPrKey(pr, repo) {
+  const text = String(pr ?? '').trim();
+  const number = /^#?(\d+)$/.exec(text)?.[1];
+  if (number) return repo ? `${repo}#${Number(number)}` : null;
+  const m = /^(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]+)(?:#|\/pull\/)(\d+)(?:[/?#].*)?$/i.exec(text);
+  return m ? `${m[1].toLowerCase()}#${Number(m[2])}` : null;
+}
+
+/**
+ * The pull requests an open board item follows by itself, as keys "owner/name#n": its own "pr" when no run of its has
+ * one (linked by hand, or by a live session that put the item's work in it: src/worknow.mjs), else the ones it names
+ * only in its title or description ("PR #263", its address: src/prcites.mjs), of its project's repository. None when its
+ * run has a pull request (the item follows that run), nor named ones when its project is not on GitHub. A project whose
+ * runs deliver on a local branch counts when its repository is on GitHub: its branches go there as pull requests.
  */
 export function citedPrKeys(item, config = loadConfig(), runOf = readRun) {
-  if (!item || item.archived || CLOSED.includes(item.status) || item.pr) return [];
-  const project = config.projects?.[item.project];
-  const repo = typeof project?.repository === 'string' && project.deliver !== 'local' ? repoOf(project.repository) : '';
-  if (!/^[\w-]+\/[\w.-]+$/.test(repo)) return [];
+  if (!item || item.archived || CLOSED.includes(item.status)) return [];
   if (item.run && runOf(item.run)?.pullRequest) return [];
+  const repo = githubRepo(config.projects?.[item.project]) ?? '';
+  if (item.pr) {
+    const own = ownPrKey(item.pr, repo);
+    return own ? [own] : [];
+  }
+  if (!repo) return [];
   return citesOf(`${item.title ?? ''}\n${item.description ?? ''}`, repo).prs.map(n => `${repo}#${n}`);
 }
 
 const CARRIED = ['in_progress', 'queued', 'waiting_owner']; // an item whose work a pull request it names may carry
 
 /**
- * The board items that name pull requests only in their text (citedPrKeys) follow them, as a run's item follows its run:
- * an item under way (CARRIED) is done once every one it names is merged or closed and one was merged after the item was
+ * The board items that follow pull requests by themselves (citedPrKeys) follow them, as a run's item follows its run.
+ * One linked to its own ("pr", no run) is done once that one is merged, whatever its open status and whenever it was
+ * merged: the link says the pull request carries its work (CH-873: an item done in a live session's pull request stayed
+ * "to do", and the next session's opening offered it as work not started). One that only names them in its text: an
+ * item under way (CARRIED) is done once every one it names is merged or closed and one was merged after the item was
  * written (not a follow-up of work merged before); any other keeps its status (the pull request may be one it waits
- * for), and so do one closed without merging and one with a run of its own (it follows its run: syncRun). Each
- * outcome is noted on the
- * item ("pr_outcomes": { key: { url, state, at, seen } }, shown on the board) and told once: to the manager, and to the
- * project's open sessions. answers: GitHub's states now, by key (Map of { url, state, at }). Returns the items changed.
+ * for). One closed without merging, and one with a run of its own (it follows its run: syncRun), keep their status. Each
+ * outcome is noted on the item ("pr_outcomes": { key: { url, state, at, seen } }, shown on the board) and told once: to
+ * the manager, and to the project's open sessions. answers: GitHub's states now, by key (Map of { url, state, at }).
+ * Returns the items changed.
  */
 export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun } = {}) {
   const board = readBoard();
   const told = [];
   for (const item of board.items) {
     const keys = citedPrKeys(item, config, runOf);
+    const linked = item.pr ? keys[0] ?? null : null; // its own: the one that carries its work
     const known = { ...item.pr_outcomes };
     const fresh = keys.filter(k => ['merged', 'closed'].includes(answers.get(k)?.state) && known[k]?.state !== answers.get(k).state);
     if (!fresh.length) continue;
     for (const k of fresh) known[k] = { url: answers.get(k).url, state: answers.get(k).state, at: answers.get(k).at ?? null, seen: now() };
     const before = { ...item };
-    const merged = keys.map(k => known[k]).filter(o => o?.state === 'merged' && !(o.at && item.created && o.at < item.created));
+    const merged = keys.filter(k => known[k]?.state === 'merged' && (k === linked || !(known[k].at && item.created && known[k].at < item.created))).map(k => known[k]);
     item.pr_outcomes = known;
-    if (keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status) && !item.run) Object.assign(item, { status: 'done', pr: merged[0].url });
+    const done = !item.run && (linked ? known[linked]?.state === 'merged' : keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status));
+    if (done) Object.assign(item, { status: 'done', pr: linked ? known[linked].url : merged[0].url });
     item.updated = now();
     told.push({ before, item, fresh: fresh.map(k => known[k]), merged: merged.filter(o => fresh.some(f => f.url === o.url)) });
   }
@@ -322,7 +345,7 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
     for (const o of fresh) prSettled(item.project, { url: o.url }, o.state);
     if (item.status === 'done') {
       itemChanged(before, item, 'outside');
-      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: the pull request it names, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config, project: item.project });
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: ${before.pr ? 'its pull request' : 'the pull request it names'}, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config, project: item.project });
     } else if (merged.length) {
       // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work. With a run of
       // its own, the item follows that run.

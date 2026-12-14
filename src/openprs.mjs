@@ -3,8 +3,9 @@
 // the state's way. Only a project's on GitHub whose work the owner merges, and only the owner's own: opened by the
 // account gh is signed in to, from a branch of the same repository, not a draft, and no run's (ownPr in src/merge.mjs).
 // The last reading stays on disk (data/open-prs.json): a failure of gh or a restart keeps the cards as they were. Merged
-// or closed anywhere, a card leaves by itself and the board items waiting with that address settle; the board items that
-// name a pull request only in their text ("PR #263", any one's) follow it too, at each reading (followNamedPrs). The manager hears
+// or closed anywhere, a card leaves by itself and the board items waiting with that address settle; the board items
+// linked to a pull request with no run (their "pr", any project's on GitHub, someone else's repository too) and those that
+// name one only in their text ("PR #263", any one's) follow it too, at each reading (followNamedPrs). The manager hears
 // once of each new one and can write its card ("cli.mjs merge --pr <ref> --recommend ..."), without merging.
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
@@ -251,7 +252,8 @@ const namedMissing = new Set(); // keys GitHub says don't exist: not asked again
 const MISSING = /could not resolve to a pullrequest|no pull requests? found|not found/i;
 
 /**
- * The board items that name pull requests only in their text (citedPrKeys in src/planning.mjs) follow them: the states of
+ * The board items that follow pull requests by themselves, linked to one with no run or naming them only in their text
+ * (citedPrKeys in src/planning.mjs), follow them: the states of
  * the ones not settled yet on the item are asked (at most NAMED_MAX per reading; one this file already knows merged or
  * closed is not asked), then followCitedPrs settles the items. Only reads GitHub.
  */

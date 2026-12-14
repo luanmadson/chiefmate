@@ -323,3 +323,14 @@ test("on Claude Code the agent's rules go in the standing instructions, kept pas
   const gone = work.workStanding(config, { ...session, member: 'nobody', memberName: 'Ana' });
   assert.ok(gone.includes('Project note: the site is green.') && !gone.includes('PDFS:'), gone.slice(0, 300));
 });
+
+test('a project on GitHub: the session links the board item whose work goes into a pull request; a local folder or a push by card, no such rule (CH-873)', () => {
+  const { key, config } = project();
+  const rule = /link them at once: node \S*src\/cli\.mjs plan set <item> --pr <its address>\. The item closes by itself once that pull request is merged/;
+  const standing = () => work.workStanding(config, work.workProfile(config, key));
+  assert.doesNotMatch(standing(), rule, 'a project with no repository on GitHub got the rule');
+  Object.assign(config.projects[key], { repository: 'https://github.com/acme/site', deliver: 'local', merge_by_owner: false });
+  assert.match(standing(), rule, 'a project on GitHub whose runs deliver locally has no rule to link the item');
+  config.projects[key].main_push = 'card';
+  assert.doesNotMatch(standing(), rule, 'a project with no pull requests got the rule');
+});

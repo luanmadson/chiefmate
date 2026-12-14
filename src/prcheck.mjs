@@ -6,8 +6,10 @@
 // src/prcites.mjs), so the opening marks what changed since. All are asked at once and the whole reading is capped at
 // GITHUB_WAIT: what GitHub didn't answer in time keeps what was on record, and the text says so (mattersText in
 // src/charge.mjs). A run's pull request merged or closed outside settles the run as src/attention.mjs does
-// (settleRunOutside); one with no run settles as src/openprs.mjs does (settlePr); a board item that names one only in its
-// text follows it (followCitedPrs in src/planning.mjs). The latest reading of each project stays in memory (githubFacts)
+// (settleRunOutside); one with no run settles as src/openprs.mjs does (settlePr); a board item linked to one with no run
+// (its "pr") or that names one only in its text follows it (followCitedPrs in src/planning.mjs). A project whose runs
+// deliver on a local branch counts too when its repository is on GitHub: its branches go there as pull requests (sent
+// from a card, src/localpr.mjs, or by a live session). The latest reading of each project stays in memory (githubFacts)
 // for the later turns, read again in the background at most every REFRESH.
 import { repoOf } from './pushes.mjs';
 import { citedPrKeys, followCitedPrs, planItems } from './planning.mjs';
@@ -29,15 +31,19 @@ export const githubFacts = projectId => facts.get(projectId) ?? null;
 /** Forgets the readings (tests). */
 export const forgetGithub = () => facts.clear();
 
-/** Whether a project's pull requests are on GitHub: it names a repository "owner/name" and doesn't deliver locally. */
+/**
+ * Whether a project's pull requests are on GitHub: it names a repository "owner/name" there, whether its runs deliver
+ * by pull request or on a local branch (one sent later is a pull request there too). A local folder is not.
+ */
 export function onGithub(project) {
-  return typeof project?.repository === 'string' && project.deliver !== 'local' && /^[\w-]+\/[\w.-]+$/.test(repoOf(project.repository));
+  return typeof project?.repository === 'string' && /^[\w-]+\/[\w.-]+$/.test(repoOf(project.repository));
 }
 
 /**
  * The pull requests a project's opening checks, at most PR_MAX, the deliveries first and the ones only named in old
  * texts last: [{ url, key, title, run, items (board items with it as their "pr" or their run's), follows (board items
- * naming it only in their text: citedPrKeys), cited (named in the opening's old texts), record (what Chiefmate's records
+ * that follow it by themselves, linked to it with no run's or naming it only in their text: citedPrKeys), cited (named
+ * in the opening's old texts), record (what Chiefmate's records
  * say: "open", "merged", "closed" or null), since (the record's time) }].
  * prRef: merge.mjs's; open: the owner's open pull requests with no run (openPrs in src/openprs.mjs); recordOf(key): the
  * last state src/openprs.mjs read of one (prState); cited: the numbers the opening's old texts name (citesOf).
@@ -73,11 +79,12 @@ export function prsToCheck(config, projectId, { runs = listRuns(), items = planI
   }
   for (const p of open.filter(x => x.project === projectId)) add(p.url, { title: p.title, items: p.items ?? [], record: 'open', since: p.found ?? p.opened });
   const byId = new Map(mine.map(r => [r.id, r]));
+  const own = id => byId.get(id) ?? null;
   for (const i of items.filter(x => ours(x.project) && !x.archived && !['done', 'discarded'].includes(x.status))) {
     const run = i.run ? byId.get(i.run) : null;
-    if (i.pr) add(i.pr, { title: i.title, items: [i.id], record: run?.merged ? 'merged' : null, since: i.updated });
+    if (i.pr) add(i.pr, { title: i.title, items: [i.id], follows: citedPrKeys(i, config, own).length ? [i.id] : [], record: run?.merged ? 'merged' : null, since: i.updated });
     else if (run?.pullRequest && !run.merged && !run.discarded) add(run.pullRequest, { url: run.pullRequest, title: run.title, run: run.id, items: [i.id], record: 'open', since: run.ended ?? run.updated });
-    else for (const key of citedPrKeys(i, config, id => byId.get(id) ?? null)) add(key, { follows: [i.id], record: null, since: i.updated });
+    else for (const key of citedPrKeys(i, config, own)) add(key, { follows: [i.id], record: null, since: i.updated });
   }
   for (const n of cited) add(`${repo}#${n}`, { cited: true });
   return [...found.values()].slice(0, PR_MAX);
