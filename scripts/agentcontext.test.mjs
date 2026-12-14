@@ -1,6 +1,6 @@
 // Tests of the Context section (src/agentcontext.mjs, ui/agentcontext.js): each agent's rules in force in the order they
 // reach it, each layer with where it comes from and its latest change, new or not; the size counted in every answer (the
-// manager's notes left out); each agent's count of new changes as the history below it counts them; and the section's
+// manager's notes and the instructions for live sessions only left out); each agent's count of new changes as the history below it counts them; and the section's
 // address, groups and words in the app. Made-up settings and changes; the agents' base texts are the repository's; the
 // rest in its own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
@@ -117,6 +117,20 @@ test('the manager\'s notes are shown with its rules but left out of its size: th
   assert.ok(notes.tokens > 1000);
   const { agents } = agentContext({ config: settings(), changes: changes() });
   assert.equal(agents[0].tokens, every, 'the list gives the same size');
+});
+
+test('instructions for live sessions only are shown with the agent\'s rules, on its project\'s members too, but left out of its size (CH-771)', () => {
+  const config = settings();
+  config.crew.writer.live_instructions = 'Fetch first when working live. '.repeat(40);
+  const view = agentContext({ agent: 'writer', config, changes: changes() });
+  const live = view.layers.find(l => l.key === 'live');
+  assert.ok(live, 'not shown');
+  assert.deepEqual([live.category, live.source], ['settings', 'crew.writer.live_instructions']);
+  assert.match(live.label, /live sessions/);
+  assert.equal(view.agent.tokens, view.layers.filter(l => l.key !== 'live').reduce((sum, l) => sum + l.tokens, 0), 'counted in its size');
+  const member = agentContext({ config, changes: changes() }).agents.find(a => a.key === `writer@${site}`);
+  assert.ok(member, 'the project\'s member is listed');
+  assert.ok(agentContext({ agent: member.key, config, changes: changes() }).layers.some(l => l.key === 'live' && l.source === 'crew.writer.live_instructions'), 'the project\'s member does not show its base\'s');
 });
 
 test('the section\'s address opens an agent by its key, and gives the history\'s filter of it', () => {

@@ -2,7 +2,8 @@
 // still reads the old ones, the member checked against the project's active crew, the first message naming the member
 // chosen with its own instructions and memory, one session per project (the { switch } question, and the old one ended
 // with its summary on the owner's yes), a member at work on a task routed to that task's conversation, the memory the
-// agent returns kept, and the list of agents the app offers. A stand-in Claude Code answers the turns. Everything is made
+// agent returns kept, the list of agents the app offers, and the instructions for live sessions only, never a step's
+// (CH-771). A stand-in Claude Code answers the turns. Everything is made
 // up, in its own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -52,7 +53,7 @@ process.env.CHIEFMATE_CLAUDE = fake;
 const work = await import('../src/worknow.mjs');
 const sessions = await import('../src/sessions.mjs');
 const { agentKey, readAgentMemory, saveAgentMemory } = await import('../src/agents.mjs');
-const { loadConfig } = await import('../src/config.mjs');
+const { loadConfig, projectCrew, redactConfig } = await import('../src/config.mjs');
 
 after(async () => {
   // a stand-in still ending its turn keeps its folder busy for a moment
@@ -322,6 +323,24 @@ test("on Claude Code the agent's rules go in the standing instructions, kept pas
   // A member gone from the crew: the project's rules still, with no error.
   const gone = work.workStanding(config, { ...session, member: 'nobody', memberName: 'Ana' });
   assert.ok(gone.includes('Project note: the site is green.') && !gone.includes('PDFS:'), gone.slice(0, 300));
+});
+
+test('instructions for live sessions only reach "Work now", on Claude Code and on Codex, never a step; the redacted copy drops them (CH-771)', () => {
+  const { key, config } = project();
+  config.crew.generalist = { extra_instructions: 'EVERYWHERE: write plainly.', live_instructions: 'LIVE ONLY: fetch first, then say what is behind, {{owner}}.' };
+  const standing = work.workStanding(config, work.workProfile(config, key, 'claude', [], 'generalist'));
+  assert.match(standing, /## Your instructions for live sessions\n[^\n]*Your steps in Chiefmate's runs don't get them\.\n\nLIVE ONLY: fetch first, then say what is behind, Mira\./);
+  assert.ok(standing.includes('EVERYWHERE: write plainly.'));
+  const codex = work.workContext(config, key, work.workProfile(config, key, 'codex', [], 'generalist'), { dir: clone, copy: false, crew: [] });
+  assert.ok(codex.includes('LIVE ONLY: fetch first'), "missing from Codex's first message");
+  // A step sends the member's instructions (src/runs.mjs): with the rules for everywhere, without the live ones.
+  const teo = projectCrew(config, key).generalist;
+  assert.ok(teo.instructions.includes('EVERYWHERE: write plainly.'));
+  assert.ok(!teo.instructions.includes('LIVE ONLY') && !JSON.stringify(teo.instructionParts).includes('LIVE ONLY'), "a step's instructions carry the live ones");
+  // Another member, on another base: none.
+  const lia = work.workStanding(config, work.workProfile(config, key, 'claude', [], 'designer'));
+  assert.ok(!lia.includes('LIVE ONLY') && !lia.includes('## Your instructions for live sessions'));
+  assert.equal(redactConfig(config).crew.generalist.live_instructions, '[removed from this copy]');
 });
 
 test('a project on GitHub: the session links the board item whose work goes into a pull request; a local folder or a push by card, no such rule (CH-873)', () => {

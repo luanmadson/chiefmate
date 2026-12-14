@@ -143,8 +143,9 @@ const missionText = m => [
  * Every instruction text of the settings, by where it is: Map(source -> { text, kind, scope }). Only the texts with
  * something written; one emptied leaves the map. Sources: projects.<id>.notes, projects.<id>.agent_notes.<member>,
  * projects.<id>.crew.<member>.extra_instructions, projects.<id>.lead.extra_instructions, projects.<id>.playbook,
- * projects.<id>.prompt_block|prompt_modules|prompt_exclude, crew.<member>.extra_instructions, agents.<id>.instructions
- * and missions.<id> (its description and steps).
+ * projects.<id>.prompt_block|prompt_modules|prompt_exclude, crew.<member>.extra_instructions,
+ * crew.<member>.live_instructions (its live sessions only), agents.<id>.instructions and missions.<id> (its description
+ * and steps).
  */
 export function instructionTexts(config) {
   const out = new Map();
@@ -161,7 +162,10 @@ export function instructionTexts(config) {
     put(`projects.${id}.playbook`, 'playbook', { project: id }, p.playbook);
     for (const key of ['prompt_block', 'prompt_modules', 'prompt_exclude']) put(`projects.${id}.${key}`, 'blocks', { project: id }, p[key]);
   }
-  for (const [m, c] of Object.entries(config?.crew ?? {})) put(`crew.${m}.extra_instructions`, 'extra', { agent: m }, c?.extra_instructions);
+  for (const [m, c] of Object.entries(config?.crew ?? {})) {
+    put(`crew.${m}.extra_instructions`, 'extra', { agent: m }, c?.extra_instructions);
+    put(`crew.${m}.live_instructions`, 'live', { agent: m }, c?.live_instructions);
+  }
   for (const [k, a] of Object.entries(config?.agents ?? {})) put(`agents.${k}.instructions`, 'agent', { agent: k }, a?.instructions);
   for (const [k, m] of Object.entries(config?.missions ?? {})) {
     const text = missionText(m);
@@ -206,6 +210,7 @@ export function sourceInfo(source) {
   if ((m = /^projects.([^.]+).playbook$/.exec(source))) return { kind: 'playbook', scope: { project: m[1] } };
   if ((m = /^projects.([^.]+).(?:prompt_block|prompt_modules|prompt_exclude)$/.exec(source))) return { kind: 'blocks', scope: { project: m[1] } };
   if ((m = /^crew.([^.]+).extra_instructions$/.exec(source))) return { kind: 'extra', scope: { agent: m[1] } };
+  if ((m = /^crew.([^.]+).live_instructions$/.exec(source))) return { kind: 'live', scope: { agent: m[1] } };
   if ((m = /^agents.([^.]+).instructions$/.exec(source))) return { kind: 'agent', scope: { agent: m[1] } };
   return null;
 }
@@ -233,6 +238,7 @@ export function labelOf(kind, scope = {}, config = {}) {
     case 'notes': return t('Notes of {project}', { project });
     case 'agent-notes': return t("{project}'s notes for {agent}", { project, agent });
     case 'extra': return project ? t('Instructions of {agent} in {project}', { agent, project }) : t('Instructions of {agent} in every project', { agent });
+    case 'live': return t('Instructions of {agent} in live sessions', { agent });
     case 'lead': return t("Team lead's instructions in {project}", { project });
     case 'agent': return t('Own instructions of {agent}', { agent });
     case 'mission': return t('Steps of the mission {mission}', { mission: config?.missions?.[scope.mission]?.name ?? scope.mission });

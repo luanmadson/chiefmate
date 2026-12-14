@@ -107,19 +107,24 @@ test('the sources: notes, crews, team leads, the agents, missions, the base text
       shop: { name: 'Shop', notes: 'N', agent_notes: { writer: 'W' }, crew: [{ id: 'editor', agent: 'writer', extra_instructions: 'E' }, 'designer'], lead: { extra_instructions: 'L' }, playbook: 'docs/playbook.md', prompt_modules: ['Board', 'Site'] },
       blog: { crew: { critic: { extra_instructions: 'C' } } },
     },
-    crew: { manager: { extra_instructions: 'M' } },
+    crew: { manager: { extra_instructions: 'M' }, writer: { live_instructions: 'Live only.' } },
     agents: { leo: { name: 'Leo', base: 'writer', instructions: 'Own words.' } },
     missions: { weekly: { name: 'Weekly', project: 'shop', description: 'Every week.', steps: [{ agent: 'writer', part: 'Write.' }, { agent: 'curator', part: 'Check.' }], review: { part: 'Review.' } } },
   };
   const texts = ins.instructionTexts(config);
   assert.deepEqual([...texts.keys()].sort(), [
-    'agents.leo.instructions', 'crew.manager.extra_instructions', 'missions.weekly', 'projects.blog.crew.critic.extra_instructions',
+    'agents.leo.instructions', 'crew.manager.extra_instructions', 'crew.writer.live_instructions', 'missions.weekly', 'projects.blog.crew.critic.extra_instructions',
     'projects.shop.agent_notes.writer', 'projects.shop.crew.editor.extra_instructions', 'projects.shop.lead.extra_instructions',
     'projects.shop.notes', 'projects.shop.playbook', 'projects.shop.prompt_modules',
   ]);
   assert.equal(texts.get('missions.weekly').text, 'Every week.\n\n- writer: Write.\n- curator: Check.\n- review (manager): Review.');
   assert.deepEqual(texts.get('missions.weekly').scope, { mission: 'weekly', project: 'shop' });
   assert.equal(texts.get('projects.shop.prompt_modules').text, 'Board\nSite');
+  // Its instructions for live sessions only (CH-771): a kind of their own, named apart from the ones in every project.
+  assert.deepEqual(ins.sourceInfo('crew.writer.live_instructions'), { kind: 'live', scope: { agent: 'writer' } });
+  assert.deepEqual(texts.get('crew.writer.live_instructions'), { text: 'Live only.', kind: 'live', scope: { agent: 'writer' } });
+  assert.notEqual(ins.labelOf('live', { agent: 'writer' }, config), ins.labelOf('extra', { agent: 'writer' }, config));
+  assert.match(ins.labelOf('live', { agent: 'writer' }, config), /live sessions/);
   const f = files();
   writeFileSync(path.join(f.agents, 'writer.md'), '---\nname: Writer\n---\r\nWrite well.\r\n');
   writeFileSync(f.builder, '# Blocks');

@@ -164,7 +164,8 @@ export class AgentContext {
     const { t, esc } = this.ui;
     const when = l.last?.at ? [t('changed {when}', { when: this.ui.relative(l.last.at) }), byWords(l.last, { t, agentName: id => this.ui.agentName(id) })].filter(Boolean).join(' ') : '';
     const fresh = l.last?.new ? `<span class="rules-fresh">${esc(t('new'))}</span>` : '';
-    const note = l.key === 'notes' ? `<p class="hint">${esc(t('Not in every answer: the manager reads them when it needs to, and gets them whole when its conversation is renewed.'))}</p>` : '';
+    const note = l.key === 'notes' ? `<p class="hint">${esc(t('Not in every answer: the manager reads them when it needs to, and gets them whole when its conversation is renewed.'))}</p>`
+      : l.key === 'live' ? `<p class="hint">${esc(t('Only in its live sessions ("Work now"): its steps in the runs never get them.'))}</p>` : '';
     return `<details class="rules-layer" data-category="${esc(l.category)}" data-keep-open="${esc(`${where}:${l.source}`)}"${l.last?.new ? ' open' : ''}>
         <summary>
           <span class="rules-cat" data-category="${esc(l.category)}">${esc(categoryWord(l.category, t))}</span>
