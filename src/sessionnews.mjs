@@ -8,8 +8,11 @@
 // so an idle session never wakes up and no usage goes on it. The changes within NEWS_WINDOW_MS of the first one go
 // together, one line per run, PR or item, its latest state last. The runs are followed by their saves (onRunSaved):
 // one place for every command (the manager's, the owner's, the queue's), compared with what each run was before.
+// What waits on a pull request someone else reviews ("merge_by_owner": false) is said to wait for that review, never
+// for the owner (src/pushes.mjs othersReview).
 import { formatDateTime, t } from './i18n.mjs';
-import { onRunSaved } from './store.mjs';
+import { othersReview } from './pushes.mjs';
+import { onRunSaved, readRun } from './store.mjs';
 import { clip, now } from './util.mjs';
 
 export const NEWS_WINDOW_MS = 60_000;
@@ -31,10 +34,14 @@ function whoDid(by, owner) {
   return t('by Chiefmate');
 }
 
-/** What changed in a run between two marks, as short phrases (none when nothing a session is told of did). */
-export function runChanges(before, mark, run, owner = 'the owner') {
+/**
+ * What changed in a run between two marks, as short phrases (none when nothing a session is told of did). config: the
+ * settings, for whether its pull request waits for someone else's review rather than the owner.
+ */
+export function runChanges(before, mark, run, owner = 'the owner', config = null) {
   if (!before) return [mark.status === 'running' ? t('started') : t('new in the queue')];
   const parts = [];
+  const theirs = !!run.pullRequest && config?.projects?.[run.project]?.merge_by_owner === false;
   if (before.status !== mark.status) {
     const s = mark.status;
     if (s === 'running') parts.push(before.status === 'paused' ? t('resumed') : t('started'));
@@ -42,7 +49,11 @@ export function runChanges(before, mark, run, owner = 'the owner') {
     else if (s === 'queued') parts.push(t('back in the queue'));
     else if (s === 'failed') parts.push(run.note || run.error ? t('failed: {why}', { why: clip(run.note || run.error, 160) }) : t('failed'));
     else if (s === 'canceled') parts.push(t('canceled'));
-    else if (s === 'done' && !mark.merged) parts.push(run.pullRequest || run.delivered ? t('finished: its delivery waits for {owner}{pr}', { owner, pr: run.pullRequest ? ` (${run.pullRequest})` : '' }) : t('finished'));
+    else if (s === 'done' && !mark.merged) {
+      parts.push(!(run.pullRequest || run.delivered) ? t('finished')
+        : theirs ? t('finished: its pull request waits for a third-party review ({pr})', { pr: run.pullRequest })
+          : t('finished: its delivery waits for {owner}{pr}', { owner, pr: run.pullRequest ? ` (${run.pullRequest})` : '' }));
+    }
   }
   // A delivery sent after it ended (a local one, on the owner's OK: src/localpr.mjs): its pull request opened.
   if (mark.sent && before.sent != null && mark.sent !== before.sent && before.status === mark.status) parts.push(t('sent: pull request {url} opened', { url: mark.sent }));
@@ -72,18 +83,28 @@ export function runChanges(before, mark, run, owner = 'the owner') {
 const marks = new Map(); // run id -> runMark, once started
 let deliver = null; // (project, [{ key, at, text, runs }]) -> void, given by src/sessions.mjs
 let ownerName = () => 'the owner';
+let settingsOf = () => null; // the settings, given by src/sessions.mjs: whose review a delivery waits for
+const settings = () => {
+  try {
+    return settingsOf();
+  } catch {
+    return null; // unreadable settings: the owner's words, as before
+  }
+};
 // project -> { timer, entries: Map(key -> { at, head, parts, runs }) }
 const pending = new Map();
 
 /**
  * Starts following the runs (Chiefmate's start, src/sessions.mjs startSessions): what each is now, so a later save is
- * compared with it. send(project, entries) writes the gathered lines; owner() gives the owner's name.
+ * compared with it. send(project, entries) writes the gathered lines; owner() gives the owner's name; config(), the
+ * settings.
  */
-export function startSessionNews(runs, send, owner = () => 'the owner') {
+export function startSessionNews(runs, send, owner = () => 'the owner', config = () => null) {
   marks.clear();
   for (const r of runs) marks.set(r.id, runMark(r));
   deliver = send;
   ownerName = owner;
+  settingsOf = config;
 }
 
 /** Stops following them and drops what was gathered (the tests). */
@@ -92,6 +113,7 @@ export function stopSessionNews() {
   pending.clear();
   marks.clear();
   deliver = null;
+  settingsOf = () => null;
 }
 
 /**
@@ -140,7 +162,7 @@ export function runSaved(run) {
   const mark = runMark(run);
   marks.set(run.id, mark);
   if (!run.project) return;
-  const parts = runChanges(before, mark, run, ownerName());
+  const parts = runChanges(before, mark, run, ownerName(), settings());
   if (parts.length) projectNews(run.project, `run:${run.id}`, t('Run "{title}" [{id}]', { title: clip(run.title, 100), id: run.id }), parts, { runs: [run.id] });
 }
 
@@ -152,10 +174,11 @@ const editWords = field => ({
   effort: t('effort'), area: t('area'), level: t('level'), after: t('the run it waits for'),
 }[field] ?? field);
 
-// A board item's status, in words.
-const statusWords = (status, owner) => ({
+// A board item's status, in words. theirs: it waits on a pull request someone else reviews, not for the owner.
+const statusWords = (status, owner, theirs = false) => ({
   proposed: t('proposed'), triaged: t("triaged, waiting for {owner}'s decision", { owner }), approved: t('approved'), future: t('for the future'),
-  todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), waiting_owner: t('waiting for {owner}', { owner }), done: t('done'), discarded: t('discarded'),
+  todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), done: t('done'), discarded: t('discarded'),
+  waiting_owner: theirs ? t('waiting for a third-party review') : t('waiting for {owner}', { owner }),
 }[status] ?? String(status ?? '').replace('_', ' '));
 
 /** A board item changed by a command (src/planning.mjs changePlan): its new status or its archiving, with who did it. */
@@ -164,7 +187,8 @@ export function itemChanged(before, after, by) {
   const owner = ownerName();
   const parts = [];
   if (!!after.archived !== !!before?.archived) parts.push(after.archived ? t('archived {who}', { who: whoDid(by, owner) }) : t('restored {who}', { who: whoDid(by, owner) }));
-  if (after.status !== before?.status) parts.push(t('now {status}, {who}', { status: statusWords(after.status, owner), who: whoDid(by, owner) }));
+  const theirs = after.status === 'waiting_owner' && !!othersReview(settings(), after, after.run ? readRun(after.run) : null);
+  if (after.status !== before?.status) parts.push(t('now {status}, {who}', { status: statusWords(after.status, owner, theirs), who: whoDid(by, owner) }));
   if (parts.length) projectNews(after.project, `item:${after.id}`, t('Board item #{id} "{title}"', { id: after.id, title: clip(after.title, 100) }), parts);
 }
 

@@ -979,8 +979,15 @@ async function planCommand() {
   const fields = () => Object.fromEntries(['title', 'description', 'matter', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'after', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
   // Each item by its reference ("AP-682", src/matters.mjs), its project and its matter.
   const { parseItemRef, projectCodes, projectMatters, taskRef } = await import('./matters.mjs');
-  const codes = projectCodes(loadConfig().projects);
-  const line = i => `${taskRef(i, codes).padEnd(7)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
+  const planConfig = loadConfig();
+  const codes = projectCodes(planConfig.projects);
+  // One waiting on a pull request someone else reviews says so: it waits for that review, not for the owner.
+  const { othersReview } = await import('./pushes.mjs');
+  const theirs = i => {
+    const r = i.status === 'waiting_owner' ? othersReview(planConfig, i, i.run ? readRun(i.run) : null) : null;
+    return r ? `  [waits for ${r.reviewer ? `${r.reviewer}'s` : "someone else's"} review, not for the owner]` : '';
+  };
+  const line = i => `${taskRef(i, codes).padEnd(7)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${theirs(i)}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',

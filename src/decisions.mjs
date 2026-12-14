@@ -49,7 +49,7 @@ import { notify } from './notify.mjs';
 import { mergedPrs, notePr, prKey, prState, rereadPr, settlePr } from './openprs.mjs';
 import { decideItem, itemUndoBlock, planItem, planItems, undoItemDecision } from './planning.mjs';
 import { projectCodes } from './matters.mjs';
-import { GRANT_MINUTES, logPush, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, repoOf, samePath, takeGrant } from './pushes.mjs';
+import { GRANT_MINUTES, logPush, mainCardProject, mainPushTargets, othersReview, projectReviewer, pushesFile, pushFacts, readPushes, repoOf, samePath, takeGrant } from './pushes.mjs';
 import { listRuns, readDecisionLog, readRun, readState, recordDecision, saveDecisionLog, saveRun, UNDO_GRACE_MS } from './store.mjs';
 import { localDeliveryClone, namesChiefmate, noTrace } from './workspace.mjs';
 import { clip, DATA, ensureDir, now, parseLevel, readJson, writeJson } from './util.mjs';
@@ -316,7 +316,13 @@ export function questionChanges(q, { config = loadConfig(), items = planItems(),
   const linked = (q.link ? linkStands(q.link, { items, runs }) : []).map(x => {
     const was = q.link.was?.[x.of];
     if (!was || was === x.state) return '';
-    if (x.of === 'plan') return t('Item #{number} of the board: {from} → {to}.', { number: q.link.plan, from: stateWord(was), to: stateWord(x.state) });
+    if (x.of === 'plan') {
+      // Waiting on a pull request someone else reviews (src/pushes.mjs othersReview): theirs, not the owner's.
+      const item = items.find(i => i.id === Number(q.link.plan));
+      const theirs = !!item && !!othersReview(config, { ...item, status: 'waiting_owner' }, item.run ? runs.find(r => r.id === item.run) ?? null : null);
+      const word = s => (s === 'waiting_owner' && theirs ? t('waiting for a third-party review') : stateWord(s));
+      return t('Item #{number} of the board: {from} → {to}.', { number: q.link.plan, from: word(was), to: word(x.state) });
+    }
     return x.of === 'run' ? t('Its task: {from} → {to}.', { from: stateWord(was), to: stateWord(x.state) }) : '';
   }).filter(Boolean).slice(0, 3 - said.length);
   // The project's deliveries merged since, the runs' and the pull requests that are no run's.
@@ -985,12 +991,8 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
 /** How long a pull request someone else reviews waits before its card suggests reminding the reviewer. */
 export const REMIND_AFTER = 7 * 24 * 3600_000;
 
-/** Who reviews a project's work, by its settings ("reviewer": a name, or { name }), or null. */
-export function projectReviewer(config, project) {
-  const r = config?.projects?.[project]?.reviewer;
-  const name = typeof r === 'string' ? r : typeof r === 'object' && r ? r.name : null;
-  return clip(name, 60) || null;
-}
+// Who reviews a project's work, by its settings (src/pushes.mjs, where whom a board item waits for reads it too).
+export { projectReviewer };
 
 /**
  * The state of a pull request someone else reviews, for its card, from the background reading (src/attention.mjs):

@@ -2,6 +2,7 @@
 // src/pulse.mjs): its card asks the owner nothing and is never counted, has no level, no recommendation and no Approve,
 // gives its follow-up (who reviews, how long, its state on GitHub, a reminder), has no stalled alert, settles by itself
 // once merged or closed on GitHub, and only the owner closes it. The final review writes an opinion for the reviewer.
+// Its board item waits for that review, never for the owner, wherever that is told (src/pushes.mjs othersReview).
 // A made-up GitHub: nothing reaches it. Its own data folder: CHIEFMATE_DATA when given (run twice on the same one, they
 // pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
@@ -211,4 +212,60 @@ test("the final reviews ask for an opinion for the reviewer, never for the owner
   assert.match(review, /"Opinion:", your opinion for the reviewer/);
   assert.doesNotMatch(review, /for approval|recommendation \(approve/);
   assert.match(parts({}), /goes to the owner for approval[\s\S]*your recommendation \(approve, approve with caveats, or do not approve\)/);
+});
+
+test('a board item waiting on a pull request someone else reviews waits for that review, never for the owner (CH-885)', async () => {
+  const { othersReview, withReview } = await import('../src/pushes.mjs');
+  const news = await import('../src/sessionnews.mjs');
+  const { planningLine } = await import('../src/planning.mjs');
+  const { mattersText, openMatters } = await import('../src/charge.mjs');
+  const waiting = (project, more = {}) => ({ id: next(), project, title: `Contest page ${next()}`, status: 'waiting_owner', pr: url(next()), ...more });
+  // Its pull request on GitHub, linked by a live session or its run's: that review's, with who reviews when the settings name them.
+  assert.deepEqual(othersReview(config, waiting('site')), { reviewer: null });
+  assert.deepEqual(othersReview(config, waiting('named')), { reviewer: 'Bea' });
+  const sent = delivered('site');
+  assert.deepEqual(othersReview(config, waiting('site', { pr: null, run: sent.id }), sent), { reviewer: null });
+  // The owner's: a project of theirs, a delivery not sent yet (only their OK sends it), no pull request (their action), another status.
+  assert.equal(othersReview(config, waiting('shop')), null);
+  const local = { id: `local-${next()}`, project: 'site', status: 'done', delivered: true };
+  assert.equal(othersReview(config, waiting('site', { run: local.id }), local), null);
+  assert.equal(othersReview(config, waiting('site', { pr: null })), null);
+  assert.equal(othersReview(config, waiting('site', { status: 'in_progress' })), null);
+  assert.deepEqual(withReview(waiting('site'), config).waitsReview, { reviewer: null });
+  assert.equal(withReview(waiting('shop'), config).waitsReview, undefined);
+
+  // The note in the project's live sessions, as the agent there reads it: that review, not the owner.
+  const got = [];
+  news.startSessionNews([], (project, entries) => got.push(news.newsText(entries)), () => 'Ana', () => config);
+  const theirs = waiting('site');
+  const mine = waiting('shop');
+  news.itemChanged({ ...theirs, status: 'todo' }, theirs, 'manager');
+  news.itemChanged({ ...mine, status: 'todo' }, mine, 'manager');
+  news.flushSessionNews('site');
+  news.flushSessionNews('shop');
+  news.stopSessionNews();
+  assert.match(got[0], /now waiting for a third-party review, by the manager/);
+  assert.doesNotMatch(got[0], /waiting for Ana/);
+  assert.match(got[1], /now waiting for Ana, by the manager/);
+  const ran = run => news.runChanges(news.runMark({ ...run, status: 'running' }), news.runMark(run), run, 'Ana', config);
+  assert.deepEqual(ran(sent), [`finished: its pull request waits for a third-party review (${sent.pullRequest})`]);
+  const own = delivered('shop');
+  assert.deepEqual(ran(own), [`finished: its delivery waits for Ana (${own.pullRequest})`]);
+
+  // The manager's board line, the agents' open matters, the pulse and a question's card: that review, apart from the owner's.
+  const item = addItem({ project: 'site', title: `Contest page ${next()}`, status: 'waiting_owner', pr: url(next()) }, { by: 'manager' });
+  const parts = planningLine('Ana', config).split('. ');
+  assert.ok(parts.find(p => p.startsWith("waiting for someone else's review of their pull request"))?.includes(item.title), parts.join('\n'));
+  assert.ok(!(parts.find(p => p.startsWith('waiting for Ana:')) ?? '').includes(item.title), parts.join('\n'));
+  const m = openMatters(config, 'site', { runs: [], items: [planItem(item.id)], sessions: [], github: null, hold: null });
+  assert.deepEqual(m.plan[0].waitsReview, { reviewer: null });
+  const text = mattersText(m, 'Ana');
+  assert.ok(text.includes(`#${item.id} ${item.title} (waiting for review, medium priority): next, waits for someone else's review of its pull request (merge_by_owner false), not for the owner`), text);
+  assert.doesNotMatch(text, /approve its delivery or act/);
+  const pulseOf = (id, items) => projectPulse({ projects: [{ id, name: id }], planning: { items: items.map(i => withReview(i, config)) } });
+  assert.equal(pulseOf('site', [planItem(item.id)]).boardWaiting, 0, 'Planning\'s "waits for your action here" leaves it out');
+  assert.equal(pulseOf('shop', [waiting('shop')]).boardWaiting, 1);
+  const q = { id: next(), question: 'Which name?', link: { plan: item.id, was: { plan: 'in_progress' } } };
+  const lines = decisions.questionChanges(q, { config, items: [planItem(item.id)], runs: [] });
+  assert.ok(lines.includes(`Item #${item.id} of the board: in progress → waiting for a third-party review.`), lines.join('\n'));
 });

@@ -6985,7 +6985,7 @@ function matterContext(id) {
   const yours = new Set([...needs.map(n => n.item), ...items.filter(i => i.run && runs.has(i.run)).map(i => i.id)].filter(n => n != null));
   // The proposals the manager decides (level 1): among the ideas, "With the manager", never "Waiting for your decision".
   const settled = new Set(decisionsNow().filter(c => c.item != null && managerSettles(c)).map(c => c.item));
-  const status = (i, group) => (group !== 'you' && i.status === 'triaged' && settled.has(i.id) ? [t('With the manager'), 'neutral'] : planState(i.status));
+  const status = (i, group) => (group !== 'you' && i.status === 'triaged' && settled.has(i.id) ? [t('With the manager'), 'neutral'] : planState(i.status, i));
   // Under each task's title: its status (when its group has several) and who does it; its page has its run, its pull
   // request and the rest. When it changed is the row's right column.
   const row = (i, group) => esc([showsStatus(group) ? status(i, group)[0] : '', i.agent ? agentName(i.agent, i.project) : ''].filter(Boolean).join(', '));
@@ -7058,10 +7058,10 @@ function drawTaskPage() {
     `<span class="tid">${esc(itemRef(i))}</span>`,
   ].filter(Boolean).join('<span aria-hidden="true">›</span>');
   const settled = i.status === 'triaged' && decisionsNow().some(c => c.item === i.id && managerSettles(c));
-  const [word] = settled ? [t('With the manager')] : planState(i.status);
+  const [word] = settled ? [t('With the manager')] : planState(i.status, i);
   const who = byWhom(i.proposed_by, i.project);
   const marks = [
-    stateMark(settled ? 'queue' : TASK_KINDS[i.status] ?? 'queue', word, esc),
+    stateMark(settled || i.waitsReview ? 'queue' : TASK_KINDS[i.status] ?? 'queue', word, esc),
     `<span class="mi">${i.proposed_by ? avatarHtml(i.proposed_by === 'owner' ? 'owner' : i.proposed_by, i.project, 'sm') : icon('idea')}${esc(who ? t('proposed by {who}, {when}', { who, when: relative(i.created) }) : t('opened {when}', { when: relative(i.created) }))}</span>`,
     i.level ? metaItems([['', t('level {level}', { level: i.level }), 'info']], esc) : '',
   ].join('');
@@ -7252,11 +7252,12 @@ function aboutTag(about) {
     : `<a class="msg-about lab" href="${esc(projectHash(about.project))}">${projectTile(about.project, 'sm')}${esc(name)}</a>`;
 }
 
-// An open item's next step, by its status (the same the agent in charge reads, NEXT_STEP in src/charge.mjs).
-const nextStep = status => ({
+// An open item's next step, by its status (the same the agent in charge reads, NEXT_STEP in src/charge.mjs); one
+// waiting on a pull request someone else reviews ("waitsReview"), that review.
+const nextStep = (status, item = null) => (status === 'waiting_owner' && item?.waitsReview ? t('Next: someone else reviews its pull request; it closes by itself once merged') : {
   proposed: t('Next: the manager triages it'), triaged: t('Next: you decide'), approved: t('Next: the crew takes it in its turn'), future: t('Next: nothing for now'),
   todo: t('Next: not started yet'), queued: t('Next: its run starts'), in_progress: t('Next: its run ends with a delivery'), waiting_owner: t('Next: you approve or act'),
-})[status] ?? '';
+}[status] ?? '');
 
 /**
  * Under the cards, one fold: the project's open matters as the agent in charge reads them (the deliveries waiting for
@@ -7265,10 +7266,14 @@ const nextStep = status => ({
 function drawProjectOpen(id, info) {
   const m = info && !info.error ? info.open : null;
   if (!m) return draw('#project-open', '', '');
-  const stale = m.deliveries.filter(d => d.stale).length;
+  // A delivery someone else reviews, once sent, waits for them (byOther, src/charge.mjs), never for you.
+  const mine = m.deliveries.filter(d => !d.byOther);
+  const theirs = m.deliveries.filter(d => d.byOther);
+  const stale = mine.filter(d => d.stale).length;
   // The summary line names only what there is.
   const parts = [
-    m.deliveries.length ? t('{count} {count:delivery|deliveries} waiting for you', { count: m.deliveries.length }) + (stale ? ` (${t('{count} stalled', { count: stale })})` : '') : '',
+    mine.length ? t('{count} {count:delivery|deliveries} waiting for you', { count: mine.length }) + (stale ? ` (${t('{count} stalled', { count: stale })})` : '') : '',
+    theirs.length ? t('{count} {count:delivery|deliveries} waiting for a third-party review', { count: theirs.length }) : '',
     m.plan.length ? t('{count} open {count:item|items}', { count: m.plan.length }) : '',
     m.recent.length ? t('{count} {count:run|runs} in the last 7 days', { count: m.recent.length }) : '',
     m.sessions.length ? t('{count} live {count:session|sessions}', { count: m.sessions.length }) : '',
@@ -7276,16 +7281,18 @@ function drawProjectOpen(id, info) {
   const row = (main, hints, side = '') => `<div class="charge-request"><div class="charge-request-main"><span class="primary">${main}</span>${hints.filter(Boolean).map(h => `<span class="hint">${h}</span>`).join('')}</div><div class="charge-request-state">${side}</div></div>`;
   const runLink = (run, label) => `<a href="#log" data-select="${esc(run)}">${esc(label)}</a>`;
   const group = (title, rows) => (rows.length ? `<div class="label">${esc(title)}</div><div class="charge-requests">${rows.join('')}</div>` : '');
-  const deliveries = m.deliveries.map(d => row(esc(d.title), [
+  const delivery = d => row(esc(d.title), [
     esc(d.summary), `${d.pullRequest ? prLink(d.pullRequest) : `<code>${esc(d.branch ?? '')}</code>`} · ${esc(t('waiting for {time}', { time: elapsed(d.ended) }))} · ${runLink(d.run, t('Reports'))}`,
-  ], d.stale ? stateHtml([t('Stalled'), 'warn']) : stateHtml([t('Waiting for you'), 'accent'])));
-  const plan = m.plan.map(i => row(esc(`${itemRef({ id: i.id, project: id })} ${i.title}`), [esc(nextStep(i.status)), esc(i.note)], stateHtml(planState(i.status))));
+  ], d.byOther ? stateHtml([t('Waiting for a third-party review'), 'info']) : d.stale ? stateHtml([t('Stalled'), 'warn']) : stateHtml([t('Waiting for you'), 'accent']));
+  const deliveries = mine.map(delivery);
+  const reviewing = theirs.map(delivery);
+  const plan = m.plan.map(i => row(esc(`${itemRef({ id: i.id, project: id })} ${i.title}`), [esc(nextStep(i.status, i)), esc(i.note)], stateHtml(planState(i.status, i))));
   const recent = m.recent.map(r => row(esc(r.title), [esc(r.outcome), `${esc(relative(r.ended))} · ${runLink(r.run, t('Reports'))}`],
     stateHtml(r.merged ? [t('Merged'), 'ok'] : r.discarded ? [t('Discarded'), 'neutral'] : runState(r.status))));
   const sessions = m.sessions.map(s => row(esc(s.name), [esc(`${toolName(s.tool)} · ${s.mode === 'app' ? t('in the app') : t('in a window')} · ${relative(s.started)}`)]));
-  const empty = !deliveries.length && !plan.length && !recent.length && !sessions.length;
+  const empty = !deliveries.length && !reviewing.length && !plan.length && !recent.length && !sessions.length;
   const html = empty ? '' : `<details class="fold open-matters" data-keep-open="open-matters-${esc(id)}"><summary>${icon('clock')}<span>${esc(t('Details'))}, ${esc(parts.join(', '))}</span></summary><div class="panel pad">
-      ${group(t('Deliveries waiting for you'), deliveries)}${group(t('Open items on the board'), plan)}${group(t('Runs of the last 7 days'), recent)}${group(t('Live sessions'), sessions)}
+      ${group(t('Deliveries waiting for you'), deliveries)}${group(t('Deliveries waiting for a third-party review'), reviewing)}${group(t('Open items on the board'), plan)}${group(t('Runs of the last 7 days'), recent)}${group(t('Live sessions'), sessions)}
       <p class="hint">${esc(t('The agent in charge reads the same summary at every message.'))}</p></div></details>`;
   // Drawn again only when what it shows changes; opened, it stays open.
   draw('#project-open', html, html);
@@ -8492,7 +8499,9 @@ function drawPlan() {
 // ---------- Planning ----------
 
 const priorityLabel = p => ({ high: t('High'), medium: t('Medium'), low: t('Low') })[p] ?? p;
-function planState(status) {
+function planState(status, item = null) {
+  // One waiting on a pull request someone else reviews ("waitsReview", src/pushes.mjs): theirs, not yours.
+  if (status === 'waiting_owner' && item?.waitsReview) return [t('Waiting for a third-party review'), 'info'];
   switch (status) {
     case 'proposed': return [t('Proposed'), 'neutral'];
     case 'triaged': return [t('Waiting for your decision'), 'warn'];
@@ -8563,7 +8572,7 @@ function planRow(i) {
   }
   const dates = t('Created {created} · updated {updated}', { created: shortDate(i.created), updated: shortDate(i.updated) });
   const priorities = state.planning.priorities.map(p => [p, priorityLabel(p)]);
-  const statuses = state.planning.statuses.map(s => [s, planState(s)[0]]);
+  const statuses = state.planning.statuses.map(s => [s, planState(s, s === i.status ? i : null)[0]]);
   // Who proposed it, who would do it, the manager's recommendation and, when discarded, why.
   const about = [
     i.proposed_by === 'owner' ? t('Proposed by you') : i.proposed_by ? t('Proposed by {who}', { who: agentName(i.proposed_by, i.project) }) : '',
@@ -8582,7 +8591,7 @@ function planRow(i) {
     <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? longText(`plan:${i.id}`, esc(i.description), 'secondary plan-description') : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
     <td>${projectLink(i.project)}${i.matter ? `<span class="secondary plan-matter">${esc(i.matter)}</span>` : ''}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
-    <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
+    <td><select class="inline-select state-${planState(i.status, i)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
     <td${i.run || i.pr ? '' : ' class="nothing"'}>${planLinks(i)}</td>
     <td class="row-actions"><div class="plan-actions">${i.archived || i.status === 'discarded'
       ? `<button type="button" class="button secondary small" data-plan-restore="${i.id}">${esc(t('Restore'))}</button>`
@@ -8595,8 +8604,9 @@ function visibleItems() {
   const list = planItemsNow().filter(i =>
     (f.status === 'archived' ? !!i.archived : !i.archived)
     && (f.status === 'open' ? !CLOSED_ITEMS.includes(i.status)
-      : f.status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status)
-      : ['all', 'archived'].includes(f.status) || i.status === f.status)
+      : f.status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) && !i.waitsReview
+      // "Waiting for your action": not one waiting for someone else's review ("waitsReview")
+      : ['all', 'archived'].includes(f.status) || (i.status === f.status && !(f.status === 'waiting_owner' && i.waitsReview)))
     && (!f.project || i.project === f.project) && (!f.priority || i.priority === f.priority));
   if (f.sort === 'updated') list.sort((a, b) => (b.updated ?? '').localeCompare(a.updated ?? ''));
   else if (f.sort === 'number') list.sort((a, b) => a.id - b.id);
@@ -8651,7 +8661,7 @@ function drawPlanning(force = false) {
   if (!$('#planning-waiting').contains(document.activeElement) && !dragging) draw('#planning-waiting', highlight, highlight);
 
   // Quick filters: the proposals, what waits for you and what was discarded, each with its count.
-  const count = status => items.filter(i => !i.archived && !archived(i.project) && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) : i.status === status)).length;
+  const count = status => items.filter(i => !i.archived && !archived(i.project) && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) && !i.waitsReview : i.status === status)).length;
   const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
     .map(([key, label, n]) => `<button type="button" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
   draw('#planning-quick', quick, quick);

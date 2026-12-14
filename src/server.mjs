@@ -62,7 +62,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { awaitsSend } from './pushes.mjs';
+import { awaitsSend, withReview } from './pushes.mjs';
 import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, frontNow, holdRun, markFront, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
@@ -813,8 +813,9 @@ function buildState() {
     decisions: decisionCards({ config, attention, items, questions, prs, pushes, cleanups, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
-    // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.
-    planning: { items, priorities: PRIORITIES, statuses: STATUSES },
+    // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order; one waiting
+    // on a pull request someone else reviews with "waitsReview" (src/pushes.mjs withReview): it waits for them, not you.
+    planning: { items: items.map(i => withReview(i, config, runs)), priorities: PRIORITIES, statuses: STATUSES },
     // The project radar (data/radar.json): ideas for new projects, highest potential first.
     radar: { ideas: radarIdeas(), statuses: RADAR_STATUSES },
     manager: {

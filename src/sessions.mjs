@@ -864,7 +864,7 @@ export function waitsForManager(s, at = Date.now()) {
 }
 
 /** From now on, the projects' changes reach their open sessions in the app (src/sessionnews.mjs): at Chiefmate's start. */
-export const startProjectNews = () => startSessionNews(listRuns(), deliverNews, () => loadConfig().owner || t('the owner'));
+export const startProjectNews = () => startSessionNews(listRuns(), deliverNews, () => loadConfig().owner || t('the owner'), loadConfig);
 
 /** The project's changes gathered by src/sessionnews.mjs, as one note in each of its open sessions in the app (not the agent in charge's). */
 function deliverNews(project, entries) {
