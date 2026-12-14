@@ -35,7 +35,7 @@ import { afterNote, parseAfter, waitedBy } from './after.mjs';
 import { ARTIFACTS_MB, artifactsDir, artifactsLines, artifactsRecord, keepArtifacts } from './artifacts.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
+  bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, readVisits, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -1097,6 +1097,42 @@ const taskTexts = (run, step) => [...new Set([step?.part, run.instruction, ...(r
 
 const stepFileName = (index, step) => `${String(index + 1).padStart(2, '0')}-${step.agent}`;
 
+// The final review's list of what the crew looked up (visitLines): at most this many entries of a step, and in all.
+const VISITS_PER_STEP = 50;
+const VISITS_MAX = 150;
+
+/**
+ * What each step of the crew searched on the web and the pages it opened (src/resume.mjs, readVisits), for the run's
+ * final review: [{ step, agent, visits }], the steps with a log only (not the manager's own).
+ */
+export function crewVisits(run, folder = runDir(run.id)) {
+  return (run.steps ?? []).map((s, i) => {
+    if (s.agent === 'manager' || s.status === 'pending' || s.status === 'skipped') return null;
+    const file = path.join(folder, `${s.attempt?.log ?? stepFileName(i, s)}.jsonl`);
+    return existsSync(file) ? { step: i + 1, agent: s.agent, visits: readVisits(file) } : null;
+  }).filter(Boolean);
+}
+
+/**
+ * The final review's section on what the crew looked up (crewVisits): each step's web searches and pages, in order and
+ * each once, at most VISITS_PER_STEP of a step and VISITS_MAX in all. A task may forbid putting something in a search
+ * (a book not yet published, a client's name) or ask for given sources, and the reports alone don't show it (defect 89).
+ */
+export function visitLines(list) {
+  if (!list?.length) return [];
+  const lines = ['', '## What the crew searched and opened', "From each step's log, its subagents included: the web searches and the pages opened (in a browser too), in order, each once. Check them against what the task and the project's rules allow in a search, and against the sources the reports cite."];
+  let room = VISITS_MAX;
+  for (const { step, agent, visits } of list) {
+    const shown = visits.slice(0, Math.max(0, Math.min(VISITS_PER_STEP, room)));
+    room -= shown.length;
+    lines.push('', `### ${agent} (step ${step})`);
+    if (!visits.length) lines.push('- No web search and no page opened.');
+    for (const v of shown) lines.push(`- ${v.kind === 'search' ? 'searched' : 'opened'}: ${v.text}`);
+    if (visits.length > shown.length) lines.push(`- ...and ${visits.length - shown.length} more, left out here.`);
+  }
+  return lines;
+}
+
 function logAction(l, event) {
   if (event.type !== 'action' && event.type !== 'say') return;
   l.actions.push({ at: now(), type: event.type, text: event.type === 'say' ? clip(event.text, 300) : event.text });
@@ -1121,7 +1157,7 @@ function stepCites(config, projectId) {
  * A step's prompt in parts, in order, each with a key and where it comes from (the project's Context tab shows them,
  * src/context.mjs): their lines, joined, are the prompt as it is sent.
  */
-export function promptParts({ run, step, project, previous, finalReview, changes, traces, config, libraries, base, access, built, agents, tool = null }) {
+export function promptParts({ run, step, project, previous, finalReview, changes, traces, visits = null, config, libraries, base, access, built, agents, tool = null }) {
   const prLanguage = project.language || config.language || 'en';
   const local = project.deliver === 'local';
   const parts = [];
@@ -1164,7 +1200,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     const memory = readMemory(run.project);
     if (memory) {
       add('memory', memorySource, ['', `## The technical notes of ${project.name ?? run.project} (the project's memory: for everyone working on it)`, memory, '',
-        finalReview ? 'Check the work against them too. Record what the project should remember from this run: node src/cli.mjs project-memory add <project> "<fact>" --source "run <id>".'
+        finalReview ? `Check the work against them too. Record what the project should remember from this run: node src/cli.mjs project-memory add ${run.project} "<fact>" --source "run ${run.id}". A line this run shows no longer holds goes out: node src/cli.mjs project-memory remove ${run.project} <n> (project-memory ${run.project} numbers them).`
           : keeper ? 'Follow them. What you learn that anyone working on the project needs goes in your memory block below, as a "note:".'
             : "Follow them. If you learn something lasting about the project (a pitfall, where something is), say it in your report: the manager records it."]);
     }
@@ -1214,12 +1250,15 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       const onTools = [...new Set(crewSteps.filter(s => s.tool && s.tool !== 'claude').map(s => TOOL_NAMES[s.tool] ?? s.tool))];
       lines.push(`5. In your verdict, write two lines. One starts with "Corrections:" and says, in a few words, only the real errors you had to fix in the crew's work: a wrong fact or source, wrong or missing content the task asked for, a bug in the code, a check that failed${members.length > 1 ? `; member by member, each by its id (for example "Corrections: ${members[0]}: two claims without a source; ${members[1]}: none")` : ''}; or "Corrections: none". The other starts with "Retouches:" and says what you only polished (style, a word, formatting, an optional addition), or "Retouches: none". Only the corrections go to each agent's record${onTools.length ? ` and to each tool's (part of this work ran on ${onTools.join(' and ')}, not on Claude Code)` : ''}, a retouch never does: put each fix on its line, and keep both honest.`);
     }
+    // The review is the manager's own work: a hand edit of what the agents are told gets its why at once (defect 149).
+    lines.push('', 'If you change what the agents are told (a project\'s notes, a mission\'s steps, an agent\'s instructions in the settings), say why at once: `node src/cli.mjs instructions` lists the change (`--global` for a text of the whole crew), and `node src/cli.mjs instructions note <id> --reason "<why>"` records it, linked to this run.');
     lines.push(
       '',
       '## Changed files',
       '```',
       changes || '(none)',
       '```',
+      ...visitLines(visits),
     );
     if (traces?.length) {
       // With no trace (src/workspace.mjs): the branch is not handed over while any of these is left.
@@ -1521,6 +1560,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const previous = run.steps.filter(s => s !== step && s.status !== 'pending' && s.status !== 'skipped');
   const changes = finalReview ? await changedFiles(dir, base).catch(() => '') : '';
   const found = finalReview && noTrace(project) ? await traces(dir, base).catch(() => []) : [];
+  const visits = finalReview ? crewVisits(run) : null;
   const choice = stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
   // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
@@ -1573,7 +1613,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
-  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
+  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);

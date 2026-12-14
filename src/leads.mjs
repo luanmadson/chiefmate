@@ -331,17 +331,25 @@ export function settleDelegation(run, { delegated, checks = [] }) {
 }
 
 /**
- * Whether a run's command line is the manager's own final review, in a project with no team lead: the manager keeps
- * that project's memory and its review is told to record what the run taught (src/runs.mjs), so it may write it as the
- * manager does in its conversation. Read from the run, not taken on the step's word: the step Chiefmate runs after the
- * crew's (CHIEFMATE_STEP one past them), the run's review not finished, its reviewer the manager, the same project.
+ * The run whose final review by the manager this command line runs in, or null. Read from the run, not taken on the
+ * step's word: the step Chiefmate runs after the crew's (CHIEFMATE_STEP one past them), the run's review not finished,
+ * its reviewer the manager, never a live session. That review is the manager's own work on the run's project, so it may
+ * write there what the manager writes from its conversation: the project's memory with no team lead (add and remove,
+ * reviewKeepsMemory) and why an instruction it edited changed (instructions note, src/instructions.mjs reviewMayNote).
  * Every other step of the crew says it in its report instead. read: the run by its id (readRun of src/store.mjs).
  */
-export function reviewKeepsMemory(project, read, env = process.env) {
-  const run = env.CHIEFMATE_RUN ? read(env.CHIEFMATE_RUN) : null;
-  if (!run?.review || run.project !== project || env.CHIEFMATE_SESSION) return false;
-  return Number(env.CHIEFMATE_STEP) === (run.steps?.length ?? 0) + 1 && run.review.agent === 'manager' && ['pending', 'running'].includes(run.review.status);
+export function managerReview(read, env = process.env) {
+  const run = env.CHIEFMATE_RUN && !env.CHIEFMATE_SESSION ? read(env.CHIEFMATE_RUN) : null;
+  if (!run?.review) return null;
+  return Number(env.CHIEFMATE_STEP) === (run.steps?.length ?? 0) + 1 && run.review.agent === 'manager' && ['pending', 'running'].includes(run.review.status) ? run : null;
 }
+
+/**
+ * Whether a run's command line is the manager's own final review of a run of this project (managerReview): in a
+ * project with no team lead the manager keeps the memory, and its review is told to record what the run taught and to
+ * take out what the run shows no longer holds (src/runs.mjs).
+ */
+export const reviewKeepsMemory = (project, read, env = process.env) => managerReview(read, env)?.project === project;
 
 /** The step whose report is the text that goes to the owner: the final review's, else the lead's approving review. */
 export function finalStep(run) {

@@ -187,3 +187,57 @@ test("a step reads its fronts of work with where the board items they name stand
   assert.ok(text.includes(`(Where what this names stands now: item #${done.id} done; item #${coded.id} done. This replaces what the text above says of it.)`), text);
   assert.ok(!text.includes(`item #${open.id} `), 'an open item was marked');
 });
+
+test("the final review gets what the crew searched and opened, and may take out a project note and say why it changed an instruction (defects 89, 149, 182)", async () => {
+  const { crewVisits, promptParts, visitLines } = await import('../src/runs.mjs');
+  const folder = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'visits-'));
+  const use = (name, input, extra = {}) => JSON.stringify({ type: 'assistant', ...extra, message: { content: [{ type: 'tool_use', id: `t${Math.random()}`, name, input }] } });
+  writeFileSync(path.join(folder, '01-writer.jsonl'), [
+    use('WebSearch', { query: 'the book title  review' }),
+    use('WebFetch', { url: 'https://example.org/a', prompt: 'read' }),
+    use('WebSearch', { query: 'the book title review' }),
+    use('mcp__playwright__browser_navigate', { url: 'https://example.org/b' }, { parent_tool_use_id: 'sub1' }),
+    use('Read', { file_path: 'x.md' }),
+    'not json',
+  ].join('\n'));
+  writeFileSync(path.join(folder, '02-curator-r2.jsonl'), use('Bash', { command: 'npm test' }));
+  const run = {
+    id: 'r5', project: 'site', title: 'Monitor', branch: 'work/monitor',
+    steps: [{ agent: 'writer', status: 'done' }, { agent: 'curator', status: 'done', attempt: { log: '02-curator-r2' } }, { agent: 'promoter', status: 'pending' }, { agent: 'designer', status: 'done' }],
+    review: { agent: 'manager', status: 'running', part: 'Review it.' },
+  };
+  const list = crewVisits(run, folder);
+  assert.deepEqual(list, [
+    { step: 1, agent: 'writer', visits: [{ kind: 'search', text: 'the book title review' }, { kind: 'page', text: 'https://example.org/a' }, { kind: 'page', text: 'https://example.org/b' }] },
+    { step: 2, agent: 'curator', visits: [] },
+  ], 'each once, a subagent included; a step pending or with no log left out');
+  const text = promptParts({
+    run, step: run.review, project: { name: 'Site' }, finalReview: true, previous: [], changes: 'M a.md', traces: [], visits: list,
+    config: { owner: 'Ana', projects: { site: { name: 'Site' } } }, libraries: [], base: 'main', access: {}, built: null, agents: null,
+  }).flatMap(p => p.lines).join('\n');
+  assert.ok(text.includes('## What the crew searched and opened'), text);
+  assert.ok(text.includes('### writer (step 1)\n- searched: the book title review\n- opened: https://example.org/a\n- opened: https://example.org/b'), text);
+  assert.ok(text.includes('### curator (step 2)\n- No web search and no page opened.'), text);
+  assert.ok(text.includes('`node src/cli.mjs instructions note <id> --reason "<why>"` records it, linked to this run'), text);
+  // The cap: at most 50 of a step, 150 in all, the rest counted.
+  const many = n => Array.from({ length: n }, (_, i) => ({ kind: 'page', text: `https://example.org/${i}` }));
+  const capped = visitLines([1, 2, 3, 4].map(step => ({ step, agent: 'writer', visits: many(60) }))).join('\n');
+  assert.equal((capped.match(/- opened: /g) ?? []).length, 150);
+  assert.equal((capped.match(/and 10 more, left out here/g) ?? []).length, 3);
+  assert.ok(capped.includes('### writer (step 4)\n- ...and 60 more, left out here.'), capped);
+  assert.deepEqual(visitLines([]), []);
+});
+
+test("the final review of a project with no team lead is told to record and to take out the project's notes, with its own run", async () => {
+  const { promptParts } = await import('../src/runs.mjs');
+  const { addMemoryLine } = await import('../src/leads.mjs');
+  addMemoryLine('notes-site', 'Where the build lives.');
+  const run = { id: 'r6', project: 'notes-site', title: 'Fix', branch: 'work/fix', steps: [{ agent: 'generalist', status: 'done' }], review: { agent: 'manager', status: 'running', part: 'Review it.' } };
+  const text = promptParts({
+    run, step: run.review, project: { name: 'Notes' }, finalReview: true, previous: [], changes: '', traces: [],
+    config: { owner: 'Ana', projects: { 'notes-site': { name: 'Notes' } } }, libraries: [], base: 'main', access: {}, built: null, agents: null,
+  }).flatMap(p => p.lines).join('\n');
+  assert.ok(text.includes('node src/cli.mjs project-memory add notes-site "<fact>" --source "run r6"'), text);
+  assert.ok(text.includes('node src/cli.mjs project-memory remove notes-site <n> (project-memory notes-site numbers them)'), text);
+  assert.ok(!text.includes('## What the crew searched and opened'), 'no section without the logs read');
+});

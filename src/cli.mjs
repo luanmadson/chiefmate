@@ -1488,17 +1488,24 @@ async function agentsCommand() {
 /**
  * "instructions": the history of the changes to the agents' instructions (src/instructions.mjs), newest first; "show
  * <id>" its changed lines; "note <id>" says why, or where it came from, after it was recorded. Listing looks for the
- * changes made outside the app first. A step sees only its own project's entries and notes none.
+ * changes made outside the app first. A step sees only its own project's entries and notes none; the manager's own
+ * final review of a run (src/leads.mjs, managerReview) also sees the whole crew's (--global), looks for its hand edits
+ * first and says why it made them (src/instructions.mjs, reviewMayNote), as the manager, linked to its run.
  */
 async function instructionsCommand() {
   const ins = await import('./instructions.mjs');
   const { tick } = await import('./instructionsgit.mjs');
   const [action, id] = words();
   const step = process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER;
+  const review = step ? (await import('./leads.mjs')).managerReview(readRun) : null;
   if (action === 'note') {
-    if (step || (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER)) throw new Error('Only the owner or the manager says why an instruction changed: tell the manager.');
+    if ((step && !review) || (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER)) throw new Error('Only the owner or the manager says why an instruction changed: tell the manager.');
     if (!id) throw new Error('Use: node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>] [--audit "<library>/<document>#<proposal>"]');
-    const body = { id, reason: option('--reason'), run: option('--run'), pr: option('--pr'), plan: option('--plan'), audit: option('--audit'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
+    if (review) {
+      await tick({ watch: { managerNow: true } });
+      if (!ins.reviewMayNote(ins.readEntries().find(e => e.id === id), review)) throw new Error(`Your review says why only for a change made since it started, of ${review.project} or of the whole crew: "instructions" lists them. Say any other in your verdict.`);
+    }
+    const body = { id, reason: option('--reason'), run: option('--run') ?? review?.id, pr: option('--pr'), plan: option('--plan'), audit: option('--audit'), by: process.env.CHIEFMATE_MANAGER || review ? 'manager' : 'owner' };
     const e = await apiOr('/api/instructions/note', body, () => ins.noteInstruction(id, body));
     console.log(ins.entryText(e, { date: formatDateTime }));
     return;
@@ -1507,10 +1514,10 @@ async function instructionsCommand() {
   if (action === 'show' && !id) throw new Error('Use: node src/cli.mjs instructions show <id>');
   let project = option('--project') ?? null;
   if (step) project = readRun(process.env.CHIEFMATE_RUN)?.project ?? '-';
-  else await tick({ watch: { managerNow: !!process.env.CHIEFMATE_MANAGER } });
+  if (!step || review) await tick({ watch: { managerNow: !!process.env.CHIEFMATE_MANAGER || !!review } });
   if (project && !step && !Object.hasOwn(loadConfig().projects ?? {}, project)) throw new Error('Project not found.');
-  const view = ins.instructionsView(action === 'show' ? { id } : { project, agent: option('--agent') ?? null, global: !step && has('--global'), limit: option('--limit') ?? 20 });
-  const shown = action === 'show' && step ? view.entries.filter(e => e.scope?.project === project) : view.entries;
+  const view = ins.instructionsView(action === 'show' ? { id } : { project, agent: option('--agent') ?? null, global: (!step || !!review) && has('--global'), limit: option('--limit') ?? 20 });
+  const shown = action === 'show' && step ? view.entries.filter(e => e.scope?.project === project || (review && !e.scope?.project)) : view.entries;
   if (has('--json')) return console.log(JSON.stringify({ ...view, entries: shown }, null, 2));
   if (action === 'show' && !shown.length) throw new Error(`Not an entry of the instructions' history: ${id}`);
   if (!shown.length) return console.log('No change to the instructions recorded yet.');
@@ -2428,13 +2435,13 @@ async function main() {
         console.log(lines.map((l, i) => `${String(i + 1).padStart(3)}. ${l}`).join('\n') || `${project} has no memory yet.`);
         return;
       }
-      // The manager's own final review of a run of the project adds to it too (leads.reviewKeepsMemory).
-      const review = action === 'add' && !process.env.CHIEFMATE_MANAGER && leads.reviewKeepsMemory(project, readRun);
+      // The manager's own final review of a run of the project writes it too, as the manager (leads.reviewKeepsMemory).
+      const review = !process.env.CHIEFMATE_MANAGER && leads.reviewKeepsMemory(project, readRun);
       if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER && !review) crewRefused('Only the manager or the owner writes the project memory: say it in your report.');
       const lead = projectLead(config, project);
       if (lead) throw new Error(`${project} has a team lead (${lead.name ?? lead.id}), who keeps its memory: send it what to remember.`);
       if (action === 'remove') {
-        const gone = leads.removeMemoryLine(project, more[0] ?? option('--line'), { by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+        const gone = leads.removeMemoryLine(project, more[0] ?? option('--line'), { by: review ? `manager, run ${process.env.CHIEFMATE_RUN}` : process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
         if (!gone) throw new Error(`No line ${more[0] ?? ''} in the memory of ${project}: project-memory ${project} lists them.`);
         console.log(`Removed: ${gone}`);
         return;

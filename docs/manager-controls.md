@@ -81,7 +81,7 @@ node src/cli.mjs project-memory remove <project> <n>
 
 - **No ceiling.** Kept whole, and every step of the project reads it whole. Past 30,000 characters, counted with each agent's texts in the project (see "Agents' texts"), the daily check names it to the owner, who decides whether it is condensed. Until 2026-12-10 it had a ceiling of 20,000 characters, past which a new line was refused.
 - **No repeats.** A line already there is not added again.
-- **Who.** Only the manager and the owner write it: the manager in its conversation and in its own final review of a run of the project (the step after the crew's), which is told to record what the run taught. Any other step of the crew is refused and says it in its report.
+- **Who.** Only the manager and the owner write it: the manager in its conversation and in its own final review of a run of the project (the step after the crew's, told from the run, never from the step's word), which is told to record what the run taught and to take out a line the run shows no longer holds (archived with "manager, run <id>"). Any other step of the crew is refused and says it in its report.
 
 ## The agents' lessons
 

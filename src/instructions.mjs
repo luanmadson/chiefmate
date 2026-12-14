@@ -610,6 +610,17 @@ export function noteInstruction(id, { reason, run, pr, plan, audit, by = 'owner'
   return entry;
 }
 
+/**
+ * Whether the manager's final review of a run (src/leads.mjs, managerReview) may say why this change was made: one
+ * recorded since the review started, of the run's project or of no project (a text of the whole crew). It explains its
+ * own hand edits, never an older change nor another project's.
+ */
+export function reviewMayNote(entry, run) {
+  const since = Date.parse(run?.review?.started ?? '');
+  if (!entry || !Number.isFinite(since) || !(Date.parse(entry.at) >= since)) return false;
+  return !entry.scope?.project || entry.scope.project === run.project;
+}
+
 // ---------- On the command line ----------
 
 const BY = { owner: 'the owner', manager: 'the manager', outside: 'outside the app' };

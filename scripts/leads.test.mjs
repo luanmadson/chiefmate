@@ -82,6 +82,30 @@ test("the manager's own final review of a run adds to the project's memory; no o
   }
 });
 
+test("the manager's own final review is told from the run, never from the step's word: it alone writes as the manager (defects 149, 177, 182)", async () => {
+  const { managerReview, removeMemoryLine, addMemoryLine, readMemory, reviewKeepsMemory } = await import('../src/leads.mjs');
+  const run = { id: 'r7', project: 'shop', steps: [{ agent: 'generalist', status: 'done' }, { agent: 'curator', status: 'done' }], review: { agent: 'manager', status: 'running' } };
+  const read = id => (id === 'r7' ? run : null);
+  const env = { CHIEFMATE_RUN: 'r7', CHIEFMATE_STEP: '3' };
+  assert.equal(managerReview(read, env), run, 'the step after the two of the crew');
+  for (const [other, why] of [[{ ...env, CHIEFMATE_STEP: '2' }, "the crew's last step"], [{ ...env, CHIEFMATE_SESSION: 's1' }, 'a live session'], [{ CHIEFMATE_STEP: '3' }, 'no run'], [{ ...env, CHIEFMATE_RUN: 'nope' }, 'an unknown run']]) {
+    assert.equal(managerReview(read, other), null, why);
+  }
+  for (const review of [{ agent: 'curator', status: 'running' }, { agent: 'manager', status: 'done' }, { agent: 'manager', status: 'skipped' }]) {
+    assert.equal(managerReview(() => ({ ...run, review }), env), null, JSON.stringify(review));
+  }
+  assert.equal(reviewKeepsMemory('shop', read, env), true);
+  assert.equal(reviewKeepsMemory('other', read, env), false, "another project's memory");
+  // What the review takes out goes to the archive, with its run.
+  addMemoryLine('shop', 'The old rule.', { at: new Date('2026-12-01T12:00:00Z') });
+  addMemoryLine('shop', 'The new rule.', { source: 'run r7', at: new Date('2026-12-14T12:00:00Z') });
+  assert.equal(removeMemoryLine('shop', 1, { by: 'manager, run r7', at: new Date('2026-12-14T12:00:00Z') }), '- 2026-12-01 The old rule.');
+  assert.equal(readMemory('shop'), '- 2026-12-14 The new rule. (run r7)');
+  const { readFileSync } = await import('node:fs');
+  const { memoryFile } = await import('../src/leads.mjs');
+  assert.match(readFileSync(memoryFile('shop').replace(/\.md$/, '.archive.md'), 'utf8'), /- 2026-12-14 out \(manager, run r7\): The old rule\.\n$/);
+});
+
 test("a fact for the project's memory is kept whole, however long (nothing of the memory is cut)", async () => {
   const { addMemoryLine, readMemory } = await import('../src/leads.mjs');
   const fact = `Riffdex in maintenance: fixes only, new features only on the owner's word. ${'This replaces the earlier rule. '.repeat(20)}End of the fact.`;
