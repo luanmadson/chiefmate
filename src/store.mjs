@@ -172,6 +172,9 @@ export function recordUsage(info, account = defaultAccount()) {
   }
 }
 
+/** Keeps an account's usage as read another way than Claude Code's (the Codex account's, src/codexaccount.mjs). */
+export const keepUsage = (usage, account) => writeJson(usageFile(account), usage);
+
 /**
  * After a window reset used on claude.ai (src/windowreset.mjs): the 5-hour window as the page shows it then ("used",
  * 0 when it showed none), with no renewal yet and nothing refused, until Claude Code reports it again on the next call.

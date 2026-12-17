@@ -7,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openCardsLine } from './actions.mjs';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
-import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
+import { accountHome, accountLabel, codexAccount, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
+import { refreshCodexUsage } from './codexaccount.mjs';
 import { deleteImages, takeImages, withImages } from './attachments.mjs';
 import { compactTokens, limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
@@ -191,7 +192,23 @@ export function accountsLines(config = loadConfig()) {
     if (a.api) return `- ${accountLabel(a)} (API account: only its projects' steps, never your conversation nor live sessions): ${creditText(a)}. Projects: ${projects.join(', ') || 'none'}.`;
     return `- ${accountLabel(a)}${roles ? ` (${roles})` : ''}: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Projects: ${projects.join(', ') || 'none'}.`;
   });
+  const codex = codexAccount(config);
+  if (codex) lines.push(codexLine(config, codex));
   return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
+}
+
+/**
+ * The Codex account's line (src/accounts.mjs): what runs on it, its standby, its plan's usage as Codex last reported it
+ * (src/codexaccount.mjs), its model and its projects.
+ */
+export function codexLine(config, codex = codexAccount(config)) {
+  const owner = config.owner || 'the owner';
+  const usage = shownUsage(refreshCodexUsage(codex));
+  const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === codex.id);
+  const standby = codex.codex.standby
+    ? ` ON STANDBY until ${owner} turns it on: until then move a project there only for a test or a need of the kind (account-use ${codex.id} --project <id> --test --why "<which test>"), and back once it is over; once on, as any account`
+    : '';
+  return `- ${accountLabel(codex)} (the Codex account: the crew's steps of its projects run on Codex, within its plan; your conversation, your final reviews, the team leads, the live sessions of Claude Code and the projects marked sensitive never go there;${standby}): ${windowText(usage.five_hour, '5-hour window')}; ${windowText(usage.seven_day, 'plan week')}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}. Projects: ${projects.join(', ') || 'none'}.`;
 }
 
 /**

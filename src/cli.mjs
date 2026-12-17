@@ -3126,6 +3126,20 @@ async function main() {
         if (!a.api) console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }
+      const { codexAccount } = await import('./accounts.mjs');
+      const codex = codexAccount(config);
+      if (codex) {
+        const { refreshCodexUsage } = await import('./codexaccount.mjs');
+        const { signedIn } = await import('./tools.mjs');
+        const u = refreshCodexUsage(codex);
+        const s = sessionNow(config, undefined, Date.now(), codex);
+        const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === codex.id);
+        console.log(`${accountLabel(codex)}: the Codex account (only the crew's steps of its projects, on Codex), ${codex.configDir ? `its own folder, ${codex.configDir}` : "Codex's own folder (~/.codex)"}${codex.codex.standby ? `; ON STANDBY until ${config.owner || 'the owner'} turns it on (a project goes there only for a test: account-use ${codex.id} --project <id> --test)` : ''}`);
+        console.log(`  signed in: ${(await signedIn('codex')) ? 'yes' : 'NO: sign it in with "codex login"'}${u.plan ? `; plan ${u.plan}` : ''}`);
+        console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}; measured ${u.updated ? formatDateTime(u.updated) : 'never'}`);
+        console.log(`  ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}; model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}`);
+        console.log(`  projects: ${projects.join(', ') || 'none'}`);
+      }
       const switches = latestSwitches();
       if (switches.length) console.log(`Latest switches (account-use):\n${switches.map(s => `  ${switchText(s, config.owner || 'the owner')}`).join('\n')}`);
       return;
@@ -3135,8 +3149,8 @@ async function main() {
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never switches an account: only the manager does.');
       if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never switches an account: ask the manager.');
       const to = rest[0];
-      if (!to || to.startsWith('--')) throw new Error('Use: account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>" (the ids: node src/cli.mjs accounts)');
-      const { switched } = await api('/api/accounts', { use: to, project: option('--project') ?? null, manager: has('--manager'), sessions: has('--sessions'), why: option('--why') ?? '', by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+      if (!to || to.startsWith('--')) throw new Error('Use: account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>" [--test] (the ids: node src/cli.mjs accounts)');
+      const { switched } = await api('/api/accounts', { use: to, project: option('--project') ?? null, manager: has('--manager'), sessions: has('--sessions'), why: option('--why') ?? '', test: has('--test'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
       const { switchText } = await import('./switch.mjs');
       const config = loadConfig();
       console.log(`Switched: ${switchText(switched, config.owner || 'the owner')}.`);

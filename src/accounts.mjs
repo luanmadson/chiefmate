@@ -6,6 +6,11 @@
 // sessions is the manager's to do when the work needs it, with a reason, the owner told (account-use, src/switch.mjs).
 // Only one answer of the manager, or one new live session not on an account of its own, takes another account with
 // usage left while its own is out (accountFor in src/switch.mjs), the owner told in one line.
+// Beside them, the Codex account (an entry with "kind": "codex", codexAccount): the plan of the Codex CLI, in its own
+// folder (CODEX_HOME). A project put on it runs its crew's steps on Codex, within that plan's 5-hour window and week
+// (src/codexaccount.mjs); the manager's conversation, its final reviews, the team leads and the live sessions of Claude
+// Code never run on it, and stay on the Claude accounts. On standby ("standby": true) until the owner turns it on: then
+// a project goes there only for a test (account-use --test, src/switch.mjs).
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
@@ -56,6 +61,8 @@ export function listAccounts(config) {
   let marked = null;
   for (const a of Array.isArray(c.accounts) ? c.accounts : []) {
     const id = String(a?.id ?? '').trim().toLowerCase();
+    // the Codex account is no Claude account (codexAccount)
+    if (isCodexEntry(a)) continue;
     const api = String(a?.kind ?? '').trim().toLowerCase() === 'api';
     if (!ID.test(id) || accounts.some(x => x.id === id) || (api && id === MAIN)) continue;
     const dir = typeof a.config_dir === 'string' && a.config_dir.trim() ? path.resolve(a.config_dir.trim()) : null;
@@ -68,6 +75,35 @@ export function listAccounts(config) {
   const legacy = marked ?? plans.find(a => !a.configDir) ?? null;
   return accounts.map(a => ({ ...a, default: a === chosen, legacy: a === legacy }));
 }
+
+const isCodexEntry = entry => String(entry?.kind ?? '').trim().toLowerCase() === 'codex';
+
+/**
+ * The Codex account: the first entry of "accounts" with "kind": "codex" and a valid id no Claude account has, as
+ * { id, name, configDir (its Codex folder, CODEX_HOME; null: Codex's own, ~/.codex), codex: { standby, model, effort } },
+ * or null. model and effort: what its steps run with when the member's own is a Claude model or a level Codex lacks
+ * (Chiefmate starts Codex without the owner's own Codex settings).
+ */
+export function codexAccount(config) {
+  const c = settings(config);
+  const claude = new Set(listAccounts(c).map(a => a.id));
+  for (const a of Array.isArray(c.accounts) ? c.accounts : []) {
+    if (!isCodexEntry(a)) continue;
+    const id = String(a?.id ?? '').trim().toLowerCase();
+    if (!ID.test(id) || claude.has(id)) continue;
+    const text = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    return {
+      id, name: String(a.name ?? '').trim() || id, configDir: text(a.config_dir) ? path.resolve(text(a.config_dir)) : null, default: false, legacy: false,
+      codex: { standby: a.standby === true, model: text(a.model), effort: text(a.effort) },
+    };
+  }
+  return null;
+}
+
+/** The message that refuses a Claude Code use of the Codex account: its sign-in, its usage page, a session. */
+export const codexRefusal = account => t('{account} is the Codex account: Claude Code never runs on it. Its sign-in is Codex\'s own ("codex login", in its folder {folder}).', {
+  account: account.name, folder: account.configDir ?? path.join(os.homedir(), '.codex'),
+});
 
 /**
  * The account whose records predate accounts: its usage, spending samples and claude.ai reading stay in the data
@@ -106,7 +142,8 @@ export function findAccount(config, id) {
   const list = listAccounts(config);
   const want = String(id ?? '').trim().toLowerCase();
   if (!want) return list.find(a => a.default);
-  return list.find(a => a.id === want) ?? { id: want, name: want, configDir: null, default: false, missing: true };
+  const codex = codexAccount(config);
+  return list.find(a => a.id === want) ?? (codex?.id === want ? codex : null) ?? { id: want, name: want, configDir: null, default: false, missing: true };
 }
 
 /**
@@ -133,7 +170,7 @@ export function openingAccount(config, profile, chosen = null) {
   const own = (profile?.project ? c.projects?.[profile.project]?.sessions_account : null) ?? c.sessions_account;
   if (own) return findAccount(c, own);
   const account = profile?.project ? projectAccount(c, profile.project) : null;
-  return account && !account.api ? account : findAccount(c, null);
+  return account && !account.api && !account.codex ? account : findAccount(c, null);
 }
 
 /**
@@ -142,16 +179,17 @@ export function openingAccount(config, profile, chosen = null) {
  */
 export function ownAccount(config, profile, chosen = null) {
   const project = profile?.project ? settings(config).projects?.[profile.project] : null;
-  return !!(chosen || profile?.account || project?.sessions_account || (project?.account && !findAccount(config, project.account).api));
+  const kind = project?.account ? findAccount(config, project.account) : null;
+  return !!(chosen || profile?.account || project?.sessions_account || (kind && !kind.api && !kind.codex));
 }
 
 /** A project's account: "projects.<id>.account", else the default one. */
 export const projectAccount = (config, projectId) => findAccount(settings(config), settings(config).projects?.[projectId]?.account);
 
-/** The manager's conversation's account (and Chiefmate's own short calls): "manager_account" (never an API account), else the default one. */
+/** The manager's conversation's account (and Chiefmate's own short calls): "manager_account" (never an API account nor the Codex one), else the default one. */
 export function managerAccount(config) {
   const account = findAccount(settings(config), settings(config).manager_account);
-  return account.api ? findAccount(settings(config), null) : account;
+  return account.api || account.codex ? findAccount(settings(config), null) : account;
 }
 
 /**
@@ -165,12 +203,16 @@ export function accountEnv(account) {
   if (account.missing) {
     throw new Error(t('The Claude account "{id}" is not in the settings ("accounts"). Fix the setting: Chiefmate never moves work to another account by itself.', { id: account.id }));
   }
+  if (account.codex) throw new Error(codexRefusal(account));
   if (account.api) {
     if (!account.configDir) throw new Error(t('The API account {account} needs a folder of its own ("config_dir").', { account: account.name }));
     return { CLAUDE_CONFIG_DIR: account.configDir, ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, ANTHROPIC_BASE_URL: undefined };
   }
   return account.configDir ? { CLAUDE_CONFIG_DIR: account.configDir } : {};
 }
+
+/** The environment that points Codex at the Codex account's folder (CODEX_HOME), or nothing: Codex's own, ~/.codex. */
+export const codexEnv = account => (account?.codex && account.configDir ? { CODEX_HOME: account.configDir } : {});
 
 /** Where Claude Code keeps an account's conversations (the "projects" folder of its configuration). */
 export const accountHome = (account, home) => account?.configDir ?? path.join(home, '.claude');

@@ -17,6 +17,7 @@ import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
 import { accountLabel, findAccount, legacyAccount, listAccounts, projectAccount } from './accounts.mjs';
+import { refreshCodexUsage } from './codexaccount.mjs';
 import { identityHold, identityText } from './identity.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
 import { checkQuarantine, quarantineHold } from './quarantine.mjs';
@@ -741,8 +742,11 @@ function tick() {
     // a wait recorded before accounts was made on the account of that time (legacyAccount)
     const legacy = legacyAccount(config).id;
     for (const run of waiting) {
-      const account = projectAccount(config, run.project);
-      if (!limitWaitCleared(run, effectiveLimits(config, undefined, undefined, account), readUsage(account), account, legacy)) continue;
+      const own = projectAccount(config, run.project);
+      // a project on the Codex account may wait for the Claude account its review runs on (stepAccount in src/runs.mjs)
+      const account = own.codex && run.limitWait?.account && run.limitWait.account !== own.id ? findAccount(config, run.limitWait.account) : own;
+      const usage = account.codex ? refreshCodexUsage(account) : readUsage(account);
+      if (!limitWaitCleared(run, effectiveLimits(config, undefined, undefined, account), usage, account, legacy)) continue;
       Object.assign(run, { status: 'queued', notBefore: null, note: null });
       delete run.limitWait;
       saveRun(run);

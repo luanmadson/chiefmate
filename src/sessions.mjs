@@ -449,6 +449,7 @@ export function accountToOpen(config, profile, chosen = null) {
   const account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
   if (!account) return { account: null, spare: null };
   if (account.api) throw new Error(t('{account} is an API account: live sessions never run on it, only the steps of the projects put on it.', { account: account.name }));
+  // the Codex account refuses it (accountEnv): Claude Code never runs there
   accountEnv(account);
   const own = ownAccount(config, profile, chosen);
   const pick = accountFor(account, { config, own });

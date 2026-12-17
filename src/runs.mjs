@@ -6,7 +6,8 @@ import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
-import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
+import { accountHome, codexAccount, codexEnv, knownHomes, managerAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
+import { refreshCodexUsage } from './codexaccount.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { addAgentLesson, agentKey, memoryOn } from './agents.mjs';
 import { applyMemory, memoryChangeWords, ownMemoryLines, readDecisions, takeMemoryBlock } from './memory.mjs';
@@ -841,20 +842,31 @@ function endPass(run) {
 }
 
 /**
- * The Claude account a run's next step goes on, and the settings it was read from: its project's in the latest
- * settings, so a switch (account-use) or a move (account-login --move) made while the run goes on counts from the next
- * step; the settings the run started with when the file can't be read now. A step going on keeps the account and folder
- * it started with (step.account, step.configDir) until it ends.
+ * The account a run's next step goes on, and the settings it was read from: its project's in the latest settings, so a
+ * switch (account-use) or a move (account-login --move) made while the run goes on counts from the next step; the
+ * settings the run started with when the file can't be read now. A step going on keeps the account and folder it
+ * started with (step.account, step.configDir) until it ends. A project on the Codex account (src/accounts.mjs): its
+ * crew's steps go on it (codexStep), the others (the manager's final review, the team lead's) on the manager's Claude
+ * account; with no step given, the next one to run.
  */
-export function stepAccount(run, config, load = loadConfig) {
+export function stepAccount(run, config, load = loadConfig, step = undefined) {
   let latest = config;
   try {
     latest = load();
   } catch {
     // the settings the run started with
   }
-  return { account: projectAccount(latest, run.project), config: latest };
+  const account = projectAccount(latest, run.project);
+  const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
+  if (account.codex && !codexStep(next, latest.projects?.[run.project])) return { account: managerAccount(latest), config: latest };
+  return { account, config: latest };
 }
+
+/**
+ * Whether a step of a project on the Codex account runs on Codex: a crew member's, never the manager's (its final
+ * review) nor the team lead's, and never in a project marked "sensitive" (Claude Code only, src/tools.mjs).
+ */
+export const codexStep = (step, project) => !!step && step.agent !== 'manager' && step.agent !== LEAD && project?.sensitive !== true;
 
 /**
  * Whether a step goes on with work it already began (paused, or cut off after it ran) rather than starting afresh: such
@@ -875,18 +887,19 @@ export const stepLimits = (limits, fresh) => (fresh && limits.start_at_5h_window
  */
 function checkLimits(run, config, step) {
   const pass = limitPass(run);
-  const on = stepAccount(run, config).account;
+  const on = stepAccount(run, config, undefined, step).account;
   if (on.api) {
     const hold = creditHold(on, { retry: !!pass && !pass.step });
     return hold && { note: hold.note, waitUntil: hold.until, limitWait: { window: 'credit', account: on.id } };
   }
   if (pass && !pass.step) return null;
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
-  const { account, config: latest } = stepAccount(run, config);
+  const { account, config: latest } = stepAccount(run, config, undefined, step);
   const fresh = !goesOn(step);
   const all = effectiveLimits(latest, undefined, undefined, account);
   const limits = stepLimits(all, fresh);
-  const usage = readUsage(account);
+  // the Codex account's usage as Codex last reported it (src/codexaccount.mjs)
+  const usage = account.codex ? refreshCodexUsage(account) : readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
   const w = usage[window];
@@ -1377,8 +1390,8 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
       ...built.adaptations.map(a => `- Adapted in "${a.block}" (Chiefmate's rules prevail): ${a.line}`),
     ].join('\n')
     : "- Not used (no file, or no block for the project): the project's notes went instead.";
-  // The level the tool was given, as in the step's record: none for a level it lacks (Codex has no max).
-  const effort = toolEffort(tool, agent.effort);
+  // The level the tool was given, as in the step's record: none for a level it lacks (Codex's max goes as its xhigh).
+  const effort = step.effort ?? toolEffort(tool, agent.effort);
   return [
     `# Context received: ${step.agent} (step ${index + 1}), run ${run.id}`,
     '',
@@ -1561,13 +1574,14 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const changes = finalReview ? await changedFiles(dir, base).catch(() => '') : '';
   const found = finalReview && noTrace(project) ? await traces(dir, base).catch(() => []) : [];
   const visits = finalReview ? crewVisits(run) : null;
-  const choice = stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
+  // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
+  const { account: given, config: latest } = stepAccount(run, config, undefined, step);
+  // On the Codex account (src/accounts.mjs), a crew member's step runs on Codex, whatever its own tool or its task's.
+  const choice = given.codex ? { tool: 'codex', asked: 'codex', until: null, reason: null, task: false } : stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
   // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
   // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
   const prior = step.attempt ?? null;
-  // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
-  const { account, config: latest } = stepAccount(run, config);
   const ranOn = step.tool === 'claude' ? sessionAccount(latest, { account: step.account }) : null;
   const ranIn = ranOn ? step.configDir ?? accountHome(ranOn, os.homedir()) : null;
   // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it,
@@ -1579,7 +1593,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
   const unsigned = !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
-  const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model);
+  // A step that goes on with Claude Code (it began there before its project went to the Codex account) stays on a
+  // Claude account: the manager's.
+  const account = tool === 'claude' && given.codex ? managerAccount(latest) : given;
+  // On Codex, the Codex account's model and effort when the member's own are Claude's or a level Codex lacks.
+  const codexOwn = tool === 'codex' ? codexAccount(latest) : null;
+  const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model) ?? codexOwn?.codex.model ?? null;
+  const effort = tool === 'claude' ? agent.effort : toolEffort(tool, agent.effort) ?? (codexOwn ? toolEffort('codex', codexOwn.codex.effort) : null);
   const manager = step.agent === 'manager';
   const cited = citedDocs(taskTexts(run, step), { config, projectId: run.project, project, manager, copy: dir });
   // The files of other projects it cites: their text, as on their main branch, in the prompt (never their folders).
@@ -1657,7 +1677,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   delete step.freshBase;
   delete step.shelfDropped;
   // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
-  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), levels: levels.model || levels.effort ? 'task' : 'member', promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
+  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: tool === 'claude' ? toolEffort(tool, agent.effort) : effort, levels: levels.model || levels.effort ? 'task' : 'member', promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : account.codex ? { account: account.id } : {}) });
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
@@ -1735,14 +1755,14 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     account,
     system: agent.instructions,
     model,
-    effort: agent.effort,
+    effort,
     tools,
     disallowed,
     addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
     mcpServers,
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
-    env: { CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747), ...(tool === 'claude' ? compactEnv(compactWindow({ agent, project, config })) : {}) },
+    env: { ...(tool === 'codex' ? codexEnv(codexOwn) : {}), CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747), ...(tool === 'claude' ? compactEnv(compactWindow({ agent, project, config })) : {}) },
     // With no trace, commits never credit Claude, whatever the installation's setting.
     attribution: config.attribution !== false && !noTrace(project),
     maxMinutes: agent.max_minutes ?? 60,
@@ -1854,6 +1874,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     r = await proc.promise;
     l.process = null;
     l.pid = null;
+    // what the step took of the Codex account's plan, as Codex reported it in its session (src/codexaccount.mjs)
+    if (codexOwn) refreshCodexUsage(codexOwn);
     const activity = costActivity(r, tool, costStarted, now(), r.durationMs || (r.spentMs ?? spentMs) - spentMs);
     if (activity.durationMs || activity.tokens) {
       step.costActivity.push(activity);
@@ -2614,7 +2636,7 @@ export async function execute(run, { front = false } = {}) {
       }
       // Before each step, its account's sign-in (as at the start), the account read from the latest settings: the run
       // goes back to the queue at a safe point.
-      if (await signInBeforeStep(stepAccount(run, config).account)) {
+      if (await signInBeforeStep(stepAccount(run, config, undefined, step).account)) {
         l.pauseRequest = 'account';
         return await pauseForUpdate();
       }
@@ -2642,7 +2664,7 @@ export async function execute(run, { front = false } = {}) {
       if (paused && !l.cancelRequest) return await pauseForUpdate();
       // the account it ran out on (src/accounts.mjs): only that account's reset, or the project moved to another account, ends the wait
       if (waitUntil) {
-        const on = stepAccount(run, config).account;
+        const on = stepAccount(run, config, undefined, step).account;
         return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? on.id, ...(step.account === on.id && creditHold(on) ? { window: 'credit' } : {}) });
       }
       // Cut by an error of the AI service: the run waits for the connection with its copy, and goes on from this step by

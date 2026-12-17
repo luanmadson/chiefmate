@@ -8,7 +8,9 @@ import { appendFileSync, closeSync, createWriteStream, existsSync, openSync, rea
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { codexAccount, codexEnv } from './accounts.mjs';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
+import { loadConfig } from './config.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { t } from './i18n.mjs';
 import { clip, DATA, ensureDir, now, workedSince } from './util.mjs';
@@ -336,7 +338,22 @@ export function qualitySummary(records = readQuality()) {
 
 // ---------- Each tool's usage: its plan's limits, as the tool last read them, and the steps it ran ----------
 
-export const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+// The Codex account, read again at most once a second: the app's state asks for Codex's folder every few seconds.
+let codexKept = { at: 0, account: null };
+
+/** The Codex account of the settings (src/accounts.mjs), or null, also when the settings can't be read now. */
+function theCodexAccount() {
+  if (Date.now() - codexKept.at < 1000) return codexKept.account;
+  let account = null;
+  try {
+    account = codexAccount(loadConfig());
+  } catch {}
+  codexKept = { at: Date.now(), account };
+  return account;
+}
+
+/** Codex's folder: the Codex account's own (its "config_dir"), else CODEX_HOME, else ~/.codex. */
+export const codexHome = () => theCodexAccount()?.configDir || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 
 /** The end of a text file, at most "bytes" of it, from its first whole line. */
 function fileTail(file, bytes) {
@@ -521,7 +538,8 @@ export function spawnable(tool) {
  * denied)". Without that folder, Codex uses Windows PowerShell (System32), which the sandbox starts.
  */
 export function codexEnvironment(extra = {}) {
-  const env = environment(extra);
+  // every Codex process on the Codex account's folder, when it has one (its sign-in and its plan)
+  const env = environment({ ...codexEnv(theCodexAccount()), ...extra });
   if (process.platform !== 'win32') return env;
   for (const key of Object.keys(env).filter(k => k.toLowerCase() === 'path')) {
     env[key] = String(env[key]).split(';').filter(p => p && !/[\\/]Microsoft[\\/]WindowsApps[\\/]?$/i.test(p)).join(';');
@@ -571,6 +589,8 @@ const GROK_NO_COMPAT = Object.fromEntries(['CLAUDE', 'CURSOR'].flatMap(v => ['HO
 // ---------- The command lines ----------
 
 const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+// Codex has no "max": its highest level stands in (as it does for "none" its lowest).
+const CODEX_NEAREST = new Map([['max', 'xhigh'], ['none', 'minimal']]);
 // Grok refuses a level it doesn't know and the step dies at its start: the others go as the nearest one it takes.
 const GROK_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const GROK_NEAREST = new Map([['max', 'xhigh'], ['minimal', 'low'], ['none', 'low']]);
@@ -580,6 +600,7 @@ const GROK_NEAREST = new Map([['max', 'xhigh'], ['minimal', 'low'], ['none', 'lo
  */
 export function toolEffort(tool, effort) {
   if (tool === 'grok') effort = GROK_NEAREST.get(effort) ?? effort;
+  if (tool === 'codex') effort = CODEX_NEAREST.get(effort) ?? effort;
   const known = { codex: CODEX_EFFORTS, grok: GROK_EFFORTS }[tool];
   return (known ? known.includes(effort) : !!effort) ? effort : null;
 }
@@ -595,7 +616,7 @@ export function codexStepArgs({ dir, model, effort, session }) {
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
     '-c', 'windows.sandbox="unelevated"',
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
-    ...(CODEX_EFFORTS.includes(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+    ...(toolEffort('codex', effort) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort)}"`] : []),
   ];
   return session?.resume ? ['exec', 'resume', ...common, session.id, '-'] : ['exec', ...common, '-C', dir, '-'];
 }

@@ -28,7 +28,8 @@ export const PROFILE_DIR = path.join(DATA, 'browser-profile');
  * one from before accounts, also once it has a folder of its own.
  */
 export const readerAccount = (config, id = null) => {
-  if (id) return findAccount(config, id);
+  // the Codex account has no claude.ai page: no Claude account by that id
+  if (id) return (account => (account.codex ? { ...account, missing: true } : account))(findAccount(config, id));
   let c;
   try {
     c = config ?? loadConfig();

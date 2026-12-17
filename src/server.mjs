@@ -1869,7 +1869,7 @@ export function startServer() {
           const by = body.by === 'manager' && !isOwner(req.headers) && !remote ? 'manager' : 'owner';
           if (body.use) {
             const switched = switchAccount(body.use, { project: body.project || null, manager: !!body.manager, sessions: !!body.sessions }, {
-              why: body.why, by, config, signIns: logins, answering: chat.responding, running: !!body.project && !body.sessions && liveRuns().some(l => l.project === body.project),
+              why: body.why, by, config, signIns: logins, answering: chat.responding, running: !!body.project && !body.sessions && liveRuns().some(l => l.project === body.project), test: body.test === true,
             });
             nudgeQueue();
             return reply(res, 200, { switched, accounts: loginStates(loadConfig()) });
