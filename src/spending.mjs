@@ -17,7 +17,7 @@
 // keeps a margin for the owner; a project waits only for its own account.
 import path from 'node:path';
 import { afterWaits } from './after.mjs';
-import { accountData, accountLabel, defaultAccount, findAccount, listAccounts, manyAccounts, projectAccount } from './accounts.mjs';
+import { accountData, accountLabel, codexAccount, defaultAccount, findAccount, listAccounts, manyAccounts, projectAccount } from './accounts.mjs';
 import { creditNow } from './credit.mjs';
 import { frontUnits } from './fronts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
@@ -86,10 +86,13 @@ const current = (w, at = Date.now()) => typeof w?.used === 'number' && (!w.reset
 
 /**
  * "max_parallel": how many runs (of different projects) may go on at once, on one account: its own, else the general
- * one. 3 by default, at least 1. An API account's own only (1 without it): its runs share the month's credit.
+ * one. 3 by default, at least 1. An API account's own only (1 without it): its runs share the month's credit. The
+ * Codex account's own only too (1 without it).
  */
 export const configuredParallel = (config = loadConfig(), account = defaultAccount(config)) =>
-  account?.api ? account.api.parallel : Math.max(1, Math.floor(Number(setting(config, account, 'max_parallel', config.max_parallel)) || DEFAULT_AT_ONCE));
+  account?.api ? account.api.parallel
+    : account?.codex ? Math.max(1, Math.floor(Number(accountEntry(config, account)?.max_parallel)) || 1)
+      : Math.max(1, Math.floor(Number(setting(config, account, 'max_parallel', config.max_parallel)) || DEFAULT_AT_ONCE));
 
 /** "limits.pause_at_5h_window" (or the account's own "pause_at_5h_window"): a share from 0.05 to 1, or null (off: only the safety margin). */
 export function configuredPause(config = loadConfig(), account = defaultAccount(config)) {
@@ -136,7 +139,7 @@ export function sessionNow(config = loadConfig(), data = undefined, at = Date.no
   const pause = configuredPause(config, account);
   const limit = pause ?? SAFETY;
   const configured = { parallel, pause, limit, start: startShare(limit, configuredStart(config, account)), mode: sessionMode(parallel, pause) };
-  const boost = account?.api ? null : activeBoost(data, at);
+  const boost = account?.api || account?.codex ? null : activeBoost(data, at);
   if (!boost) return { ...configured, configured, boost: null };
   const all = Math.max(configured.limit, SPEND_TO);
   return { parallel: Math.max(parallel, MAX_AT_ONCE), pause: all, limit: all, start: all, mode: 'all', configured, boost };
@@ -152,9 +155,14 @@ export function effectiveLimits(config = loadConfig(), data = undefined, at = Da
   return { ...(config.limits ?? {}), ...(week !== undefined ? { pause_at_plan_week: week } : {}), pause_at_5h_window: session.limit, start_at_5h_window: session.start };
 }
 
-/** Each account's runs at once now (its boost included), and their sum: what the queue may start, account by account. */
+/**
+ * Each account's runs at once now (its boost included), and their sum: what the queue may start, account by account.
+ * The Codex account's too (src/accounts.mjs), while a project is on it.
+ */
 export function accountsParallel(config = loadConfig(), at = Date.now()) {
-  const accounts = listAccounts(config).map(a => ({ account: a, parallel: sessionNow(config, undefined, at, a).parallel }));
+  const codex = codexAccount(config);
+  const used = !!codex && Object.keys(config.projects ?? {}).some(id => projectAccount(config, id).id === codex.id);
+  const accounts = [...listAccounts(config), ...(used ? [codex] : [])].map(a => ({ account: a, parallel: sessionNow(config, undefined, at, a).parallel }));
   return { accounts, total: accounts.reduce((sum, a) => sum + a.parallel, 0) };
 }
 

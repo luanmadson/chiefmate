@@ -234,7 +234,8 @@ export function watchSignIns({ every = WATCH_MS } = {}) {
  * last read (at most 30 seconds); then why its runs wait, if they do (identityHold in src/identity.mjs), or null.
  */
 export async function signInBeforeStep(account) {
-  if (!account || account.missing) return null;
+  // the Codex account's sign-in is Codex's own, asked for by its step (signInFirst in src/runs.mjs)
+  if (!account || account.missing || account.codex) return null;
   if (watching && signInStamp(account) !== stamps.get(account.id)) await Promise.race([readSignIn(account), new Promise(resolve => setTimeout(resolve, 30_000).unref())]);
   return identityHold(account);
 }
@@ -603,8 +604,9 @@ export function runClaude(options) {
   const {
     dir, prompt, system, model, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0,
   } = options;
-  // The account it runs on (src/accounts.mjs): the one given, else the manager's (Chiefmate's own short calls).
-  const account = options.account ?? managerAccount();
+  // The account it runs on (src/accounts.mjs): the one given, else the manager's (Chiefmate's own short calls); never
+  // the Codex account, where Claude Code doesn't run (the manager's in its place).
+  const account = options.account?.codex ? managerAccount() : options.account ?? managerAccount();
   let accountVars;
   let hold = null;
   try {

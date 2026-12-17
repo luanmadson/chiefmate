@@ -6,7 +6,8 @@
 // folder, src/runs.mjs) and the next one runs on the new account, its conversation carried (src/resume.mjs); live
 // sessions open keep their account; the manager's answer going on, and its continuations, keep theirs (src/manager.mjs
 // reads its account once per answer). Refused: an account missing from the settings, signed out, held for who is
-// signed in to its folder (src/identity.mjs), or the one already in use.
+// signed in to its folder (src/identity.mjs), or the one already in use. The Codex account (src/accounts.mjs) takes only
+// a project, never one marked "sensitive", and while on standby only for a test (--test, said in the reason).
 import path from 'node:path';
 import { accountLabel, findAccount, listAccounts, managerAccount, openingAccount, projectAccount } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
@@ -43,6 +44,8 @@ export function switchTarget(config, { project = null, manager = false, sessions
  */
 export function refusal(account, { signIns = {}, store = identityStore } = {}) {
   if (account.missing) return `The Claude account "${account.id}" is not in the settings ("accounts"). The ids: node src/cli.mjs accounts`;
+  // the Codex account's sign-in is Codex's own: its steps ask for it when it is missing (src/runs.mjs)
+  if (account.codex) return null;
   const view = identityView(account, store);
   if (view.state === 'signed_out' || signIns[account.id]?.signedOut) return `No one is signed in to the folder of the Claude account ${accountLabel(account)}: sign it in first (node src/cli.mjs account-login ${account.id} --assist).`;
   const hold = identityHold(account, store);
@@ -56,12 +59,17 @@ export function refusal(account, { signIns = {}, store = identityStore } = {}) {
  * that answer and its continuations end); running: the project's step going on (it ends on its account). Returns the
  * switch kept: { at, by, what, project, from, to, why, applies ("now", "next_step" or "after_answer") }.
  */
-export function switchAccount(to, target = {}, { why, by = 'manager', config = loadConfig(), save = saveConfig, store = switchStore, identities = identityStore, signIns = {}, answering = false, running = false, at = now() } = {}) {
+export function switchAccount(to, target = {}, { why, by = 'manager', config = loadConfig(), save = saveConfig, store = switchStore, identities = identityStore, signIns = {}, answering = false, running = false, test = false, at = now() } = {}) {
   const reason = clip(String(why ?? '').trim(), WHY_MAX);
   if (!reason) throw new Error('Say why: --why "<reason>" (the owner reads it).');
   const { what, project, from } = switchTarget(config, target);
   const account = findAccount(config, to);
   if (account.api && what !== 'project') throw new Error(`${accountLabel(account)} is an API account: only a project's steps run on it, never your conversation nor live sessions (the plan's monthly API credit does not cover interactive use).`);
+  if (account.codex) {
+    if (what !== 'project') throw new Error(`${accountLabel(account)} is the Codex account: only a project's crew steps run on it, on Codex; your conversation and the live sessions of Claude Code stay on the Claude accounts.`);
+    if (config.projects?.[project]?.sensitive === true) throw new Error(`The project ${project} is marked sensitive: its work stays on Claude Code, never on the Codex account.`);
+    if (account.codex.standby && !test) throw new Error(`${accountLabel(account)} is on standby until ${config.owner || 'the owner'} turns it on: until then a project goes there only for a test or a need of the kind, with --test (say which in --why), and comes back once it is over.`);
+  }
   if (!String(to ?? '').trim()) throw new Error('Which account? node src/cli.mjs account-use <account> ... (the ids: node src/cli.mjs accounts)');
   const refused = refusal(account, { signIns, store: identities });
   if (refused) throw new Error(refused);
@@ -72,7 +80,7 @@ export function switchAccount(to, target = {}, { why, by = 'manager', config = l
   else next.projects[project] = { ...next.projects[project], [what === 'sessions' ? 'sessions_account' : 'account']: account.id };
   save(next);
   const applies = what === 'manager' && answering ? 'after_answer' : what === 'project' && running ? 'next_step' : 'now';
-  const record = { at, by, what, project, from: from.missing ? null : from.id, to: account.id, why: reason, applies };
+  const record = { at, by, what, project, from: from.missing ? null : from.id, to: account.id, why: reason, applies, ...(test && account.codex?.standby ? { test: true } : {}) };
   store.write([...(store.read() ?? []), record].slice(-KEEP));
   return record;
 }
@@ -127,7 +135,7 @@ export const latestSwitches = (store = switchStore, count = 5) => [...(store.rea
 
 /** What a switch moved, in the owner's language. */
 function movedText(s, config) {
-  const name = id => (id ? listAccounts(config).find(a => a.id === id)?.name ?? id : '—');
+  const name = id => (id ? findAccount(config, id).name ?? id : '—');
   const facts = { from: name(s.from), to: name(s.to), project: config.projects?.[s.project]?.name ?? s.project ?? '' };
   if (s.what === 'manager') return t("The manager's conversation goes from {from} to {to}", facts);
   if (s.what === 'sessions') return s.project ? t('New sessions of {project} go from {from} to {to}', facts) : t('New sessions go from {from} to {to}', facts);
@@ -139,7 +147,7 @@ export function switchNotices(config = loadConfig(), store = switchStore, at = D
   return (store.read() ?? []).filter(s => at - Date.parse(s.at) < SWITCH_NOTICE_MS).map(s => ({
     id: `switch:${s.at}:${s.what}:${s.project ?? ''}`, account: s.to, at: s.at,
     title: t('The manager switched an account'),
-    text: `${movedText(s, config)}: ${s.why}${s.applies === 'after_answer' ? ` (${t('once its answer ends')})` : s.applies === 'next_step' ? ` (${t('from its next step')})` : ''}`,
+    text: `${movedText(s, config)}${s.test ? ` (${t('a test')})` : ''}: ${s.why}${s.applies === 'after_answer' ? ` (${t('once its answer ends')})` : s.applies === 'next_step' ? ` (${t('from its next step')})` : ''}`,
   }));
 }
 
@@ -148,7 +156,7 @@ export function switchText(s, owner = 'the owner') {
   const who = { manager: 'you', owner }[s.by] ?? s.by;
   const what = s.what === 'manager' ? 'your conversation' : s.what === 'sessions' ? `new sessions${s.project ? ` of ${s.project}` : ''}` : `project ${s.project}`;
   const when = { after_answer: ', once that answer ended', next_step: ', from its next step' }[s.applies] ?? '';
-  return `${formatDateTime(s.at)}: ${who} moved ${what} from ${s.from ?? '-'} to ${s.to}${when} (${s.why})`;
+  return `${formatDateTime(s.at)}: ${who} moved ${what} from ${s.from ?? '-'} to ${s.to}${s.test ? ' as a test' : ''}${when} (${s.why})`;
 }
 
 /** The manager's line on the latest switches, or null. */

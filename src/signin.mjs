@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountHome, accountLabel, findAccount, knownHomes, listAccounts, sameFolder } from './accounts.mjs';
+import { accountHome, accountLabel, codexRefusal, findAccount, knownHomes, listAccounts, sameFolder } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { defaultBrowser, privateArgs, startDetached } from './defaultbrowser.mjs';
 import { formatDateTime, t } from './i18n.mjs';
@@ -85,6 +85,7 @@ export function expectation({ email = null, expectPlan = null } = {}) {
 export function startAssist(id, { email = null, expectPlan = null, move = false, dir = null, place = 'private', by = 'manager' } = {}, { config = loadConfig(), users = () => [], open, store = identityStore, at = now(), home = os.homedir(), tell = notifyOwner, alarm = tellOwner } = {}) {
   const account = findAccount(config, id);
   if (!String(id ?? '').trim() || account.missing) throw new Error(`Unknown Claude account: ${String(id ?? '')} (the ids: node src/cli.mjs accounts)`);
+  if (account.codex) throw new Error(codexRefusal(account));
   if (!['private', 'profile'].includes(place)) throw new Error('The sign-in page opens in a private window ("private") or the account\'s reading profile ("profile").');
   const expect = expectation({ email, expectPlan });
   const folder = signInFolder(config, account, { move, dir }, home);
@@ -276,7 +277,7 @@ export function carryUserSetup(from, to, { globalFile = path.join(from, '.claude
  */
 export async function verifyAssist(id, { exited = null } = {}, { config = loadConfig(), read, save = saveConfig, store = identityStore, at = now(), home = os.homedir(), tell = tellResult, alarm = tellOwner, carry = carryUserSetup } = {}) {
   const account = findAccount(config, id);
-  if (!String(id ?? '').trim() || account.missing) throw new Error(`Unknown Claude account: ${String(id ?? '')}`);
+  if (!String(id ?? '').trim() || account.missing || account.codex) throw new Error(`Unknown Claude account: ${String(id ?? '')}`);
   const waiting = store.read(account)?.assist;
   if (!waiting || waiting.status !== 'waiting') return { status: waiting?.status ?? 'none', account: account.id };
   const stdout = await read(waiting.dir);

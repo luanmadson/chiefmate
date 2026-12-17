@@ -3930,8 +3930,8 @@ test('effort: each level from its place, the project only, the history and the r
   assert.equal(runEffortChanges({ project: 'demo', started: '2000-01-01T00:00:00Z', ended: '2000-01-02T00:00:00Z' }, file).length, 0);
   assert.match(effortChangeLine(one), /manager: generalist in demo, low → max$/);
 
-  // A step records the level its tool was given: Codex has no max and runs at its own default.
-  assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max'), toolEffort('codex', 'xhigh'), toolEffort('grok', 'max')], ['max', null, null, 'xhigh', 'xhigh']);
+  // A step records the level its tool was given: Codex and Grok have no max and take their highest, xhigh.
+  assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max'), toolEffort('codex', 'xhigh'), toolEffort('grok', 'max')], ['max', null, 'xhigh', 'xhigh', 'xhigh']);
 });
 
 // The agents as entities (src/agents.mjs): made-up settings, nothing written outside the temporary folder.
