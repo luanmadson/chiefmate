@@ -1,4 +1,5 @@
-// Tests of the fixes of conflicts Chiefmate queues (src/merge.mjs, queueFix). Made-up runs only: nothing is queued.
+// Tests of the fixes of conflicts Chiefmate queues (src/merge.mjs, queueFix; made-up runs only: nothing is queued), the
+// manager's merge and the local merge into a clone of its own (a temporary git repository).
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -47,4 +48,52 @@ test("the manager's merge: a run of level 1 or a fix carrying the owner's Approv
   const gh = async () => { asked++; return { code: 0, output: '' }; };
   await assert.rejects(mergePr('o/r#1', { by: 'manager', head: 'abcdef1' }, { projects: {} }, { gh }), e => e.why === 'owner');
   assert.equal(asked, 0);
+});
+
+test("a local merge puts Chiefmate's own copy of the settings aside: it neither holds the merge nor goes in a commit", async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { mergeLocal, ownFiles, SAVE_MESSAGE } = await import('../src/merge.mjs');
+  const repo = path.join(temp, 'own-files');
+  const copy = path.join(repo, 'docs', 'settings');
+  mkdirSync(copy, { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  writeFileSync(path.join(copy, 'chiefmate.json'), '{ "old": true }\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'start');
+  const config = { backup_dir: copy };
+  assert.deepEqual(ownFiles(repo, config), ['docs/settings/chiefmate.json']);
+  assert.deepEqual(ownFiles(repo, { backup_dir: path.join(temp, 'elsewhere') }), [], 'a copy outside the clone');
+  assert.deepEqual(ownFiles(repo, {}), []);
+  const branch = name => {
+    git('checkout', '-q', '-b', name);
+    writeFileSync(path.join(repo, `${name}.txt`), `${name}\n`);
+    git('add', `${name}.txt`);
+    git('commit', '-q', '-m', name);
+    git('checkout', '-q', 'main');
+  };
+  const fresh = '{ "new": true }\n';
+  // Only the settings' copy changed (Chiefmate rewrote it): the merge goes, with no commit of it, and the copy is back.
+  branch('one');
+  writeFileSync(path.join(copy, 'chiefmate.json'), fresh);
+  assert.deepEqual(await mergeLocal({ dir: repo, branch: 'one', base: 'main' }, { config }), { saved: null });
+  assert.equal(readFileSync(path.join(copy, 'chiefmate.json'), 'utf8'), fresh, 'the copy was not written back');
+  assert.ok(!git('log', '--format=%s').includes(SAVE_MESSAGE), 'the copy was saved in a commit');
+  assert.ok(git('log', '-1', '--format=%s').startsWith('Merge'), 'no merge');
+  // The owner's own change still holds the merge without --save-pending, and the copy is back all the same.
+  branch('two');
+  writeFileSync(path.join(repo, 'a.txt'), 'the owner\n');
+  await assert.rejects(mergeLocal({ dir: repo, branch: 'two', base: 'main' }, { config }), e => e.pending);
+  assert.equal(readFileSync(path.join(copy, 'chiefmate.json'), 'utf8'), fresh, 'a refused merge lost the copy');
+  // With --save-pending, the owner's change goes in the commit, never the copy.
+  const { saved } = await mergeLocal({ dir: repo, branch: 'two', base: 'main' }, { savePending: true, config });
+  assert.deepEqual(saved.files, ['a.txt']);
+  assert.equal(git('show', '--format=', '--name-only', saved.commit), 'a.txt', 'the copy went in the saved commit');
+  assert.equal(readFileSync(path.join(copy, 'chiefmate.json'), 'utf8'), fresh);
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), 'M docs/settings/chiefmate.json');
 });

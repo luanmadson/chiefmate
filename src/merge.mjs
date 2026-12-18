@@ -12,10 +12,12 @@
 // A local merge into a clone with changes not committed is refused, unless the merge asks to save them first
 // ("savePending", "cli.mjs merge <run> --yes --save-pending"): only the tracked files changed, in one commit with a
 // neutral message, and only when neither they nor the branch conflict (savePendingFirst). Nothing leaves the computer.
+// The files Chiefmate writes itself in the clone (the redacted copy of the settings, ownFiles) are never the owner's
+// changes: put aside while it merges and written back after, they neither hold the merge nor go in a commit.
 // A merge that fails is kept on the run ("mergeFailed"), so its card shows it and never tries again by itself, and the
 // pull requests still waiting are checked again after every merge into their base branch (checkDeliveries): the fix of
 // a conflict is queued once, by Chiefmate (queueFix).
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, projectCrew } from './config.mjs';
 import { verdictIn } from './digest.mjs';
@@ -125,12 +127,51 @@ export async function savePendingFirst({ dir, branch }) {
 }
 
 /**
- * Merges the run's branch into the base branch checked out in the owner's clone, refusing anything unclear. With
- * savePending, the clone's changes to tracked files are saved in a commit first (savePendingFirst). Returns { saved }.
+ * The files of a clone that Chiefmate writes itself, by their path in it: the redacted copy of the settings when
+ * "backup_dir" is inside the clone (backupConfig in src/config.mjs), rewritten at every save of the settings.
  */
-async function mergeLocal({ dir, branch, base }, { savePending = false } = {}) {
+export function ownFiles(dir, config = {}) {
+  if (typeof config?.backup_dir !== 'string' || !config.backup_dir.trim()) return [];
+  const inside = path.relative(path.resolve(dir), path.resolve(config.backup_dir, 'chiefmate.json'));
+  return !inside || inside.startsWith('..') || path.isAbsolute(inside) ? [] : [inside.split(path.sep).join('/')];
+}
+
+/**
+ * Puts aside those of "files" (ownFiles) changed in the clone: their content kept, the file as committed in HEAD.
+ * Returns what writes them back as they were.
+ */
+async function asideOwnFiles(dir, files) {
+  const kept = [];
+  for (const file of files) {
+    const status = await git(dir, 'status', '--porcelain', '--untracked-files=no', '--', file);
+    const full = path.join(dir, file);
+    if (status.code !== 0 || !status.output.split(/\r?\n/).some(l => /^[ MT]{2} /.test(l) && /[MT]/.test(l.slice(0, 2))) || !existsSync(full)) continue;
+    const content = readFileSync(full);
+    if ((await git(dir, 'checkout', 'HEAD', '--', file)).code === 0) kept.push({ full, content });
+  }
+  return () => {
+    for (const { full, content } of kept) writeFileSync(full, content);
+  };
+}
+
+/**
+ * Merges the run's branch into the base branch checked out in the owner's clone, refusing anything unclear. With
+ * savePending, the clone's changes to tracked files are saved in a commit first (savePendingFirst). Chiefmate's own
+ * files there (ownFiles) are put aside for the merge and written back after it, whatever its end. Returns { saved }.
+ */
+export async function mergeLocal({ dir, branch, base }, { savePending = false, config = {} } = {}) {
   const current = (await git(dir, 'branch', '--show-current')).output.trim();
   if (current !== base) throw new Error(t('Check out {base} in {path} first: it has {current} checked out now.', { base, path: dir, current: current || '-' }));
+  const putBack = await asideOwnFiles(dir, ownFiles(dir, config));
+  try {
+    return await mergeAt({ dir, branch, base }, { savePending });
+  } finally {
+    putBack();
+  }
+}
+
+/** mergeLocal's merge, with Chiefmate's own files aside. */
+async function mergeAt({ dir, branch, base }, { savePending }) {
   const status = await git(dir, 'status', '--porcelain', '--untracked-files=no');
   let saved = null;
   if (status.code !== 0 || status.output.trim()) {
@@ -278,7 +319,7 @@ export async function mergeRun(id, { by = 'owner', savePending = false, ownerSai
         throw Object.assign(new Error(t("GitHub didn't merge the pull request: {output}", { output: clip(r.output, 500) })), { conflict: CONFLICT.test(r.output), detail: clip(r.output, 500) });
       }
     } else {
-      ({ saved } = await mergeLocal(where, { savePending }));
+      ({ saved } = await mergeLocal(where, { savePending, config }));
     }
   } catch (error) {
     if (where.kind === 'local') {
