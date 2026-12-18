@@ -663,10 +663,13 @@ export function toml(value) {
   return typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(String(value ?? ''));
 }
 
-// The variables of Codex's environment that carry an MCP server's secrets: never on its command line, never given to the
-// step's shell commands (shell_environment_policy.exclude).
+// The variables of Codex's environment that carry an MCP server's headers: never on its command line, never given to
+// the step's shell commands (shell_environment_policy.exclude).
 const SECRET_PREFIX = 'CHIEFMATE_MCP_';
-const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE/i;
+// A server's environment values Codex can't carry for it: Codex's own settings (its folder, its sign-in) would change
+// Codex itself; this computer's folders go as they are (they are no secret and Codex needs its own).
+const CODEX_OWN = /^(CODEX_|OPENAI_)/i;
+const COMPUTER = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i;
 
 /** Runs a server's headersHelper as Claude Code does (a command whose output is its headers, as JSON): { headers } or { error }, never its output. */
 export const runHeadersHelper = (command, { name, url }) => new Promise(resolve => {
@@ -675,7 +678,7 @@ export const runHeadersHelper = (command, { name, url }) => new Promise(resolve 
     try {
       headers = JSON.parse(stdout);
     } catch {}
-    if (headers && typeof headers === 'object' && !Array.isArray(headers)) return resolve({ headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v)])) });
+    if (!error && headers && typeof headers === 'object' && !Array.isArray(headers)) return resolve({ headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v)])) });
     resolve({ error: error?.killed ? 'its headersHelper took more than 15 s' : error ? `its headersHelper failed (code ${error.code ?? '?'})` : 'its headersHelper gave no headers' });
   });
 });
@@ -683,11 +686,12 @@ export const runHeadersHelper = (command, { name, url }) => new Promise(resolve 
 /**
  * The step's MCP servers (the settings' shape, Claude Code's: command, args and env; or type, url, headers and
  * headersHelper) as Codex takes them: { config: { name: server }, env, hidden, problems }. No secret goes on Codex's
- * command line nor in the step's records: a header reaches its server through a variable of Codex's environment
- * (env_http_headers), and so does an environment value whose name looks secret (env_vars, under its own name; the
- * others go as they are); those variables are kept from the step's shell commands (hidden). A headersHelper runs here,
- * outside the sandbox, as Claude Code runs it. Their tools are used without asking (no one is there to answer); a
- * server Codex can't start, or whose headers couldn't be had, is in problems.
+ * command line nor in the step's records: a server's environment values reach it by name (env_vars) and its headers
+ * through variables (env_http_headers), all in Codex's environment, kept from the step's shell commands (hidden). Codex
+ * gives a name one value, so a server whose value differs from another's under the same name is left out, and so is
+ * one that sets Codex's own settings. A headersHelper runs here, outside the sandbox, as Claude Code runs it: a server
+ * whose headers it can't give is left out. Their tools are used without asking (no one is there to answer). What was
+ * left out, and why, is in problems.
  */
 export async function codexServers(servers = {}, { helper = runHeadersHelper } = {}) {
   const config = {};
@@ -705,23 +709,36 @@ export async function codexServers(servers = {}, { helper = runHeadersHelper } =
   for (const [name, server] of Object.entries(servers ?? {})) {
     if (!server || typeof server !== 'object') continue;
     if (server.command) {
-      const all = Object.entries(server.env ?? {});
-      const secret = all.filter(([k]) => SECRET_NAME.test(k));
-      for (const [k, v] of secret) {
-        env[k] = String(v);
+      const all = Object.entries(server.env ?? {}).map(([k, v]) => [k, String(v)]);
+      const own = all.find(([k]) => CODEX_OWN.test(k));
+      if (own) {
+        problems.push(`${name}: its environment sets ${own[0]}, one of Codex's own settings`);
+        continue;
+      }
+      const carried = all.filter(([k]) => !COMPUTER.test(k));
+      const clash = carried.find(([k, v]) => k in env && env[k] !== v);
+      if (clash) {
+        problems.push(`${name}: its ${clash[0]} differs from another server's, and Codex gives a name one value`);
+        continue;
+      }
+      for (const [k, v] of carried) {
+        env[k] = v;
         hidden.add(k);
       }
-      const plain = all.filter(([k]) => !SECRET_NAME.test(k));
+      const plain = all.filter(([k]) => COMPUTER.test(k));
       config[name] = {
         command: server.command, args: server.args ?? [], ...(plain.length ? { env: Object.fromEntries(plain) } : {}),
-        ...(secret.length ? { env_vars: secret.map(([k]) => k) } : {}), ...(server.cwd ? { cwd: server.cwd } : {}), ...common,
+        ...(carried.length ? { env_vars: carried.map(([k]) => k) } : {}), ...(server.cwd ? { cwd: server.cwd } : {}), ...common,
       };
     } else if (server.url && server.type !== 'sse') {
       let headers = { ...(server.headers ?? {}) };
       if (server.headersHelper) {
         const got = await helper(server.headersHelper, { name, url: server.url });
-        if (got.headers) headers = { ...headers, ...got.headers };
-        else problems.push(`${name}: ${got.error}`);
+        if (!got.headers) {
+          problems.push(`${name}: ${got.error}`);
+          continue;
+        }
+        headers = { ...headers, ...got.headers };
       }
       const entries = Object.entries(headers);
       config[name] = { url: server.url, ...(entries.length ? { env_http_headers: Object.fromEntries(entries.map(([k, v]) => [k, kept(v)])) } : {}), ...common };
@@ -749,14 +766,37 @@ export const guardCommand = rulesFile => {
   return `node ${quote(fileURLToPath(new URL('./codexguard.mjs', import.meta.url)))} ${quote(rulesFile)}`;
 };
 
-/** Whether the guard answers as it should here, as Codex will run it: refusing a push, letting a harmless command run. */
-export function guardWorks(rulesFile, env = process.env) {
-  const ask = command => spawnSync(guardCommand(rulesFile), {
-    shell: true, env, encoding: 'utf8', windowsHide: true, timeout: 20_000,
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: process.cwd() }),
+/**
+ * Whether the guard answers as it should here, as Codex will run it (through a shell, its "node" from the path): refusing
+ * a push and letting a harmless command run, each within 20 seconds, without holding Chiefmate meanwhile.
+ */
+export async function guardWorks(rulesFile, env = process.env) {
+  const ask = command => new Promise(resolve => {
+    let stderr = '';
+    let child;
+    try {
+      child = spawn(guardCommand(rulesFile), { shell: true, env, windowsHide: true });
+    } catch {
+      return resolve({ status: null, stderr });
+    }
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve({ status: null, stderr });
+    }, 20_000);
+    child.stderr.on('data', d => (stderr += d));
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ status: null, stderr });
+    });
+    child.on('close', status => {
+      clearTimeout(timer);
+      resolve({ status, stderr });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: process.cwd() }));
   });
-  const refused = ask('git push origin main');
-  return refused.status === 2 && /Chiefmate/.test(refused.stderr ?? '') && ask('git status').status === 0;
+  const [refused, allowed] = await Promise.all([ask('git push origin main'), ask('git status')]);
+  return refused.status === 2 && /Chiefmate/.test(refused.stderr) && allowed.status === 0;
 }
 
 /**
@@ -764,21 +804,18 @@ export function guardWorks(rulesFile, env = process.env) {
  * lines and the prompt through standard input. Without the owner's own configuration (--ignore-user-config; the sign-in
  * stays), never asking (no one is there to answer), in its sandbox: workspace-write (it writes only the working copy
  * and keeps .git read-only; it reads the step's other folders without writing there), or read-only for an agent that
- * doesn't edit (readOnly: a team lead). With its guard (guardFile, src/codexguard.mjs, tried first: guardWorks) Codex
- * runs Chiefmate's checks before each shell command, has the network and its git no address to push to; with no guard,
- * no network. servers: the step's MCP servers, from codexServers.
+ * doesn't edit (readOnly: a team lead); with the network (its unelevated sandbox on Windows never closes it). With its
+ * guard (guardFile, src/codexguard.mjs, tried first: guardWorks; a step whose guard doesn't answer doesn't start, in
+ * src/runs.mjs) Codex runs Chiefmate's checks before each shell command; its git never has an address to push to.
+ * servers: the step's MCP servers, from codexServers.
  */
 export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false }) {
   const common = [
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
     '-c', 'windows.sandbox="unelevated"',
-    ...(guardFile
-      ? [
-        '--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: 30 }] }])}`,
-        // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open
-        ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']), '-c', `shell_environment_policy.set=${toml(noPushEnvironment())}`,
-      ]
-      : []),
+    ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: 30 }] }])}`] : []),
+    // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway
+    ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']), '-c', `shell_environment_policy.set=${toml(noPushEnvironment())}`,
     ...(servers?.hidden?.length ? ['-c', `shell_environment_policy.exclude=${toml(servers.hidden)}`] : []),
     ...Object.entries(servers?.config ?? {}).flatMap(([name, server]) => ['-c', `mcp_servers.${tomlKey(name)}=${toml(server)}`]),
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),

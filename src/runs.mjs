@@ -1796,6 +1796,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     saveRun(run);
     return {};
   }
+  // On Codex, the rules its guard reads before each shell command (src/codexguard.mjs), written afresh at each start,
+  // and the guard tried as Codex will run it: Codex lets a command through when its guard doesn't run, and its sandbox
+  // on Windows leaves the network open, so a step whose guard doesn't answer as it should never starts.
+  const guardFile = tool === 'codex' ? codexGuardFile(run.id, name, access, agent) : null;
+  if (guardFile && !(await guardWorks(guardFile, codexEnvironment(codexEnv(codexOwn))))) {
+    Object.assign(step, { status: 'failed', ended: now(), error: t("Chiefmate's guard for Codex didn't answer as it should, so this step didn't start: it never runs on Codex without it. Resume the run to try again.") });
+    saveRun(run);
+    return {};
+  }
 
   // The files the step writes, and the other actions after them (a shell command in full, not the logbook's clipped
   // line): one gone or unreadable at the end is probably the antivirus's.
@@ -1838,10 +1847,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     disallowed,
     addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
     mcpServers,
-    // On Codex: its MCP servers as Codex takes them (their secrets out of its command line), the rules its guard reads
-    // before each shell command (src/codexguard.mjs), written afresh at each start, and its sandbox.
+    // On Codex: its MCP servers as Codex takes them (their secrets out of its command line), its guard and its sandbox.
     codexServers: servers,
-    guardFile: tool === 'codex' ? codexGuardFile(run.id, name, access, agent) : null,
+    guardFile,
     readOnly: tool === 'codex' && codexReadOnly(agent),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
@@ -1878,12 +1886,6 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
       }
     },
   };
-  // Codex lets a command through when its guard doesn't run: tried first, as Codex will run it; a guard that doesn't
-  // answer as it should leaves the step without the network, as before the guard.
-  if (common.guardFile && !guardWorks(common.guardFile, codexEnvironment(common.env))) {
-    logAction(l, { type: 'action', text: t("Chiefmate's guard didn't answer as it should: this step on Codex goes without the network") });
-    common.guardFile = null;
-  }
   let turn = prompt;
   let spentMs = paused?.spentMs ?? 0;
   const total = paused?.total ?? { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, turns: 0, durationMs: 0, subagents: 0 };

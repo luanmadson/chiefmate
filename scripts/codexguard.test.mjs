@@ -77,7 +77,7 @@ test("a folder the step may not read is refused, by its whole path, from home, o
   }
 });
 
-test('the guard never fails open: no rules, a call it cannot read, one with no command or an error of its own refuse', () => {
+test('the guard never fails open: no rules, a call it cannot read, one with no command or an error of its own refuse', async () => {
   assert.match(guardVerdict(call('git status'), null, HOME), /no rules/);
   assert.match(guardVerdict(call('git status'), {}, HOME), /no rules/);
   assert.match(guardVerdict({ tool_name: 'Bash', tool_input: {} }, rules, HOME) ?? '', /no command/, 'a call with no command let through');
@@ -99,18 +99,25 @@ test('the guard never fails open: no rules, a call it cannot read, one with no c
   assert.equal(run(JSON.stringify(call('git status'))).status, 0);
   assert.equal(run(JSON.stringify(call('git status')), path.join(dir, 'missing.json')).status, 2, 'ran with no rules');
   // Before each step, as Codex will run it (through a shell, with "node" from the path).
-  assert.equal(guardWorks(file), true, "the guard didn't answer as Codex will run it");
-  assert.equal(guardWorks(file, { ...process.env, PATH: '', Path: '' }), false, 'a guard that cannot start taken as working');
+  assert.equal(await guardWorks(file), true, "the guard didn't answer as Codex will run it");
+  assert.equal(await guardWorks(file, { ...process.env, PATH: '', Path: '' }), false, 'a guard that cannot start taken as working');
+  assert.equal(await guardWorks(path.join(dir, 'missing.json')), false, 'a guard with no rules taken as working');
 });
 
 test("a step on Codex: the network, its MCP servers, the guard before each command, a git that can't push, read-only for a lead", async () => {
   const servers = await codexServers({
-    playwright: { command: 'npx', args: ['@playwright/mcp', '--config', 'C:/a b/c.json'], env: { DEBUG: '1', API_KEY: 'k-123' } },
+    playwright: { command: 'npx', args: ['@playwright/mcp', '--config', 'C:/a b/c.json'], env: { DB_URL: 'postgres://u:p-000@h/db', API_KEY: 'k-123', PATH: 'C:/bin' } },
     'web site': { type: 'http', url: 'https://x/mcp', headers: { 'X-Id': 'h-456' }, headersHelper: 'helper' },
     broken: { type: 'http', url: 'https://z/mcp', headersHelper: 'fails' },
+    other: { command: 'node', args: ['b.js'], env: { API_KEY: 'k-999' } },
+    same: { command: 'node', args: ['c.js'], env: { API_KEY: 'k-123' } },
+    codexy: { command: 'node', args: ['d.js'], env: { OPENAI_API_KEY: 'o-1' } },
     old: { type: 'sse', url: 'https://y' },
   }, { helper: async command => (command === 'helper' ? { headers: { Authorization: 'Bearer s-789' } } : { error: 'its headersHelper failed (code 1)' }) });
-  assert.deepEqual(servers.problems, ["broken: its headersHelper failed (code 1)", "old: Codex can't start this kind of server"]);
+  assert.deepEqual(servers.problems, [
+    'broken: its headersHelper failed (code 1)', "other: its API_KEY differs from another server's, and Codex gives a name one value",
+    "codexy: its environment sets OPENAI_API_KEY, one of Codex's own settings", "old: Codex can't start this kind of server",
+  ]);
   const args = codexStepArgs({ dir: COPY, model: 'gpt-x', session: {}, servers, guardFile: 'C:/data/runs/r/01-writer.guard.json' });
   const settings = args.filter((a, i) => args[i - 1] === '-c');
   const setting = key => settings.find(s => s.startsWith(`${key}=`))?.slice(key.length + 1);
@@ -121,19 +128,19 @@ test("a step on Codex: the network, its MCP servers, the guard before each comma
   assert.match(setting('hooks.PreToolUse'), /^\[\{matcher = "Bash", hooks = \[\{type = "command", command = "node \\".+codexguard\.mjs\\" \\"C:\/data\/runs\/r\/01-writer\.guard\.json\\"", timeout = 30\}\]\}\]$/);
   assert.match(setting('shell_environment_policy.set'), /GIT_CONFIG_COUNT = "5".*GIT_CONFIG_KEY_0 = "url\.no-push:\/\/\.pushInsteadOf", GIT_CONFIG_VALUE_0 = "https:\/\/"/);
   // the servers: their secrets in Codex's environment, never on its command line, and kept from the step's commands
-  assert.equal(setting('mcp_servers.playwright'), '{command = "npx", args = ["@playwright/mcp", "--config", "C:/a b/c.json"], env = {DEBUG = "1"}, env_vars = ["API_KEY"], default_tools_approval_mode = "approve", startup_timeout_sec = 60}');
+  assert.equal(setting('mcp_servers.playwright'), '{command = "npx", args = ["@playwright/mcp", "--config", "C:/a b/c.json"], env = {PATH = "C:/bin"}, env_vars = ["DB_URL", "API_KEY"], default_tools_approval_mode = "approve", startup_timeout_sec = 60}');
+  assert.equal(setting('mcp_servers.same'), '{command = "node", args = ["c.js"], env_vars = ["API_KEY"], default_tools_approval_mode = "approve", startup_timeout_sec = 60}', 'the same value under the same name refused');
   assert.equal(setting('mcp_servers."web site"'), '{url = "https://x/mcp", env_http_headers = {X-Id = "CHIEFMATE_MCP_1", Authorization = "CHIEFMATE_MCP_2"}, default_tools_approval_mode = "approve", startup_timeout_sec = 60}');
-  assert.equal(setting('mcp_servers.broken'), '{url = "https://z/mcp", default_tools_approval_mode = "approve", startup_timeout_sec = 60}');
-  assert.equal(setting('mcp_servers.old'), undefined, 'a server Codex cannot start given to it');
-  assert.deepEqual(servers.env, { API_KEY: 'k-123', CHIEFMATE_MCP_1: 'h-456', CHIEFMATE_MCP_2: 'Bearer s-789' });
-  assert.equal(setting('shell_environment_policy.exclude'), '["CHIEFMATE_MCP_*", "API_KEY"]');
-  assert.ok(!args.some(a => /k-123|h-456|s-789/.test(a)), 'a secret on the command line');
+  for (const left of ['broken', 'other', 'codexy', 'old']) assert.equal(setting(`mcp_servers.${left}`), undefined, `${left} given to Codex`);
+  assert.deepEqual(servers.env, { DB_URL: 'postgres://u:p-000@h/db', API_KEY: 'k-123', CHIEFMATE_MCP_1: 'h-456', CHIEFMATE_MCP_2: 'Bearer s-789' });
+  assert.equal(setting('shell_environment_policy.exclude'), '["CHIEFMATE_MCP_*", "DB_URL", "API_KEY"]');
+  assert.ok(!args.some(a => /k-123|k-999|h-456|s-789|p-000|o-1/.test(a)), 'a secret on the command line');
   // A team lead (no edit): read-only, the network as Windows' sandbox leaves it.
   const lead = codexStepArgs({ dir: COPY, session: {}, guardFile: 'C:/g.json', readOnly: true });
   assert.ok(lead.includes('sandbox_mode="read-only"') && !lead.some(a => /network_access/.test(a)) && lead.some(a => a.startsWith('hooks.PreToolUse=')));
-  // Without a guard (none, or it didn't answer): no network, and no hook.
+  // Without a guard (a step never starts so, src/runs.mjs): no hook, and still no address to push to.
   const bare = codexStepArgs({ dir: COPY, session: {} });
-  assert.ok(!bare.some(a => /network_access|hooks\.|pushInsteadOf/.test(a)) && !bare.includes('--dangerously-bypass-hook-trust'), 'the network without the guard');
+  assert.ok(!bare.some(a => /hooks\./.test(a)) && !bare.includes('--dangerously-bypass-hook-trust') && bare.some(a => /pushInsteadOf/.test(a)));
   // Going on in the same session: the same rules.
   const resumed = codexStepArgs({ dir: COPY, session: { resume: true, id: 't1' }, guardFile: 'C:/g.json', servers });
   assert.deepEqual(resumed.slice(0, 2), ['exec', 'resume']);
