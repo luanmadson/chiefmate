@@ -3134,7 +3134,7 @@ async function main() {
         const u = refreshCodexUsage(codex);
         const s = sessionNow(config, undefined, Date.now(), codex);
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === codex.id);
-        console.log(`${accountLabel(codex)}: the Codex account (the crew's steps of its projects, and those chosen for Codex in others), ${codex.configDir ? `its own folder, ${codex.configDir}` : "Codex's own folder (~/.codex)"}${codex.codex.standby ? `; ON STANDBY until ${config.owner || 'the owner'} turns it on (a project goes there only for a test: account-use ${codex.id} --project <id> --test)` : ''}`);
+        console.log(`${accountLabel(codex)}: the Codex account (the crew's and team leads' steps of its projects, and the crew's chosen for Codex in others), ${codex.configDir ? `its own folder, ${codex.configDir}` : "Codex's own folder (~/.codex)"}${codex.codex.standby ? `; ON STANDBY until ${config.owner || 'the owner'} turns it on (a project goes there only for a test: account-use ${codex.id} --project <id> --test)` : ''}`);
         console.log(`  signed in: ${(await signedIn('codex')) ? 'yes' : 'NO: sign it in with "codex login"'}${u.plan ? `; plan ${u.plan}` : ''}`);
         // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
         const five = u.five_hour || !u.seven_day ? `5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; ` : '';

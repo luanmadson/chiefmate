@@ -8,6 +8,7 @@ import path from 'node:path';
 import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, codexAccount, codexEnv, knownHomes, managerAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
+import { deniedCommands, deniedPaths, PUBLISHING } from './codexguard.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { addAgentLesson, agentKey, memoryOn } from './agents.mjs';
 import { applyMemory, memoryChangeWords, ownMemoryLines, readDecisions, takeMemoryBlock } from './memory.mjs';
@@ -49,7 +50,7 @@ import { citeContext, nowNote } from './prcites.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
-import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
+import { chooseTool, codexEnvironment, codexServers, GROK_DENY, guardWorks, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
   advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
@@ -860,12 +861,15 @@ export function stepAccount(run, config, load = loadConfig, step = undefined) {
   const account = projectAccount(latest, run.project);
   const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
   if (account.codex) return { account: codexStep(next) ? account : managerAccount(latest), config: latest };
-  const codex = codexStep(next) && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
+  const codex = codexStep(next) && next.agent !== LEAD && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
   return { account: codex ?? account, config: latest };
 }
 
-/** Whether a step of a project on the Codex account runs on Codex: a crew member's, never the manager's (its final review) nor the team lead's. */
-export const codexStep = step => !!step && step.agent !== 'manager' && step.agent !== LEAD;
+/**
+ * Whether a step of a project on the Codex account runs on Codex: a crew member's or its team lead's, never the
+ * manager's (its final review). In a project on another account, only a crew member's goes there (stepOnCodex).
+ */
+export const codexStep = step => !!step && step.agent !== 'manager';
 
 /**
  * Whether a crew step goes on Codex: the tool it runs on, while it goes on or stays paused; else the one chosen for its
@@ -1348,7 +1352,8 @@ export function toolLines(tool) {
     return [
       '',
       '## Working on Codex',
-      "- You run on the Codex CLI, in its sandbox: you may write only inside the working copy, its `.git` folder is read-only and there is no network. So leave your changes uncommitted: Chiefmate commits them when your step ends. Don't install packages from the network; if the work truly needs it, say so in your report.",
+      "- You run on the Codex CLI, in its sandbox: you may write only inside the working copy (the other folders this step was given are for reading), and its `.git` folder is read-only. So leave your changes uncommitted: Chiefmate commits them when your step ends. You have the network and this step's MCP tools, as on Claude Code.",
+      "- Chiefmate's guard checks each shell command before it runs, as Claude Code's rules do there: a command that would publish (git push, git remote, gh pr, gh repo, gh api, gh gist, gh release, gh workflow, gh secret, requests to GitHub's API, tailscale serve, tailscale funnel) or that names a folder this step may not read (Chiefmate's `data/`, other projects' working copies, private folders) is refused, even inside a longer command line. A refused command was not run. Your git has no address to push to either.",
       "- Chiefmate's command line above (needs-you, plan, defect) talks to Chiefmate on this computer and works from the sandbox.",
       // Codex's unelevated sandbox on Windows: libuv's named pipes are refused (EPERM), the process itself is not.
       ...(process.platform === 'win32' ? ["- On Windows, the sandbox refuses the pipes a program opens to read the output of another one it starts: Node.js's child_process with its default stdio fails with EPERM, so do most test runners (`node --test`, `npm test`) and scripts that call git that way. That is the sandbox, not your change: don't spend time on it, nor change the project to get around it. Chiefmate runs the project's checks itself after the crew's steps, outside the sandbox; say in your report which ones you couldn't run."] : []),
@@ -1373,6 +1378,51 @@ export function stepTools(agent, mcp, access) {
     tools: [...new Set([...(agent.tools ?? []), ...mcp.tools])],
     disallowed: [...new Set([...ALWAYS_DISALLOWED, ...(agent.disallowed ?? []), ...access.denied])],
   };
+}
+
+/**
+ * Writes the rules of a step's guard on Codex (src/codexguard.mjs), in its run's folder: the paths it may not read and
+ * its agent's own command rules. Returns the file.
+ */
+function codexGuardFile(runId, name, access, agent) {
+  const file = path.join(runDir(runId), `${name}.guard.json`);
+  writeFileSync(file, JSON.stringify({ paths: deniedPaths(access.denied), commands: deniedCommands(agent.disallowed) }, null, 2));
+  return file;
+}
+
+/** Whether an agent's step on Codex runs in its read-only sandbox: one that doesn't edit files (a team lead). */
+export const codexReadOnly = agent => ['Edit', 'Write'].some(tool => (agent?.disallowed ?? []).includes(tool));
+
+/**
+ * The same for a step on Codex: its MCP servers' tools, and what it may not do: the commands its guard refuses
+ * (src/codexguard.mjs: those that publish and its agent's own), the folders it may not read and, read-only, any edit.
+ */
+export const codexTools = (mcp, access, agent = {}) => ({
+  tools: mcp.tools,
+  disallowed: [
+    ...PUBLISHING.map(words => `Shell: ${words.join(' … ')}`), ...deniedCommands(agent.disallowed).map(words => `Shell: ${words.join(' … ')}`),
+    ...(codexReadOnly(agent) ? ['Edit, Write (read-only sandbox)'] : []), ...deniedPaths(access.denied).map(p => `Read: ${p}`),
+  ],
+});
+
+/** An MCP server as the records show it: the values of its environment and headers hidden (they may be secrets). */
+export const shownServer = server => {
+  if (!server || typeof server !== 'object') return server;
+  const hide = values => Object.fromEntries(Object.keys(values).map(k => [k, '(hidden)']));
+  return { ...server, ...(server.env ? { env: hide(server.env) } : {}), ...(server.headers ? { headers: hide(server.headers) } : {}) };
+};
+
+/** A step's command line as the records show it: Claude Code's MCP servers (--mcp-config) with their secrets hidden. */
+export function shownArgs(args) {
+  return args.map((arg, i) => {
+    if (args[i - 1] !== '--mcp-config') return arg;
+    try {
+      const parsed = JSON.parse(arg);
+      return JSON.stringify({ ...parsed, mcpServers: Object.fromEntries(Object.entries(parsed.mcpServers ?? {}).map(([n, v]) => [n, shownServer(v)])) });
+    } catch {
+      return '(hidden)';
+    }
+  });
 }
 
 /**
@@ -1402,7 +1452,7 @@ const bullets = items => (items.length ? items.map(i => `- \`${i}\``).join('\n')
 // How each tool runs a step, for its context report.
 const TOOL_CONTEXT = {
   claude: "- The user's own Claude Code configuration: none. Setting sources `project,local` (no user settings, hooks, plugins or skills), `claudeMdExcludes` for `~/.claude` (no global CLAUDE.md or rules), `--strict-mcp-config`.",
-  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), in its `workspace-write` sandbox (it writes only the working copy, `.git` is read-only, no network), never asking. Chiefmate commits what it leaves. No MCP server and no extra folder are given to it.",
+  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), never asking, in its sandbox: `workspace-write` (it writes only the working copy, `.git` read-only; the folders below are read only), or `read-only` for an agent that doesn't edit; with the network. Chiefmate commits what it leaves. Before each shell command Chiefmate's guard (src/codexguard.mjs, a PreToolUse hook, tried before the step) refuses what is denied below, and its git has no address to push to (`pushInsteadOf`). Its MCP servers are below, their tools used without asking, their secrets kept out of its command line and of its shell commands.",
   grok: "- Grok CLI (`grok --prompt-file`): approving its own actions except the deny rules below (Grok takes no hook from the command line), without the owner's Claude Code and Cursor hooks, MCP servers, skills, rules and instructions (`GROK_CLAUDE_*` and `GROK_CURSOR_*` off); Grok's own settings (`~/.grok`) still apply. No MCP server and no extra folder are given to it.",
 };
 
@@ -1441,7 +1491,7 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
     bullets(disallowed),
     '',
     '## External tools (MCP)',
-    mcp.names.length ? mcp.names.map(n => `- \`${n}\`: \`${JSON.stringify(mcp.servers[n])}\``).join('\n') : '- (none)',
+    mcp.names.length ? mcp.names.map(n => `- \`${n}\`: \`${JSON.stringify(shownServer(mcp.servers[n]))}\``).join('\n') : '- (none)',
     ...(mcp.unknown.length ? [`- Released but missing from "mcp_servers": ${mcp.unknown.join(', ')}`] : []),
     '',
     "## The repository's instruction files",
@@ -1451,7 +1501,7 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
     builder,
     '',
     '## Command line',
-    fenced(args.map(a => (/[\s"{}]/.test(a) ? JSON.stringify(a) : a)).join(' ')),
+    fenced(shownArgs(args).map(a => (/[\s"{}]/.test(a) ? JSON.stringify(a) : a)).join(' ')),
     '',
     tool === 'claude' ? "## System prompt (added to Claude Code's own)" : "## The agent's instructions (at the top of the first prompt)",
     fenced(agent.instructions, 'markdown'),
@@ -1662,9 +1712,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
   const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
-  const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
+  const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : tool === 'codex' ? codexTools(mcp, access, agent) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
+  // On Codex, its MCP servers (a server's headersHelper runs now, outside the sandbox); one it can't have, told.
+  const servers = tool === 'codex' ? await codexServers(mcpServers) : null;
+  for (const problem of servers?.problems ?? []) logAction(l, { type: 'action', text: t('An MCP server could not go to Codex: {problem}', { problem }) });
 
   // The crew's scratch folder and Playwright's files stay out of git, the exclude's repeated lines dropped.
   await keepOutOfGit(dir).catch(error => logAction(l, { type: 'action', text: t("Couldn't update the working copy's local exclude: {error}", { error: error.message }) }));
@@ -1743,6 +1796,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     saveRun(run);
     return {};
   }
+  // On Codex, the rules its guard reads before each shell command (src/codexguard.mjs), written afresh at each start,
+  // and the guard tried as Codex will run it: Codex lets a command through when its guard doesn't run, and its sandbox
+  // on Windows leaves the network open, so a step whose guard doesn't answer as it should never starts.
+  const guardFile = tool === 'codex' ? codexGuardFile(run.id, name, access, agent) : null;
+  if (guardFile && !(await guardWorks(guardFile, codexEnvironment(codexEnv(codexOwn))))) {
+    Object.assign(step, { status: 'failed', ended: now(), error: t("Chiefmate's guard for Codex didn't answer as it should, so this step didn't start: it never runs on Codex without it. Resume the run to try again.") });
+    saveRun(run);
+    return {};
+  }
 
   // The files the step writes, and the other actions after them (a shell command in full, not the logbook's clipped
   // line): one gone or unreadable at the end is probably the antivirus's.
@@ -1785,6 +1847,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     disallowed,
     addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
     mcpServers,
+    // On Codex: its MCP servers as Codex takes them (their secrets out of its command line), its guard and its sandbox.
+    codexServers: servers,
+    guardFile,
+    readOnly: tool === 'codex' && codexReadOnly(agent),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
     env: { ...(tool === 'codex' ? codexEnv(codexOwn) : {}), CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747), ...(tool === 'claude' ? compactEnv(compactWindow({ agent, project, config })) : {}) },
