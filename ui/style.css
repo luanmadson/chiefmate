@@ -2370,8 +2370,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .statusbar { height: 28px; }
   .statusbar:not(.offline) .sb-run, .statusbar .sb-desk, .statusbar .sb-long, .statusbar:has(.sb-spare) :is(.sb-five, .sb-week) { display: none; }
   .statusbar .sb-short { display: inline; }
-  /* With several accounts, each one's window and week stay; the spare mark gives way (the Usage section has it) */
-  .statusbar:has(.sb-account) .sb-spare { display: none; }
+  /* With several accounts, each one's window and week stay; the spare mark and the Codex account give way (no room:
+     a number cut at the edge would mislead; the Usage section has them) */
+  .statusbar:has(.sb-account) :is(.sb-spare, .sb-codex) { display: none; }
   .statusbar .group:has(.sb-account) { gap: 10px; }
   /* A lost connection is said whole, on two lines if needed, instead of scrolling sideways */
   .statusbar.offline { height: auto; min-height: 28px; padding-block: 4px; white-space: normal; overflow: hidden; }

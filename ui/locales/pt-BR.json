@@ -3111,6 +3111,7 @@
   "Notices": "Avisos",
   "Usage: not read yet.": "Uso: ainda não lido.",
   "{account}: 5-hour window {window}, plan week {week}.": "{account}: janela de 5 horas {window}, semana do plano {week}.",
+  "{account}: plan week {week}.": "{account}: semana do plano {week}.",
   "The manager's conversation": "Conversa do gerente",
   "Chiefmate's short calls": "Chamadas curtas do Chiefmate",
   "from {from} to now": "de {from} até agora",

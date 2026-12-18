@@ -3,7 +3,7 @@
 // owner's own). Kept as the Claude accounts' usage is (data/accounts/<id>/usage.json, src/store.mjs), so the same rules
 // read it: the pauses before each step (src/runs.mjs), the queue's waits, the autopilot and the manager's lines.
 import { codexHome, codexPlan } from './tools.mjs';
-import { keepUsage, readUsage } from './store.mjs';
+import { keepUsage, readUsage, shownUsage } from './store.mjs';
 
 const FIVE_HOURS = 300;
 const WEEK = 7 * 24 * 60;
@@ -36,4 +36,14 @@ export function refreshCodexUsage(account, { read = codexPlan } = {}) {
   if (!now || (kept.updated && Date.parse(kept.updated) >= Date.parse(now.updated ?? ''))) return kept;
   keepUsage(now, account);
   return now;
+}
+
+/**
+ * The Codex account for the app's status bar: { id, name, standby, usage: { five_hour, seven_day, updated } } (a window
+ * past its renewal with no reading since shows as expired: shownUsage), or null with no Codex account.
+ */
+export function codexStatus(account, { read = codexPlan, at = Date.now() } = {}) {
+  if (!account?.codex) return null;
+  const usage = shownUsage(refreshCodexUsage(account, { read }), at);
+  return { id: account.id, name: account.name, standby: !!account.codex.standby, usage: { five_hour: usage.five_hour ?? null, seven_day: usage.seven_day ?? null, updated: usage.updated ?? null } };
 }

@@ -19,7 +19,7 @@ import { openCleanups } from './cleanup.mjs';
 import { callableAgents, openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { setCardsReader } from './actions.mjs';
-import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
+import { accountHome, codexAccount, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, faceSeed, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
@@ -67,6 +67,7 @@ import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQ
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
+import { codexStatus } from './codexaccount.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
 import { chiefmateProject, closeGap, mergeGap, recordGap } from './gaps.mjs';
@@ -789,6 +790,8 @@ function buildState() {
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
     usage: { limits: config.limits ?? {}, account: shownUsage(usage), tools: toolsUsage(runs) },
     accounts,
+    // the Codex account with its plan's usage, for the status bar (src/codexaccount.mjs); null without one
+    codex: codexStatus(codexAccount(config)),
     // the manager's latest switches of an account (src/switch.mjs), newest first, for each account's card
     accountSwitches: accounts.length > 1 ? latestSwitches(undefined, 10) : [],
     computer: machine,
