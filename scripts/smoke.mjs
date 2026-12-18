@@ -3892,7 +3892,7 @@ try {
 }
 
 // A tool chosen for one task (--tool), in this process with made-up runs (nothing runs): the run keeps it, the prompt
-// of its step says how it runs, a sensitive project stays on Claude Code, the final review asks for its "Corrections:"
+// of its step says how it runs, in a sensitive project too, the final review asks for its "Corrections:"
 // line, and the run's end leaves the records "node src/cli.mjs tools" sums up.
 try {
   const runs = await import(pathToFileURL(path.join(root, 'src', 'runs.mjs')).href);
@@ -3904,7 +3904,7 @@ try {
   const text = args => parts(args).flatMap(x => x.lines).join('\n');
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('## Working on Codex'), "a task chosen for Codex does not tell its step how it runs");
   expect(process.platform !== 'win32' || text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('fails with EPERM'), "a step on Codex is not told that the sandbox refuses Node.js's pipes on Windows");
-  expect(!text({ step: run.steps[0], project: { name: 'P', sensitive: true }, finalReview: false }).includes('## Working on'), 'a sensitive project ran a step on Codex');
+  expect(text({ step: run.steps[0], project: { name: 'P', sensitive: true }, finalReview: false }).includes('## Working on Codex'), 'a sensitive project kept a task chosen for Codex on Claude Code');
   expect(!text({ step: run.review, project: config.projects.p, finalReview: true }).includes('Corrections:'), 'the final review asked for corrections before any crew step ran');
   // Every crew step goes to its agent's record (src/agents.mjs): the review says what it fixed, member by member.
   const twoSteps = { ...run, steps: [{ agent: 'generalist', status: 'done', tool: 'claude' }, { agent: 'designer', status: 'done', tool: 'claude' }] };

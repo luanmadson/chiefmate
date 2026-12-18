@@ -3029,7 +3029,7 @@ test("a tool's model: the member's own, never a Claude model on Codex or Grok", 
   assert.equal(toolModel('claude', 'claude-opus-5-5'), 'claude-opus-5-5');
 });
 
-test("a task's tool: over the member's, never for the leads, the final review or a sensitive project", () => {
+test("a task's tool: over the member's, never for the leads or the final review; in a sensitive project too", () => {
   const config = { tools: { grok: { available_until: '2026-12-17' } } };
   const day = new Date(2026, 11, 1);
   assert.equal(parseTool(' Codex '), 'codex');
@@ -3041,7 +3041,7 @@ test("a task's tool: over the member's, never for the leads, the final review or
   assert.equal(chooseTool(config, { id: 'lead', lead: true }, { asked: 'codex', date: day }).reason, 'lead');
   assert.equal(chooseTool(config, { id: 'generalist' }, { asked: 'grok', date: new Date(2026, 11, 18) }).reason, 'expired');
   const sensitive = chooseTool(config, { id: 'generalist', tool: 'codex' }, { asked: 'grok', project: { sensitive: true }, date: day });
-  assert.deepEqual([sensitive.tool, sensitive.asked, sensitive.reason], ['claude', 'grok', 'sensitive']);
+  assert.deepEqual([sensitive.tool, sensitive.asked, sensitive.reason], ['grok', 'grok', null], 'a sensitive project kept on Claude Code');
   assert.equal(chooseTool(config, { id: 'lead', lead: true }, { asked: 'codex', project: { sensitive: true }, date: day }).reason, 'lead', 'a lead is not "sensitive"');
   assert.equal(stepTool(config, { id: 'generalist' }, true, { asked: 'codex' }).tool, 'claude', 'the final review left Claude Code');
   // The step's own tool (a mission's step), else the run's.
@@ -3930,8 +3930,9 @@ test('effort: each level from its place, the project only, the history and the r
   assert.equal(runEffortChanges({ project: 'demo', started: '2000-01-01T00:00:00Z', ended: '2000-01-02T00:00:00Z' }, file).length, 0);
   assert.match(effortChangeLine(one), /manager: generalist in demo, low → max$/);
 
-  // A step records the level its tool was given: Codex and Grok have no max and take their highest, xhigh.
-  assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max'), toolEffort('codex', 'xhigh'), toolEffort('grok', 'max')], ['max', null, 'xhigh', 'xhigh', 'xhigh']);
+  // A step records the level its tool was given: Grok, and Codex with no catalog of its models (src/tools.mjs,
+  // codexLevels), have no max and take their highest, xhigh.
+  assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max', null, null), toolEffort('codex', 'xhigh', null, null), toolEffort('grok', 'max')], ['max', null, 'xhigh', 'xhigh', 'xhigh']);
 });
 
 // The agents as entities (src/agents.mjs): made-up settings, nothing written outside the temporary folder.

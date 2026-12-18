@@ -1,8 +1,9 @@
 // Tests of the Codex account (src/accounts.mjs, src/codexaccount.mjs): what runs on it and what never does, its usage
-// as Codex reports it, the manager's switch while it is on standby and once it is on, and its place in the queue. They
-// keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
+// as Codex reports it, the manager's switch while it is on standby and once it is on, its place in the queue, and the
+// model and level its steps get. They keep their own data folder (CHIEFMATE_DATA when given, else a temporary one
+// removed at the end) and their own Codex folder, with a catalog of their own (CODEX_HOME).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -10,13 +11,21 @@ import { after, test } from 'node:test';
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-codexaccount-'));
 process.env.CHIEFMATE_TEST = '1';
+// Codex's catalog, as Codex writes it in its folder: one model that takes max and ultra, one that stops at max.
+const CATALOG = [
+  { slug: 'gpt-a', visibility: 'list', supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effort => ({ effort })) },
+  { slug: 'gpt-b', visibility: 'list', supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max'].map(effort => ({ effort })) },
+];
+process.env.CODEX_HOME = path.join(process.env.CHIEFMATE_DATA, 'codex-home');
+mkdirSync(process.env.CODEX_HOME, { recursive: true });
+writeFileSync(path.join(process.env.CODEX_HOME, 'models_cache.json'), JSON.stringify({ models: CATALOG }));
 const { accountEnv, codexAccount, codexEnv, findAccount, listAccounts, managerAccount, openingAccount, ownAccount, projectAccount } = await import('../src/accounts.mjs');
 const { codexUsage, refreshCodexUsage } = await import('../src/codexaccount.mjs');
 const { readUsage } = await import('../src/store.mjs');
 const { switchAccount } = await import('../src/switch.mjs');
-const { codexStep, stepAccount } = await import('../src/runs.mjs');
+const { codexStep, stepAccount, stepLevels, stepOnCodex } = await import('../src/runs.mjs');
 const { accountsParallel, configuredParallel, sessionNow } = await import('../src/spending.mjs');
-const { codexStepArgs, toolEffort } = await import('../src/tools.mjs');
+const { codexLevels, codexStepArgs, toolEffort } = await import('../src/tools.mjs');
 
 after(() => {
   if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
@@ -74,7 +83,7 @@ test("its usage: Codex's reading as an account's, kept only when newer", () => {
   assert.equal(readUsage(findAccount(settings(), 'max')).five_hour, undefined, "the Codex reading went to a Claude account's");
 });
 
-test('the switch: on standby only for a test, once on as any account; only a project, never a sensitive one', () => {
+test('the switch: on standby only for a test, once on as any account; only a project, a sensitive one too', () => {
   const store = () => {
     let list = [];
     return { read: () => list, write: next => (list = next) };
@@ -86,7 +95,7 @@ test('the switch: on standby only for a test, once on as any account; only a pro
   assert.deepEqual([test.to, test.from, test.test], ['codex', 'max', true]);
   assert.throws(() => switchAccount('codex', { manager: true }, options(standby, { test: true })), /only a project's crew steps/);
   assert.throws(() => switchAccount('codex', { sessions: true }, options(standby, { test: true })), /only a project's crew steps/);
-  assert.throws(() => switchAccount('codex', { project: 'notes' }, options(standby, { test: true })), /marked sensitive/);
+  assert.equal(switchAccount('codex', { project: 'notes' }, options(standby, { test: true })).to, 'codex', 'a sensitive project refused');
   const on = settings({ standby: false });
   let saved = null;
   const moved = switchAccount('codex', { project: 'site' }, options(on, { save: next => (saved = next) }));
@@ -104,11 +113,28 @@ test("a project on the Codex account: its crew's steps there, the manager's and 
   assert.equal(stepAccount(run('site'), config, load, { agent: 'manager' }).account.id, 'team', "the final review went to the Codex account");
   assert.equal(stepAccount(run('site'), config, load, { agent: 'lead' }).account.id, 'team', "the team lead went to the Codex account");
   assert.equal(stepAccount(run('site'), config, load).account.id, 'codex', 'the next step to run (the writer) is not the one read');
-  assert.equal(stepAccount(run('notes'), config, load, { agent: 'generalist' }).account.id, 'team', 'a sensitive project ran on Codex');
+  assert.equal(stepAccount(run('notes'), config, load, { agent: 'generalist' }).account.id, 'codex', 'a sensitive project kept off Codex');
   assert.equal(stepAccount({ project: 'site', steps: [{ agent: 'writer', status: 'done' }], review: { agent: 'manager', status: 'pending' } }, config, load).account.id, 'team');
-  assert.equal(codexStep(null, {}), false);
+  assert.equal(codexStep(null), false);
   const other = settings({ standby: false });
   assert.equal(stepAccount(run('site'), other, () => other, { agent: 'manager' }).account.id, 'max', "a project on a Claude account changed accounts");
+});
+
+test("a task chosen for Codex in a project on a Claude account: its crew's steps on the Codex plan, the rest where they were", () => {
+  const config = settings({ standby: false });
+  const load = () => config;
+  const run = (extra = {}) => ({ project: 'site', steps: [{ agent: 'generalist', status: 'pending' }], review: { agent: 'manager', status: 'pending' }, ...extra });
+  assert.equal(stepAccount(run({ tool: 'codex' }), config, load).account.id, 'codex', "a step on Codex held by the Claude account's limits");
+  assert.equal(stepAccount(run(), config, load, { agent: 'writer', toolAsked: 'codex', status: 'pending' }).account.id, 'codex', "a mission's step on Codex");
+  assert.equal(stepAccount(run({ tool: 'codex' }), config, load, { agent: 'manager', status: 'pending' }).account.id, 'max', 'the final review went to the Codex account');
+  assert.equal(stepAccount(run({ tool: 'codex' }), config, load, { agent: 'generalist', status: 'running', tool: 'claude' }).account.id, 'max', 'a step back on Claude Code went to the Codex account');
+  assert.equal(stepAccount(run(), config, load).account.id, 'max', 'a step on Claude Code went to the Codex account');
+  const member = { ...config, agents: { generalist: { tool: 'codex' } } };
+  assert.equal(stepAccount(run(), member, () => member).account.id, 'codex', "a member on Codex held by the Claude account's limits");
+  const off = { ...config, tools: { codex: { enabled: false } } };
+  assert.equal(stepOnCodex(run({ tool: 'codex' }), run().steps[0], off), false, 'Codex off in the settings and still chosen');
+  const none = { ...config, accounts: config.accounts.filter(a => a.kind !== 'codex') };
+  assert.equal(stepAccount(run({ tool: 'codex' }), none, () => none).account.id, 'max', 'no Codex account and still moved');
 });
 
 test('its place in the queue: its own runs at once, only while a project is on it, and no boost', () => {
@@ -121,10 +147,29 @@ test('its place in the queue: its own runs at once, only while a project is on i
   assert.equal(sessionNow(used, { boost: { until: '2999-01-01T00:00:00.000Z' } }, Date.now(), codex).boost, null, 'a boost of claude.ai on the Codex account');
 });
 
-test("Codex's levels: its highest for max, the member's otherwise", () => {
-  assert.equal(toolEffort('codex', 'max'), 'xhigh');
-  assert.equal(toolEffort('codex', 'xhigh'), 'xhigh');
-  assert.equal(toolEffort('codex', 'none'), 'minimal');
-  assert.equal(toolEffort('codex', 'ultra'), null);
-  assert.ok(codexStepArgs({ dir: 'C:\\w', effort: 'max', session: { id: 'x' } }).includes('model_reasoning_effort="xhigh"'));
+test("Codex's levels: as its catalog lists them for the model, the nearest one for a level it lacks", () => {
+  // the model's own; with no model, those every model listed takes; with no catalog or an unknown model, Codex's old ones
+  assert.deepEqual(codexLevels('gpt-a', CATALOG), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual(codexLevels(null, CATALOG), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(codexLevels('gpt-z', CATALOG), ['minimal', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(codexLevels('gpt-a', null), ['minimal', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(['max', 'ultra', 'none', 'minimal', 'high'].map(e => toolEffort('codex', e, 'gpt-a', CATALOG)), ['max', 'ultra', 'low', 'low', 'high']);
+  assert.deepEqual(['max', 'ultra'].map(e => toolEffort('codex', e, null, CATALOG)), ['max', null], "a level some model lacks given to Codex's default");
+  assert.deepEqual(['max', 'none', 'ultra'].map(e => toolEffort('codex', e, null, null)), ['xhigh', 'minimal', null]);
+  assert.equal(toolEffort('codex', undefined, 'gpt-a', CATALOG), null);
+  // the step's command line, with the catalog in the Codex folder
+  assert.ok(codexStepArgs({ dir: 'C:\\w', model: 'gpt-a', effort: 'max', session: { id: 'x' } }).includes('model_reasoning_effort="max"'));
+  assert.ok(codexStepArgs({ dir: 'C:\\w', model: 'gpt-z', effort: 'max', session: { id: 'x' } }).includes('model_reasoning_effort="xhigh"'), "a level an unknown model may lack");
+});
+
+test("a step's model and level: on Codex, the task's level, then the Codex account's, then the member's", () => {
+  const codex = codexAccount(settings({ model: 'gpt-a', effort: 'high' }));
+  const member = { model: 'claude-opus-5-5', effort: 'xhigh' };
+  assert.deepEqual(stepLevels('codex', member, { codex, catalog: CATALOG }), { model: 'gpt-a', effort: 'high' }, "the member's level over the Codex account's");
+  assert.deepEqual(stepLevels('codex', { ...member, effort: 'max' }, { levels: { effort: 'max' }, codex, catalog: CATALOG }), { model: 'gpt-a', effort: 'max' }, "the task's level lost to the account's");
+  assert.deepEqual(stepLevels('codex', { model: 'gpt-b', effort: 'xhigh' }, { codex, catalog: CATALOG }), { model: 'gpt-b', effort: 'high' }, "a Codex model of the member's own lost");
+  assert.deepEqual(stepLevels('codex', member, { codex: codexAccount(settings({ model: undefined, effort: undefined })), catalog: CATALOG }), { model: null, effort: 'xhigh' }, "the member's level with no account's");
+  assert.deepEqual(stepLevels('codex', member, { catalog: CATALOG }), { model: null, effort: 'xhigh' }, 'a task on Codex with no Codex account');
+  assert.deepEqual(stepLevels('claude', member, { codex, config: { default_model: 'opus' } }), { model: 'claude-opus-5-5', effort: 'xhigh' });
+  assert.deepEqual(stepLevels('claude', {}, { config: { default_model: 'opus' } }), { model: 'opus', effort: undefined });
 });
