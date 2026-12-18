@@ -2,6 +2,7 @@
 // server share the same operations. The caller supplies the role separately, never in the request.
 import { addAgentLesson, addRunLesson, findAgent, removeAgentLesson } from './agents.mjs';
 import { loadConfig, projectLead } from './config.mjs';
+import { changeExpense } from './costs.mjs';
 import { addMemoryLine, removeMemoryLine } from './leads.mjs';
 import { addDecision, removeDecision } from './memory.mjs';
 import { archiveItem } from './planning.mjs';
@@ -73,6 +74,11 @@ export function changeManagerRecord(body, { by = 'manager', review = null, confi
       project(config, run.project);
       return addRunLesson(config, run, required(text, 'lesson'), { source: lessonSource });
     }
+    case 'add-expense':
+      return changeExpense({ action: 'add', project: project(config, body.project), name: body.name,
+        amount: body.amount, currency: body.currency, frequency: body.frequency, due: body.due }, { projects: config.projects, by });
+    case 'remove-expense':
+      return changeExpense({ action: 'remove', id: required(id, 'expense id') }, { projects: config.projects, by });
     case 'archive-item':
     case 'unarchive-item':
       return archiveItem(required(id, 'item id'), action === 'archive-item');

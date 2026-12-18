@@ -5,7 +5,7 @@
 // that person; the first form (a project's own box) still reads; and Chiefmate's own "uh-oh" (src/sound.mjs), a WAV made
 // sample by sample. Everything is made up, in its own data folder.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -83,7 +83,8 @@ test('each new message goes to the manager whole, as external, with its project;
   const failing = async () => { throw new Error('leitura falhou: 500'); };
   for (let i = 1; i <= BOX_FAILS + 1; i++) await checkBoxes({ config, at: at + i * 3_600_000, run: failing, report, only: 'mira' });
   assert.deepEqual(told.map(x => x.kind), ['message_box']);
-  assert.match(told[0].text, /Mira's message box failed 3 readings in a row[^\n]*leitura falhou: 500/);
+  assert.match(told[0].text, /Mira's message box failed 3 readings in a row/);
+  assert.doesNotMatch(JSON.stringify([told, stored()]), /leitura falhou: 500/);
   assert.equal(channelsSummary(config).find(b => b.id === 'mira').failing, true);
   await checkBoxes({ config, at: at + 9 * 3_600_000, run: async () => '{"messages":[]}', report, only: 'mira' });
   assert.deepEqual(told.map(x => x.kind), ['message_box', 'message_box']);
@@ -108,10 +109,11 @@ test('what the manager sends goes through the box\'s command and stays in the co
   assert.equal(many.today, DAY_MANY);
   assert.equal(many.project, null, 'a box of two projects, none given');
   assert.match(sentText(many), new RegExp(`That makes ${DAY_MANY} messages to Mira in 24 hours: keep to what matters`));
-  // A send that fails: on record as not sent, the reason to the sender only.
+  // A nonzero exit after dispatch cannot establish whether the recipient got the message.
   const failed = await sendMessage({ box: 'mira', text: 'About #45.', project: 'site' }, { config, run: async () => { throw new Error('Falhou: HTTP 500 upstream'); }, at: day + 2 * 3_600_000 });
   assert.equal(failed.ok, false);
-  assert.match(sentText(failed), /^NOT sent to Mira: Falhou: HTTP 500 upstream/);
+  assert.match(sentText(failed), /^Delivery unconfirmed for Mira/);
+  assert.doesNotMatch(sentText(failed), /HTTP 500/);
   const last = stored().mira.messages.at(-1);
   assert.deepEqual([last.dir, last.ok, last.text, 'error' in last], ['out', false, 'About #45.', false]);
   // Refused before anything goes: no box, no send command, no text, a project not in the settings, a trace of Chiefmate.
@@ -143,6 +145,95 @@ test('a pull request opened in a project the box tells of asks the manager to te
   assert.match(prAsk(config, 'shop'), /Teo is told[^(]*\(node teo\.mjs "<text>"\)/, 'the first form: its own command');
   assert.equal(prAsk(config, 'plain'), '');
   assert.equal(prAsk({ ...config, message_boxes: { mira: { ...config.message_boxes.mira, tell_on_pr: true } } }, 'shop').includes('mira'), true, 'true: every project of the box');
+});
+
+
+test('store the attempt first and refuse an identical unconfirmed send even across answers', async () => {
+  const message = { box: 'mira', project: 'site', text: 'Checking delivery #81' };
+  let calls = 0;
+  let pending;
+  const run = async () => {
+    calls++;
+    pending = stored().mira.messages.at(-1);
+    throw new Error('private service response');
+  };
+  const result = await sendMessage(message, { config, run, answer: 'first' });
+  assert.equal(pending.text, message.text);
+  assert.equal(pending.uncertain, true);
+  assert.ok(!result.ok && result.uncertain);
+  assert.match(sentText(result), /Delivery unconfirmed.*Do not automatically resend/);
+  const next = await sendMessage(message, { config, run, answer: 'second' });
+  assert.ok(next.repeated && next.uncertain && next.id === result.id);
+  assert.equal(calls, 1);
+  assert.equal(channelOf(config, box('mira')).messages.find(m => m.id === result.id).uncertain, true);
+  assert.doesNotMatch(JSON.stringify([result, next, stored()]), /private service response/);
+});
+
+test('a concurrent check preserves outgoing records and seen marks, and losing the reply cannot duplicate a send', async () => {
+  let releaseRead, releaseSend;
+  const read = new Promise(resolve => { releaseRead = resolve; });
+  const send = new Promise(resolve => { releaseSend = resolve; });
+  let reads = 0, sends = 0;
+  const check = () => checkBoxes({ config, only: 'mira', force: true, report() {}, run: () => { reads++; return read; } });
+  const checking = check();
+  const overlapping = check();
+  const message = { box: 'mira', text: 'One message #82', project: 'site' };
+  const options = { config, answer: 'request-82', run: () => { sends++; return send; } };
+  const sending = sendMessage(message, options);
+  const pending = stored().mira.messages.at(-1);
+  assert.equal(pending.uncertain, true);
+  assert.equal(pending.text, message.text);
+  const repeated = await sendMessage(message, options);
+  assert.ok(repeated.repeated && repeated.uncertain);
+  markChannelSeen('mira', config);
+  const seen = stored().mira.seen;
+  releaseRead('[{"id":"in-82","text":"An overlapping message."}]');
+  const [firstRead, otherRead] = await Promise.all([checking, overlapping]);
+  assert.deepEqual(otherRead, firstRead);
+  assert.equal(reads, 1);
+  assert.equal(stored().mira.seen, seen);
+  const before = channelsSummary(config)[0].last;
+  releaseSend();
+  const sent = await sending;
+  assert.ok(sent.ok && !sent.uncertain);
+  assert.notEqual(channelsSummary(config)[0].last, before);
+  const again = await sendMessage(message, options);
+  assert.ok(again.repeated && again.ok);
+  assert.equal(again.id, pending.id);
+  assert.equal(sends, 1);
+  const records = stored().mira.messages;
+  assert.equal(records.filter(m => m.id === 'in-82').length, 1);
+  assert.equal(records.filter(m => m.id === pending.id && m.ok).length, 1);
+  assert.equal((await sendMessage(message, { ...options, answer: 'new-request' })).ok, true);
+  assert.equal(sends, 2, 'a later deliberate send of a confirmed message is a new request');
+});
+
+test('unreadable history prevents dispatch and a failed confirmation leaves a durable warning', async () => {
+  const file = path.join(temp, 'message-boxes.json');
+  const original = readFileSync(file);
+  const message = { box: 'mira', text: 'Simulated storage interruption' };
+  let calls = 0;
+  try {
+    writeFileSync(file, 'broken history');
+    await assert.rejects(sendMessage(message, { config, run: async () => { calls++; } }), /history could not be read/);
+    assert.equal(calls, 0);
+    assert.equal(readFileSync(file, 'utf8'), 'broken history');
+    writeFileSync(file, original);
+    const obstacle = file + '.' + process.pid + '.tmp';
+    const run = async () => { calls++; mkdirSync(obstacle); };
+    try {
+      const result = await sendMessage(message, { config, run, answer: 'first' });
+      assert.ok(!result.ok && result.uncertain);
+      assert.equal(stored().mira.messages.at(-1).uncertain, true);
+    } finally {
+      rmSync(obstacle, { recursive: true, force: true });
+    }
+    const repeated = await sendMessage(message, { config, run, answer: 'another' });
+    assert.ok(repeated.repeated && repeated.uncertain);
+    assert.equal(calls, 1);
+  } finally {
+    writeFileSync(file, original);
+  }
 });
 
 test("Chiefmate's own uh-oh: a WAV of two sung notes, the second higher, made here", () => {

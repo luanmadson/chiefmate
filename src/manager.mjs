@@ -1157,7 +1157,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     const account = chosen.account;
     const tool = account.codex ? 'codex' : 'claude';
     const { model, effort } = managerLevels(tool, manager, account, config);
-    const prepared = account.codex ? await prepareCodexManager(config, account, CHAT_DISALLOWED) : null;
+    const prepared = account.codex ? await prepareCodexManager(config, account, CHAT_DISALLOWED, { answerId: items[0]?.id }) : null;
     const spare = chosen.spare ? `${chosen.from.id}>${account.id}` : null;
     if (spare && state.manager.spare !== spare) {
       addMessage('system', t('The account {from} {why}: the manager answers on {to} meanwhile, with the same conversation.', { from: accountLabel(chosen.from), why: outReason(chosen.out), to: accountLabel(account) }));

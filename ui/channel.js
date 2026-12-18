@@ -51,7 +51,7 @@ export function channelHtml(box, { t, esc, projectName, time, day, manager, proj
       m.project ? `<span class="channel-project">${esc(projectName(m.project))}</span>` : '',
       m.pr ? (m.prUrl ? `<a href="${esc(m.prUrl)}" target="_blank" rel="noopener">${esc(t('PR #{number}', { number: m.pr }))}</a>` : `<span>${esc(t('PR #{number}', { number: m.pr }))}</span>`) : '',
       m.dir === 'in' && m.fresh ? `<span class="channel-new">${esc(t('New'))}</span>` : '',
-      m.dir === 'out' && !m.ok ? `<span class="channel-failed">${esc(t('Not sent'))}</span>` : '',
+      m.dir === 'out' && !m.ok ? `<span class="channel-failed">${esc(m.uncertain ? t('Delivery unconfirmed') : t('Not sent'))}</span>` : '',
     ].filter(Boolean).join('');
     const to = m.dir === 'out' ? `<span class="channel-to">${esc(t('to {name}', { name: box.name }))}</span>` : '';
     return `${head}<article class="channel-msg ${m.dir}${m.fresh ? ' fresh' : ''}${m.dir === 'out' && !m.ok ? ' failed' : ''}"><div class="channel-head"><strong class="channel-who">${esc(who)}</strong>${to}<time datetime="${esc(m.at)}">${esc(time(m.at))}</time>${marks}</div><div class="channel-text">${esc(m.text)}</div></article>`;

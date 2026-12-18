@@ -45,13 +45,13 @@ const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.dura
 
 // The owner's terminal sends the owner's key (src/owner.mjs); an agent's command, never. timeout: how long a Chiefmate
 // that is stuck may take to answer (ms), else no limit.
-async function api(route, body, { timeout = 0, managerTurn = null } = {}) {
-  const auth = managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
+async function api(route, body, { timeout = 0, managerTurn = null, boxTurn = null } = {}) {
+  const auth = boxTurn ? { 'x-chiefmate-box-turn': boxTurn } : managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
   const r = await fetch(
-    `http://${managerTurn ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
+    `http://${managerTurn || boxTurn ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
     {
       ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...auth }, body: JSON.stringify(body) } : {}),
-      ...(managerTurn ? { redirect: 'error' } : {}),
+      ...(managerTurn || boxTurn ? { redirect: 'error' } : {}),
       ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
     },
   );
@@ -668,14 +668,16 @@ async function apiOr(route, body, local) {
 
 // Codex manager commands use the local server. The owner's terminal, Claude and the manager's
 // final review keep their normal local write path, including when the server is offline.
-async function writeRecord(body, review = null) {
+async function managerRecord(body) {
   const managerTurn = process.env.CHIEFMATE_MANAGER_TURN;
-  if (managerTurn) {
-    if (!process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) {
-      throw new Error('Only a manager conversation may write these records through the server.');
-    }
-    return (await api('/api/manager/record', body, { managerTurn })).result;
+  if (!managerTurn || !process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) {
+    throw new Error('Only a manager conversation may request these records through the server.');
   }
+  return (await api('/api/manager/record', body, { managerTurn })).result;
+}
+
+async function writeRecord(body, review = null) {
+  if (process.env.CHIEFMATE_MANAGER_TURN) return managerRecord(body);
   const { changeManagerRecord } = await import('./managerrecords.mjs');
   return changeManagerRecord(body, { by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', review });
 }
@@ -2403,6 +2405,21 @@ async function main() {
       // conversation, "check" reads them now, "sound" plays the sound.
       const [action, ...rest] = words();
       const boxes = await import('./messagebox.mjs');
+      const boxTurn = process.env.CHIEFMATE_BOX_TURN;
+      const protectedTurn = !!(boxTurn || process.env.CHIEFMATE_MANAGER_TURN);
+      const request = async fields => {
+        if (!boxTurn || !process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) {
+          throw new Error('Only an active manager conversation with a message box may use this command.');
+        }
+        try {
+          return (await api('/api/manager/box', { action, ...fields }, { boxTurn })).result;
+        } catch (error) {
+          if (action === 'send' && (error.cause || error instanceof SyntaxError || error instanceof TypeError)) {
+            throw new Error('Delivery unconfirmed. Check message-box log and verify delivery before any retry.');
+          }
+          throw error;
+        }
+      };
       if (action === 'sound') {
         const { playSound } = await import('./sound.mjs');
         console.log(playSound(rest[0] ?? 'uh-oh', { root: ROOT }) ? 'Playing.' : 'No sound here (not Windows, away, or "off").');
@@ -2413,29 +2430,29 @@ async function main() {
         if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) throw new Error('Only the manager writes through a message box: tell the manager what to say (node src/cli.mjs chat say "<message>").');
         const [box, text] = rest.length > 1 ? rest : [null, rest[0]];
         if (!text) throw new Error('Use: node src/cli.mjs message-box send [<box>] "<text>" [--project <id>] [--pr <n>]');
-        const r = await boxes.sendMessage({ box, text, project: option('--project') ?? null, pr: option('--pr') ?? null, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+        const message = { box, text, project: option('--project') ?? null, pr: option('--pr') ?? null };
+        const r = protectedTurn ? await request(message) : await boxes.sendMessage({ ...message, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
         console.log(boxes.sentText(r));
         if (!r.ok) process.exitCode = 1;
         return;
       }
       if (action === 'log') {
-        const config = loadConfig();
-        const all = boxes.boxesOf(config);
         const [first, second] = rest;
-        const box = all.find(b => b.id === first) ?? (all.length === 1 || /^\d+$/.test(first ?? '') || !first ? all[0] : null);
-        if (!box) throw new Error(`No message box "${first}". The boxes: ${all.map(b => b.id).join(', ') || 'none'}.`);
-        const n = Number(/^\d+$/.test(first ?? '') ? first : second) || 20;
-        const { messages, name } = boxes.channelOf(config, box);
+        const countOnly = /^\d+$/.test(first ?? '');
+        const n = Number(countOnly ? first : second) || 20;
+        const query = { box: countOnly ? null : first, count: n };
+        const { messages, name } = protectedTurn ? await request(query) : boxes.boxLog(query);
         if (!messages.length) return console.log(`Nothing in ${name}'s conversation yet.`);
-        for (const m of messages.slice(-n)) {
-          const head = [formatDateTime(m.at), m.dir === 'out' ? `${m.by === 'owner' ? 'the owner' : 'the manager'} → ${name}${m.ok ? '' : ' (NOT sent)'}` : `${m.from} → you`, m.project, m.pr ? `#${m.pr}` : ''].filter(Boolean).join(' · ');
+        for (const m of messages) {
+          const head = [formatDateTime(m.at), m.dir === 'out' ? `${m.by === 'owner' ? 'the owner' : 'the manager'} → ${name}${m.uncertain ? ' (delivery unconfirmed)' : m.ok ? '' : ' (NOT sent)'}` : `${m.from} → you`, m.project, m.pr ? `#${m.pr}` : ''].filter(Boolean).join(' · ');
           console.log(`[${head}]\n${m.text}\n`);
         }
         return;
       }
       if (action !== 'check') throw new Error('Use: node src/cli.mjs message-box send [<box>] "<text>" [--project <id>] [--pr <n>] | log [<box>] [<n>] | check [<box>] | sound [<file.wav>]');
-      const found = await boxes.checkBoxes({ force: true, only: rest[0] ?? null });
-      console.log(found.length ? `${found.length} new message(s), told to the manager.` : 'No new message.');
+      const only = rest[0] ?? null;
+      const count = protectedTurn ? await request({ box: only }) : (await boxes.checkBoxes({ force: true, only })).length;
+      console.log(count ? `${count} new message(s), told to the manager.` : 'No new message.');
       return;
     }
     case 'project-memory': {
@@ -2533,10 +2550,13 @@ async function main() {
       }
       let result;
       if (rest[0] === 'add' || rest[0] === 'remove') {
-        result = changeExpense({
-          action: rest[0], id: rest[1], project, name: option('--name'), amount: option('--amount'),
-          currency: option('--currency'), frequency: option('--frequency'), due: option('--due'),
-        }, { projects, by: manager ? 'manager' : 'owner' });
+        const fields = { id: rest[1], project, name: option('--name'), amount: option('--amount'),
+          currency: option('--currency'), frequency: option('--frequency'), due: option('--due') };
+        result = process.env.CHIEFMATE_MANAGER_TURN
+          ? await writeRecord({ action: rest[0] + '-expense', ...fields })
+          : changeExpense({ action: rest[0], ...fields }, { projects, by: manager ? 'manager' : 'owner' });
+      } else if (process.env.CHIEFMATE_MANAGER_TURN) {
+        result = await managerRecord({ action: 'read-costs', project, weeks });
       } else {
         const { listSessions } = await import('./sessions.mjs');
         result = projectCosts({ projects, project, weeks, sessions: listSessions() });

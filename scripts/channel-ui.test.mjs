@@ -55,4 +55,7 @@ test('an empty conversation, one project only, a box not read, and no box', () =
   assert.doesNotMatch(channelHtml({ ...box, messages: box.messages.slice(0, 2) }, ui), /data-channel-project/, 'one project: no filter');
   assert.match(channelHtml({ ...box, failing: { since: '2026-12-12T08:00:00Z', count: 3 } }, ui), /The box has not been read since 2026-12-12 08:00/);
   assert.match(channelHtml(null, ui), /No message box in the settings/);
+  const uncertain = channelHtml({ ...box, messages: [{ ...box.messages[2], uncertain: true }] }, ui);
+  assert.match(uncertain, /Delivery unconfirmed/);
+  assert.doesNotMatch(uncertain, /Not sent/);
 });
