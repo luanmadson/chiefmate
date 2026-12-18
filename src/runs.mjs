@@ -6,7 +6,7 @@ import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
-import { accountHome, codexAccount, codexEnv, knownHomes, managerAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
+import { accountHome, codexAccount, codexEnv, knownHomes, managerClaudeAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
 import { deniedCommands, deniedPaths, PUBLISHING } from './codexguard.mjs';
 import { documentedRevisions, readProject } from './codexreads.mjs';
@@ -862,7 +862,7 @@ export function stepAccount(run, config, load = loadConfig, step = undefined) {
   }
   const account = projectAccount(latest, run.project);
   const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
-  if (account.codex) return { account: codexStep(next) ? account : managerAccount(latest), config: latest };
+  if (account.codex) return { account: codexStep(next) ? account : managerClaudeAccount(latest), config: latest };
   const codex = codexStep(next) && next.agent !== LEAD && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
   return { account: codex ?? account, config: latest };
 }
@@ -886,7 +886,7 @@ export function stepOnCodex(run, step, config) {
 /** The Claude account a step of a project goes on with Claude Code: its project's, the manager's for a project on the Codex account. */
 const claudeAccount = (config, projectId) => {
   const own = projectAccount(config, projectId);
-  return own.codex ? managerAccount(config) : own;
+  return own.codex ? managerClaudeAccount(config) : own;
 };
 
 /**

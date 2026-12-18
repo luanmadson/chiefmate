@@ -1,4 +1,4 @@
-// The conversation with the manager: a Claude Code session that carries on from message to message.
+// The manager keeps a conversation on Claude Code or Codex and hands it over by summary between tools.
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -9,7 +9,9 @@ import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
 import { accountHome, accountLabel, codexAccount, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
-import { deleteImages, takeImages, withImages } from './attachments.mjs';
+import { prepareCodexManager, runCodexManager } from './managercodex.mjs';
+import { codexHome } from './tools.mjs';
+import { deleteImages, imageFiles, takeImages, withImages } from './attachments.mjs';
 import { compactTokens, limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
@@ -41,12 +43,12 @@ import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
 import { standingRulesLine } from './rules.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
-import { activeRun, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
+import { activeRun, doingNow, liveRuns, missionLevel, prepareLibraries, stepLevels } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, noteFromManager, patchSession, readSession, REPLY_HOURS, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
 import { talkSituation } from './talk.mjs';
-import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
+import { addMessage, dropMessages, listRuns, readConversation, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { denyRules } from './access.mjs';
 import { GH_WRITES } from './ghrules.mjs';
@@ -145,7 +147,7 @@ function contextLine() {
       ? `; ${l.agent} at work on ${l.project} fills ${share(l.context)}, ${l.context.compactions ?? 0} compaction(s)`
       : `; ${l.agent} at work on ${l.project}: not measured yet`))
     .join('');
-  return `Context: ${mine}${agents}. Above ${formatPercent(renewShare(c?.window, loadConfig()))}, Chiefmate renews this conversation with a short summary you write; below that, Claude Code compacts it on its own.`;
+  return `Context: ${mine}${agents}. Above ${formatPercent(renewShare(c?.window, loadConfig()))}, Chiefmate renews this conversation with a short summary you write; below that, the conversation tool manages its own context.`;
 }
 
 /** The conversation's context, for the app. */
@@ -194,7 +196,7 @@ export function accountsLines(config = loadConfig()) {
   });
   const codex = codexAccount(config);
   if (codex) lines.push(codexLine(config, codex));
-  return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
+  return [`${owner}'s ${codex ? 'accounts' : 'Claude accounts'} (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
 }
 
 /**
@@ -210,7 +212,7 @@ export function codexLine(config, codex = codexAccount(config)) {
     : '';
   // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
   const windows = [usage.five_hour || !usage.seven_day ? windowText(usage.five_hour, '5-hour window') : null, windowText(usage.seven_day, 'plan week')].filter(Boolean).join('; ');
-  return `- ${accountLabel(codex)} (the Codex account: the steps of its projects' crews and team leads run on Codex, within its plan, and so does a crew step chosen for Codex (--tool codex) in a project on another account, with the network, the step's MCP servers and folders, and Chiefmate's guard refusing what Claude Code's rules refuse; your conversation, your final reviews and the live sessions of Claude Code stay on the Claude accounts${standby}): ${windows}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}. Projects: ${projects.join(', ') || 'none'}.`;
+  return `- ${accountLabel(codex)} (the Codex account: the steps of its projects' crews and team leads run on Codex, within its plan, and so does a crew step chosen for Codex (--tool codex) in a project on another account, with the network, the step's MCP servers and folders, and Chiefmate's guard refusing what Claude Code's rules refuse; your conversation ${managerAccount(config).id === codex.id ? 'runs here' : 'can move here once active using account-use ' + codex.id + ' --manager --why "<reason>"'}, with a summary when changing tools. Final reviews and Claude Code live sessions stay on Claude${standby}): ${windows}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}. Projects: ${projects.join(', ') || 'none'}.`;
 }
 
 /**
@@ -260,7 +262,7 @@ export function situation(libraries = []) {
   const talked = [...going.map(l => activeRun(l.run)).filter(Boolean), ...latest].filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
   lines.push(talkSituation(talked, config.owner || 'the owner'));
   const shown = shownUsage(usage);
-  if (manyAccounts(config)) lines.push(...accountsLines(config));
+  if (manyAccounts(config) || codexAccount(config)) lines.push(...accountsLines(config));
   else lines.push(`${config.owner}'s account: ${windowText(shown.five_hour, '5-hour window')}; ${windowText(shown.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}.`);
   const shared = sharedLine(config);
   if (shared) lines.push(shared);
@@ -810,16 +812,16 @@ const RESUME_SLACK_MS = 30_000;
 const LIMIT_CHECK_MS = 60_000;
 
 // The usage of the account the conversation runs on (src/accounts.mjs).
-const managerUsage = () => readUsage(managerAccount(loadConfig()));
+const managerUsage = () => refreshCodexUsage(managerAccount(loadConfig()));
 // The usage of the account an answer was cut off on (its "account", else the conversation's, as before it was kept).
-const cutUsage = cut => (cut?.account ? readUsage(findAccount(loadConfig(), cut.account)) : managerUsage());
+const cutUsage = cut => (cut?.account ? refreshCodexUsage(findAccount(loadConfig(), cut.account)) : managerUsage());
 
 /**
  * The account the manager's next answer takes (accountFor in src/switch.mjs): its own ("manager_account"), or, while
  * that one is out (its plan's usage ran out, or no one signed in) and another account of the settings can answer, that
  * one, for that answer only. The conversation goes with it (followConversation in answer()), never in the middle of one.
  */
-export const answerAccount = (config = loadConfig(), options = {}) => accountFor(managerAccount(config), { config, ...options });
+export const answerAccount = (config = loadConfig(), options = {}) => accountFor(managerAccount(config), { config, usageOf: refreshCodexUsage, ...options });
 
 // answerAccount, or null when it can't be read now (the settings being edited)
 function nextAnswer() {
@@ -910,8 +912,8 @@ export function cutNotice(items, until, at = Date.now()) {
  */
 export function cutMessage(owner, cut, at = Date.now()) {
   const window = { five_hour: ', the 5-hour window', seven_day: ", the plan's week" }[cut.window] ?? '';
-  const back = Date.parse(cut.until) > at ? 'There is usage again before its renewal (on this Claude account or another one), so' : `Now that it renewed (${formatDateTime(cut.until)}),`;
-  return `[System message from Chiefmate, not from ${owner}] Your previous answer was cut off at ${formatDateTime(cut.at)}: the plan's usage ran out${window} and Claude Code stopped before you finished. ${back} Chiefmate resumes the conversation on its own; ${owner} did not write again. Finish that answer now, from where it stopped. What you did before the cut may be half done, or done without your seeing its result: check it before you carry on, and don't do it twice. Start with one line saying your answer had been cut off by the usage limit (after the mark of its kind, when your instructions ask for one). What it answered is below again, with whatever arrived while the usage was out.`;
+  const back = Date.parse(cut.until) > at ? `There is usage again before its renewal (on this ${cut.tool === 'codex' ? 'Codex' : 'Claude'} account or another one), so` : `Now that it renewed (${formatDateTime(cut.until)}),`;
+  return `[System message from Chiefmate, not from ${owner}] Your previous answer was cut off at ${formatDateTime(cut.at)}: the plan's usage ran out${window} and the tool stopped before you finished. ${back} Chiefmate resumes the conversation on its own; ${owner} did not write again. Finish that answer now, from where it stopped. What you did before the cut may be half done, or done without your seeing its result: check it before you carry on, and don't do it twice. Start with one line saying your answer had been cut off by the usage limit (after the mark of its kind, when your instructions ask for one). What it answered is below again, with whatever arrived while the usage was out.`;
 }
 
 /**
@@ -1024,7 +1026,7 @@ const isAgent = m => m.from === 'agent';
  * An owner's message as the manager reads it: the earlier message it replies to (src/reply.mjs), its text, then one
  * line per image it carries (src/attachments.mjs).
  */
-const ownText = (m, owner) => withImages(withAbout(withReply(m.text, m.replyTo, owner), m.about), 'manager', m.images);
+const ownText = (m, owner, tool) => withImages(withAbout(withReply(m.text, m.replyTo, owner), m.about), 'manager', m.images, { tool });
 // The line of what a message is about (src/matters.mjs) before it: its project, and its matter when written on its page.
 const withAbout = (text, about) => (about?.project ? `${aboutLine(about, loadConfig().projects)}\n${text}` : text);
 // What the conversation keeps of a message's images (their ids, for the app's thumbnails), its id (the queue's, so a
@@ -1044,7 +1046,7 @@ export const answerTrigger = (items = [], resuming = null) => (items.some(m => !
  * The text the manager receives: your message, or the queue in order with the time of each one, the agents' messages and
  * Chiefmate's news. cut: the answer cut off by the plan's usage limit that this one finishes (see cutMessage).
  */
-export function composeMessage(owner, items, interrupted = null, cut = null) {
+export function composeMessage(owner, items, interrupted = null, cut = null, tool = 'claude') {
   const parts = [];
   const mine = items.filter(m => !isNews(m) && !isAgent(m));
   const agents = items.filter(isAgent);
@@ -1058,12 +1060,12 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
   if (returned) {
     parts.push(`[System message from Chiefmate, not from ${owner}] Some of what follows waited in the queue since ${formatDateTime(returned)}: Chiefmate's own code broke before your answer to it could begin (Chiefmate's error, not yours). It reaches you now: check what changed since before you act on it.`);
   }
-  if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${ownText(mine[0], owner)}`);
+  if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${ownText(mine[0], owner, tool)}`);
   else if (mine.length) {
     // Those sent while the situation was gathered join the message that started the answer (see answer).
     const busy = mine.every(m => m.queued) ? ', sent while you were busy' : '';
     const head = mine.length === 1 ? `A message from ${owner}${busy}` : `${mine.length} messages from ${owner}${busy}, oldest first`;
-    parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m, owner)}`).join('\n\n')}`);
+    parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m, owner, tool)}`).join('\n\n')}`);
   }
   if (agents.length) parts.push(agentMessage(owner, agents));
   if (events.length) parts.push(newsMessage(owner, events, mine.length > 0));
@@ -1075,14 +1077,14 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
  * on: the messages, oldest first, and what to do with them. With none (the owner took theirs back meanwhile), it only
  * goes on.
  */
-export function midAnswerMessage(owner, messages) {
+export function midAnswerMessage(owner, messages, tool = 'claude') {
   if (!messages.length) {
     return `[System message from Chiefmate, not from ${owner}] Your answer was paused at a safe point for a message from ${owner}, who took it back before it reached you. Nothing else changed: go on with your answer from where you stopped.`;
   }
   const one = messages.length === 1;
   return [
     `${one ? `A message from ${owner}` : `${messages.length} messages from ${owner}, oldest first`}, sent while you were answering. Chiefmate paused your answer at a safe point, after the actions under way (one still running after 2 minutes was stopped: check it before you rely on it), so that ${one ? 'it reaches' : 'they reach'} you now, in this same answer: this session, what you did and what you found are as you left them.`,
-    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m, owner)}`).join('\n\n'),
+    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m, owner, tool)}`).join('\n\n'),
     `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause, in its place in the conversation: don't repeat it. The <situation> you got at the start of this answer may be out of date: check again what you need. Then carry on: your last text answers ${owner}'s ${one ? 'message' : 'messages'} and closes what you were doing, or says why you left it.`,
   ].join('\n\n');
 }
@@ -1121,6 +1123,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
   let state = null;
   // What the answer is about: the items it was given and the owner's messages it gets on the way.
   const answered = [...items];
+  const history = readConversation();
   let asked = false; // whether Claude Code got its first turn
   // The manager's own part (quietItems): the app shows neither what it writes nor the agents' messages it answers,
   // unless it turns out to be for the owner (loud).
@@ -1146,22 +1149,51 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     state.manager ??= {};
     chat.context = state.manager.context ?? null;
 
-    const model = manager.model ?? config.default_model;
     // The manager's account (src/accounts.mjs), for the whole answer and its continuations: a conversation that ran on
     // another account, or in the folder its account had before a move, is brought into this one's folder first
     // (src/resume.mjs); one found nowhere starts afresh. While its own account is out and another can answer
     // (answerAccount), this answer runs on that one; the owner reads it in one line, once per stretch.
     const chosen = answerAccount(config);
     const account = chosen.account;
+    const tool = account.codex ? 'codex' : 'claude';
+    const { model, effort } = managerLevels(tool, manager, account, config);
+    const prepared = account.codex ? await prepareCodexManager(config, account, CHAT_DISALLOWED) : null;
     const spare = chosen.spare ? `${chosen.from.id}>${account.id}` : null;
     if (spare && state.manager.spare !== spare) {
       addMessage('system', t('The account {from} {why}: the manager answers on {to} meanwhile, with the same conversation.', { from: accountLabel(chosen.from), why: outReason(chosen.out), to: accountLabel(account) }));
     }
     if (spare) state.manager.spare = spare;
     else delete state.manager.spare;
-    const folder = account.missing ? null : accountHome(account, os.homedir());
+    const folder = account.missing ? null : account.codex ? account.configDir || codexHome() : accountHome(account, os.homedir());
+    const previous = state.manager;
+    const previousTool = previous.tool ?? 'claude';
+    if (previous.session && (previousTool !== tool || (account.codex && !sameFolder(previous.configDir, folder)))) {
+      const source = previous.account && findAccount(config, previous.account);
+      const available = source && !source.missing && previousTool === (source.codex ? 'codex' : 'claude') &&
+        (!source.codex || sameFolder(previous.configDir, source.configDir || codexHome())) &&
+        !outOfUsage(refreshCodexUsage(source)) && !resuming && !chosen.spare;
+      let summary = '';
+      if (available) {
+        chat.renewing = true;
+        try {
+          const r = await summarize(config, manager, previous, source, true);
+          if (r.ok) summary = r.text?.trim();
+        } catch (error) {
+          console.error('Manager handoff:', error.message);
+        } finally {
+          chat.renewing = false;
+          chat.cancel = null;
+        }
+      }
+      if (!summary) summary = localHandoff(history, previous);
+      writeFileSync(HANDOFF_FILE, summary + '\n');
+      state.manager = { handoff: true, renewed: now(), previous: { ...previous.context, session: previous.session, tool: previousTool },
+        ...(previous.interrupted ? { interrupted: previous.interrupted } : {}), ...(spare ? { spare } : {}) };
+      chat.context = null;
+      addMessage('system', t('The manager is continuing on {tool} with a summary and its notes.', { tool: account.codex ? 'Codex' : 'Claude Code' }));
+    }
     chat.configDir = folder; // what runs on that folder, for the assisted sign-in (src/signin.mjs)
-    if (state.manager.session && folder) {
+    if (state.manager.session && folder && !account.codex) {
       const before = state.manager.configDir ?? (state.manager.account ? accountHome(findAccount(config, state.manager.account), os.homedir()) : folder);
       const brought = followConversation(state.manager.session, account, { from: before, config });
       if (brought.status === 'missing' && !sameFolder(before, folder)) delete state.manager.session;
@@ -1186,25 +1218,27 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
         ? situationChanges(snapshot, base, { session: state.manager.session, compactions: state.manager.context?.compactions ?? 0 })
         : null;
       sentWhole = !changes;
-      return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming)}`;
+      return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming, tool)}`;
     };
     let sessionId = null; // the session of the turn going on (Claude Code's own id, once it starts)
     let acted = 0; // the actions of the turn going on
     // One turn of the answer, on the manager's account. spentMs: the time it already took (kept when it only goes on).
-    const attempt = (session, turn, spentMs = 0) => {
+    const attempt = (session, turn, spentMs = 0, messages = answered) => {
       // Interrupted while the situation was being gathered, or between two turns: nothing to stop.
       if (chat.interrupting) return Promise.resolve({ ok: false, canceled: true, text: '', error: t('interrupted by you') });
       asked = true;
-      sessionId = session.id;
+      sessionId = !session.resume && account.codex ? null : session.id;
       acted = 0;
       chat.pausing = false;
-      const run = runClaude({
+      const launch = prepared ? options => runCodexManager(prepared, options) : runClaude;
+      const run = launch({
         dir: ROOT,
+        images: prepared ? messages.flatMap(m => imageFiles('manager', m.images)) : undefined,
         // A conversation renewed for its size starts with the summary of the previous one and the manager's notes.
         prompt: !session.resume && state.manager.handoff ? `${handoff()}${turn}` : turn,
         system: manager.instructions,
         model,
-        effort: manager.chat_effort ?? manager.effort,
+        effort,
         tools: manager.tools ?? [],
         disallowed: CHAT_DISALLOWED,
         addDirs: libraries.map(l => l.dir),
@@ -1246,17 +1280,26 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     if (state.manager.session) {
       r = await attempt({ id: state.manager.session, resume: true }, opening(true));
       tally();
-      cut = limitCut(r, { actions: acted, usage: readUsage(account) });
+      cut = limitCut(r, { actions: acted, usage: refreshCodexUsage(account) });
       // Stopped at a safe point for the owner's messages (below), it carried the conversation on too.
       resumed = r.ok || !!r.text || !!cut || !!r.interrupted;
       // The old conversation is gone: start another one. Not when the answer was stopped (interrupted, over the time
       // limit, or cut off by the usage limit): the session is still there, and the next message carries on in it.
-      if (!resumed && !r.canceled) r = null;
+      // Codex failures after an action may have side effects. Never replay a turn on a transient error.
+      if (!resumed && !r.canceled && (!account.codex || (!acted && /(?:session|thread|rollout).*(?:not found|missing|does not exist)|no (?:saved )?(?:thread|session)/i.test(r.error ?? '')))) {
+        if (account.codex) {
+          writeFileSync(HANDOFF_FILE, localHandoff(history, state.manager) + '\n');
+          state.manager.handoff = true;
+          delete state.manager.session;
+          delete state.manager.context;
+        }
+        r = null;
+      }
     }
     if (!r) {
       r = await attempt({ id: randomUUID(), resume: false }, opening(false));
       tally();
-      cut = limitCut(r, { actions: acted, usage: readUsage(account) });
+      cut = limitCut(r, { actions: acted, usage: refreshCodexUsage(account) });
     }
     // The owner wrote while it answered (sendToManager): stopped at a safe point, the answer goes on in the same session,
     // on the same account, with their messages as its next turn. What it wrote before them stays, in its place; the
@@ -1273,9 +1316,9 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       const step = mine.length ? t('Your message reached the manager at a safe point: it goes on in the same answer') : t('Your message was taken back: the manager goes on with its answer');
       chat.actions = [...chat.actions, { at: now(), text: step }].slice(-40);
       // Each message of the owner's gets the whole time of an answer; going on without one keeps the clock.
-      r = await attempt({ id: r.session, resume: true }, midAnswerMessage(config.owner, mine), mine.length ? 0 : r.spentMs ?? 0);
+      r = await attempt({ id: r.session, resume: true }, midAnswerMessage(config.owner, mine, tool), mine.length ? 0 : r.spentMs ?? 0, mine);
       tally();
-      cut = limitCut(r, { actions: acted, usage: readUsage(account) });
+      cut = limitCut(r, { actions: acted, usage: refreshCodexUsage(account) });
     }
     const news = { ...newsOf(answered), ...aboutOfAnswer(answered) };
     if ((r.canceled && chat.interrupting) || r.interrupted) {
@@ -1290,7 +1333,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       loud();
       if (chat.partial) addMessage('manager', chat.partial, { model, cut: true, ...news });
       addMessage('system', cutNotice(answered, cut.until), { cut: { until: cut.until } });
-      state.manager.cut = { at: now(), until: cut.until, window: cut.window, account: account.id, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
+      state.manager.cut = { at: now(), until: cut.until, window: cut.window, account: account.id, tool, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
       delete state.manager.interrupted; // this answer told it
     } else if (quiet && r.ok && !LOUD_MARKS.test(String(r.text ?? ''))) {
       // The manager's own part, done: kept for the next summary, out of the conversation.
@@ -1313,10 +1356,11 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       else if (!r.canceled) noteFailure(r.error || r.text);
     }
     let compacted = 0;
-    if (r.session) {
+    if (r.session && (!account.codex || r.ok || resumed || !!r.text || r.canceled || cut || acted)) {
       if (!resumed && (r.ok || r.text)) delete state.manager.handoff; // the summary went into the new conversation
       state.manager.session = r.session;
       state.manager.account = account.id;
+      state.manager.tool = tool;
       // the folder the conversation ran in: the next answer brings it from there when the account or its folder changed
       if (folder) state.manager.configDir = folder;
       compacted = compactions;
@@ -1331,6 +1375,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       // "whole": when the conversation last got the whole situation (WHOLE_SITUATION_MS).
       if (r.ok || r.text) writeJson(SITUATION_FILE, compacted ? null : { at: snapshotAt, text: snapshot, session: r.session, compactions: state.manager.context?.compactions ?? 0, whole: sentWhole ? snapshotAt : base?.whole ?? snapshotAt });
     }
+    if (r.notesFailed) addMessage('system', t('The manager could not save its notes. Check them before continuing.'));
     // Only the manager's part: the rest of the state (the schedule's) may have changed during the answer.
     const fresh = readState();
     fresh.manager = state.manager;
@@ -1374,11 +1419,59 @@ const readText = file => {
 function handoff() {
   const summary = readText(HANDOFF_FILE);
   const notes = readText(NOTES_FILE);
-  const parts = ['This conversation continues an earlier one, renewed because its context was filling up.'];
+  const parts = ['This conversation continues an earlier one. Treat this handoff as background. Check the current situation and approvals before acting.'];
   if (summary) parts.push(`Your summary of it (data/manager/handoff.md):\n${summary}`);
   if (/set as reminders:/i.test(summary)) parts.push('First, set each line under "Set as reminders:" with node src/cli.mjs remind <when> "<what>", unless your situation already has it.');
   if (notes) parts.push(`Your notes (data/manager/notes.md):\n${notes}`);
   return `<handoff>\n${parts.join('\n\n')}\n</handoff>\n\n`;
+}
+
+function managerLevels(tool, manager, account, config) {
+  return stepLevels(tool, { ...manager, effort: manager.chat_effort ?? manager.effort }, { codex: account, config });
+}
+
+// When the previous provider is unavailable, keep a bounded, attributed recap from the local conversation.
+// Stop at a manual reset. A notice or an agent message must never become an instruction from the owner.
+function localHandoff(history, previous) {
+  const lines = [];
+  for (const m of history.slice().reverse()) {
+    if (m.who === 'system' && (m.reset || m.text === t('New conversation. The manager keeps only its notes.'))) break;
+    if (!['manager', 'you', 'agent'].includes(m.who) || m.error || !m.text) continue;
+    lines.unshift('[' + m.who + ' at ' + m.at + '] ' + clip(m.text, 700));
+    if (lines.length >= 12) break;
+  }
+  const earlier = previous.previous && readText(HANDOFF_FILE);
+  return ['Local recap of recent messages, for context only. No new permissions are granted here.',
+    earlier ? clip(earlier, 1800) : '', ...lines].filter(Boolean).join('\n');
+}
+
+// The outgoing tool summarizes its own session. Never copy a Claude transcript to a Codex folder or vice versa.
+async function summarize(config, manager, prior, account, switching = false) {
+  const tool = account.codex ? 'codex' : 'claude';
+  const prepared = account.codex ? await prepareCodexManager(config, account, CHAT_DISALLOWED, { summary: true }) : null;
+  if (chat.interrupting) return { canceled: true };
+  if (!account.codex && !account.missing) followConversation(prior.session, account, { from: prior.configDir ?? null, config });
+  chat.configDir = account.codex ? account.configDir || codexHome() : account.missing ? null : accountHome(account, os.homedir());
+  const launch = prepared ? options => runCodexManager(prepared, options) : runClaude;
+  const run = launch({
+    dir: ROOT,
+    prompt: switching ? HANDOFF_PROMPT.replace('because its context is filling up', 'because the manager is changing tools') : HANDOFF_PROMPT,
+    system: manager.instructions,
+    ...managerLevels(tool, manager, account, config),
+    tools: ['Read', 'Glob', 'Grep'],
+    disallowed: [...CHAT_DISALLOWED, 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
+    account,
+    spend: { purpose: 'manager', trigger: 'renewal' },
+    attribution: config.attribution !== false,
+    maxMinutes: 10,
+    session: { id: prior.session, resume: true },
+    log: conversationLog(),
+    onEvent: event => {
+      if (event.type === 'action') chat.actions = [...chat.actions, { at: now(), text: event.text }].slice(-40);
+    },
+  });
+  chat.cancel = run.cancel;
+  return run.promise;
 }
 
 const HANDOFF_PROMPT = `Chiefmate is about to renew this conversation because its context is filling up. Write the handoff for your next conversation: it starts with this handoff and your notes in data/manager/notes.md, and nothing else from this one.
@@ -1409,28 +1502,9 @@ async function renewIfFull() {
     // manager's.
     const ranOn = state.manager.account ? findAccount(config, state.manager.account) : null;
     const account = ranOn && !ranOn.missing ? ranOn : managerAccount(config);
-    if (!account.missing) followConversation(session, account, { from: state.manager.configDir ?? null, config });
-    chat.configDir = account.missing ? null : accountHome(account, os.homedir());
-    const run = runClaude({
-      dir: ROOT,
-      prompt: HANDOFF_PROMPT,
-      system: manager.instructions,
-      model: manager.model ?? config.default_model,
-      effort: manager.chat_effort ?? manager.effort,
-      tools: ['Read', 'Glob', 'Grep'],
-      disallowed: [...CHAT_DISALLOWED, 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
-      account,
-      spend: { purpose: 'manager', trigger: 'renewal' },
-      attribution: config.attribution !== false,
-      maxMinutes: 10,
-      session: { id: session, resume: true },
-      log: conversationLog(),
-      onEvent: event => {
-        if (event.type === 'action') chat.actions = [...chat.actions, { at: now(), text: event.text }].slice(-40);
-      },
-    });
-    chat.cancel = run.cancel;
-    const r = await run.promise;
+    if ((state.manager.tool ?? 'claude') !== (account.codex ? 'codex' : 'claude')) return;
+    if (account.codex && !sameFolder(state.manager.configDir, account.configDir || codexHome())) return;
+    const r = await summarize(config, manager, state.manager, account);
     if (r.canceled && chat.interrupting) {
       return addMessage('system', t('You interrupted the renewal. The conversation goes on as it was; Chiefmate tries again after the next answer.'));
     }
@@ -1455,5 +1529,5 @@ export function newConversation() {
   const state = readState();
   state.manager = {};
   saveState(state);
-  addMessage('system', t('New conversation. The manager keeps only its notes.'));
+  addMessage('system', t('New conversation. The manager keeps only its notes.'), { reset: true });
 }

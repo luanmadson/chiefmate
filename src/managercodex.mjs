@@ -1,0 +1,91 @@
+// The manager gets a working directory of its own. Never give Codex write access to the installation,
+// the manager's queue or the guard. Only its plain text notes go back, after the child closes.
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { codexEnv } from './accounts.mjs';
+import { deniedCommands, deniedPaths } from './codexguard.mjs';
+import { protectedFolders } from './owner.mjs';
+import { codexEnvironment, codexHome, codexWindowsSandbox, guardWorks, runTool, signedIn, toolAvailable, windowsToolAdvice } from './tools.mjs';
+import { DATA, ensureDir, ROOT, writeJson } from './util.mjs';
+import { t } from './i18n.mjs';
+
+const manager = path.join(DATA, 'manager');
+const work = path.join(manager, 'codex-work');
+const notes = path.join(manager, 'notes.md');
+const scratch = path.join(work, 'notes.md');
+
+function replaceNotes(file, text) {
+  const tmp = path.join(path.dirname(file), randomUUID() + '.tmp');
+  writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+  renameSync(tmp, file);
+}
+
+function readNotes(file) {
+  if (!existsSync(file)) return null;
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) throw new Error('Invalid manager notes file.');
+  return readFileSync(file, 'utf8');
+}
+
+// The caller checks readiness before taking any messages out of the queue permanently.
+export async function prepareCodexManager(config, account, disallowed, { summary = false } = {}) {
+  if (!account?.codex || account.codex.standby || !toolAvailable(config, 'codex') || !(await signedIn('codex'))) {
+    throw new Error(t('Codex is unavailable for the manager. Check its settings and sign-in.'));
+  }
+  const home = account.configDir || codexHome();
+  const windows = codexWindowsSandbox(home);
+  const guardFile = path.join(ensureDir(manager), summary ? 'codex-summary.guard.json' : 'codex.guard.json');
+  const paths = [...protectedFolders(), ...deniedPaths(disallowed), home, path.join(ROOT, 'config'), guardFile];
+  writeJson(guardFile, { paths, commands: deniedCommands(disallowed), summary });
+  if (!(await guardWorks(guardFile, codexEnvironment(codexEnv(account)), { summary }))) {
+    throw new Error(t("Chiefmate's guard for Codex did not respond. The manager did not start."));
+  }
+  ensureDir(work);
+  if (!lstatSync(work).isDirectory()) throw new Error('Invalid manager working directory.');
+  let initial = summary ? null : readNotes(notes);
+  if (!summary) replaceNotes(scratch, initial ?? '');
+  const cli = path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/');
+  const instructions = summary
+    ? 'Write only the requested handoff. Use no tools, commands or file changes.'
+    : [
+      'You are the Chiefmate manager. Use the Chiefmate CLI for operations and keep all existing approval rules.',
+      'Your working directory is private scratch space. The installation at ' + ROOT + ' is read-only.',
+      'Where the instructions say node src/cli.mjs, use node "' + cli + '" with the same arguments.',
+      'Use notes.md in this folder for data/manager/notes.md. Chiefmate saves those notes after the turn.',
+      'Never publish directly, commit, start subagents or read credentials. Report any action the sandbox refuses.',
+      windowsToolAdvice(windows),
+    ].join('\n');
+  return {
+    dir: work, guardFile, windows, manager: true, readOnly: summary, instructions,
+    env: { ...codexEnv(account), CHIEFMATE_MANAGER: '1', CHIEFMATE_PORT: String(process.env.CHIEFMATE_PORT || config.port || 4747) },
+    saveNotes() {
+      if (summary) return;
+      if (!lstatSync(work).isDirectory()) throw new Error('Invalid manager working directory.');
+      const updated = readNotes(scratch);
+      if (updated === null || updated === (initial ?? '')) return;
+      if (readNotes(notes) !== initial) throw new Error('Manager notes changed during the answer.');
+      replaceNotes(notes, updated);
+      initial = updated;
+    },
+  };
+}
+
+export function runCodexManager(prepared, options) {
+  const run = runTool('codex', { ...options, ...prepared });
+  const promise = run.promise.then(result => {
+    // Only tool errors indicate a limit. A successful answer can quote the same words.
+    if (!result.ok && !result.interrupted && !result.canceled &&
+        /usage.limit.reached|(?:hit|reached|exceeded) (?:your |the )?(?:codex )?usage limit/i.test(result.error ?? '')) {
+      result.limit = { text: result.error, rejected: true };
+    }
+    try {
+      prepared.saveNotes();
+    } catch (error) {
+      console.error('Manager notes:', error.message);
+      result.notesFailed = true;
+    }
+    return result;
+  });
+  return { ...run, promise };
+}

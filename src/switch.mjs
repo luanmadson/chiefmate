@@ -6,14 +6,15 @@
 // folder, src/runs.mjs) and the next one runs on the new account, its conversation carried (src/resume.mjs); live
 // sessions open keep their account; the manager's answer going on, and its continuations, keep theirs (src/manager.mjs
 // reads its account once per answer). Refused: an account missing from the settings, signed out, held for who is
-// signed in to its folder (src/identity.mjs), or the one already in use. The Codex account (src/accounts.mjs) takes only
-// a project, and while on standby only for a test (--test, said in the reason).
+// signed in to its folder (src/identity.mjs), or the one already in use. On standby the Codex account takes only
+// a project for a test. Once active it can also take the manager's conversation.
 import path from 'node:path';
 import { accountLabel, findAccount, listAccounts, managerAccount, openingAccount, projectAccount } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { identityHold, identityStore, identityView } from './identity.mjs';
 import { readUsage } from './store.mjs';
+import { toolAvailable } from './tools.mjs';
 import { DATA, clip, now, readJson, writeJson } from './util.mjs';
 
 export const SWITCHES_FILE = path.join(DATA, 'accounts', 'switches.json');
@@ -66,7 +67,9 @@ export function switchAccount(to, target = {}, { why, by = 'manager', config = l
   const account = findAccount(config, to);
   if (account.api && what !== 'project') throw new Error(`${accountLabel(account)} is an API account: only a project's steps run on it, never your conversation nor live sessions (the plan's monthly API credit does not cover interactive use).`);
   if (account.codex) {
-    if (what !== 'project') throw new Error(`${accountLabel(account)} is the Codex account: only a project's crew steps run on it, on Codex; your conversation and the live sessions of Claude Code stay on the Claude accounts.`);
+    if (what === 'sessions') throw new Error('Claude Code live sessions require a Claude account.');
+    if (what === 'manager' && account.codex.standby) throw new Error('The Codex account is on standby. Only a project can use it for a test.');
+    if (what === 'manager' && !toolAvailable(config, 'codex')) throw new Error('Codex is disabled or past its last available day.');
     if (account.codex.standby && !test) throw new Error(`${accountLabel(account)} is on standby until ${config.owner || 'the owner'} turns it on: until then a project goes there only for a test or a need of the kind, with --test (say which in --why), and comes back once it is over.`);
   }
   if (!String(to ?? '').trim()) throw new Error('Which account? node src/cli.mjs account-use <account> ... (the ids: node src/cli.mjs accounts)');
@@ -106,7 +109,7 @@ export function outOfUsage(usage = {}, at = Date.now()) {
  */
 export function accountOut(account, { usage, store = identityStore, at = Date.now() } = {}) {
   if (!account || account.missing) return null;
-  if (identityView(account, store).state === 'signed_out') return { why: 'signed_out', until: null, window: null };
+  if (!account.codex && identityView(account, store).state === 'signed_out') return { why: 'signed_out', until: null, window: null };
   const out = outOfUsage(usage ?? readUsage(account), at);
   return out ? { why: 'limit', ...out } : null;
 }

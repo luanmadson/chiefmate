@@ -8,8 +8,8 @@
 // usage left while its own is out (accountFor in src/switch.mjs), the owner told in one line.
 // Beside them, the Codex account (an entry with "kind": "codex", codexAccount): the plan of the Codex CLI, in its own
 // folder (CODEX_HOME). A project put on it runs its crew's steps on Codex, within that plan's 5-hour window and week
-// (src/codexaccount.mjs); the manager's conversation, its final reviews, the team leads and the live sessions of Claude
-// Code never run on it, and stay on the Claude accounts. On standby ("standby": true) until the owner turns it on: then
+// (src/codexaccount.mjs); an active Codex account may take the manager's conversation. Final reviews and
+// live sessions of Claude Code stay on Claude. On standby ("standby": true) until the owner turns it on: then
 // a project goes there only for a test (account-use --test, src/switch.mjs).
 import os from 'node:os';
 import path from 'node:path';
@@ -193,10 +193,18 @@ export const workTool = (config, projectId) => (settings(config).projects?.[proj
 /** A project's account: "projects.<id>.account", else the default one. */
 export const projectAccount = (config, projectId) => findAccount(settings(config), settings(config).projects?.[projectId]?.account);
 
-/** The manager's conversation's account (and Chiefmate's own short calls): "manager_account" (never an API account nor the Codex one), else the default one. */
+/** The manager's conversation. A standby Codex account and API credit cannot take it. */
 export function managerAccount(config) {
-  const account = findAccount(settings(config), settings(config).manager_account);
-  return account.api || account.codex ? findAccount(settings(config), null) : account;
+  const c = settings(config);
+  const account = findAccount(c, c.manager_account);
+  return account.api || account.codex?.standby ? defaultAccount(c) : account;
+}
+
+/** The Claude account for short calls and final reviews of projects on Codex. */
+export function managerClaudeAccount(config) {
+  const c = settings(config);
+  const account = managerAccount(c);
+  return account.codex ? defaultAccount(c) : account;
 }
 
 /**

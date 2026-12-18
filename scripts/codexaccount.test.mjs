@@ -43,7 +43,7 @@ const settings = (codex = {}, projects = {}) => ({
   projects: { site: { name: 'Site' }, notes: { name: 'Notes', sensitive: true }, ...projects },
 });
 
-test('the Codex account: no Claude account, found by its id, never the manager\'s nor a session\'s', () => {
+test('the Codex account: no Claude account, found by its id, never the manager\'s on standby nor a Claude session\'s', () => {
   const config = settings({}, { site: { name: 'Site', account: 'codex' } });
   assert.deepEqual(listAccounts(config).map(a => a.id), ['team', 'max'], 'the Codex account went into the Claude accounts');
   const codex = codexAccount(config);
@@ -112,7 +112,7 @@ test("the status bar's Codex: its plan's windows as Codex last reported them, a 
   assert.equal(codexStatus(findAccount(settings(), 'max')), null, 'a Claude account shown as Codex');
 });
 
-test('the switch: on standby only for a test, once on as any account; only a project, a sensitive one too', () => {
+test('the switch: on standby only for a test, once on as any account; a project and the manager once active', () => {
   const store = () => {
     let list = [];
     return { read: () => list, write: next => (list = next) };
@@ -122,11 +122,16 @@ test('the switch: on standby only for a test, once on as any account; only a pro
   assert.throws(() => switchAccount('codex', { project: 'site' }, options(standby)), /on standby until Ana turns it on: .*--test/);
   const test = switchAccount('codex', { project: 'site' }, options(standby, { test: true }));
   assert.deepEqual([test.to, test.from, test.test], ['codex', 'max', true]);
-  assert.throws(() => switchAccount('codex', { manager: true }, options(standby, { test: true })), /only a project's crew steps/);
-  assert.throws(() => switchAccount('codex', { sessions: true }, options(standby, { test: true })), /only a project's crew steps/);
+  assert.throws(() => switchAccount('codex', { manager: true }, options(standby, { test: true })), /standby/);
+  assert.throws(() => switchAccount('codex', { sessions: true }, options(standby, { test: true })), /Claude Code live sessions/);
   assert.equal(switchAccount('codex', { project: 'notes' }, options(standby, { test: true })).to, 'codex', 'a sensitive project refused');
   const on = settings({ standby: false });
   let saved = null;
+  const manager = switchAccount('codex', { manager: true }, options(on, { answering: true, save: next => (saved = next) }));
+  assert.equal(managerAccount(saved).id, 'codex');
+  assert.equal(manager.applies, 'after_answer');
+  assert.equal(switchAccount('team', { manager: true }, options(saved)).from, 'codex');
+  assert.throws(() => switchAccount('codex', { manager: true }, options({ ...on, tools: { codex: { enabled: false } } })), /disabled/);
   const moved = switchAccount('codex', { project: 'site' }, options(on, { save: next => (saved = next) }));
   assert.equal(moved.test, undefined, 'a move once on marked as a test');
   assert.equal(saved.projects.site.account, 'codex');
@@ -140,6 +145,9 @@ test("a project on the Codex account: its crew's and team lead's steps there, th
   const run = project => ({ project, steps: [{ agent: 'generalist', status: 'done' }, { agent: 'writer', status: 'pending' }], review: { agent: 'manager', status: 'pending' } });
   assert.equal(stepAccount(run('site'), config, load, { agent: 'generalist' }).account.id, 'codex');
   assert.equal(stepAccount(run('site'), config, load, { agent: 'manager' }).account.id, 'team', "the final review went to the Codex account");
+  const switched = { ...config, manager_account: 'codex' };
+  assert.equal(stepAccount(run('site'), switched, () => switched, { agent: 'manager' }).account.id, 'max');
+  assert.equal(managerAccount(switched).id, 'codex');
   assert.equal(stepAccount(run('site'), config, load, { agent: 'lead' }).account.id, 'codex', "the team lead kept off the Codex account");
   assert.equal(stepAccount(run('site'), config, load).account.id, 'codex', 'the next step to run (the writer) is not the one read');
   assert.equal(stepAccount(run('notes'), config, load, { agent: 'generalist' }).account.id, 'codex', 'a sensitive project kept off Codex');
