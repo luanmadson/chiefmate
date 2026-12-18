@@ -3842,6 +3842,8 @@
   "Instructions": "Instruções",
   "The agent is not working now: there is nothing to interrupt.": "O agente não está trabalhando agora: não há o que interromper.",
   "This step runs on Codex or Grok, which can only stop at a safe point: write to it instead.": "Esta etapa roda no Codex ou no Grok, que só param num ponto seguro: escreva para o agente em vez disso.",
+  "Chiefmate's guard didn't answer as it should: this step on Codex goes without the network": "O guarda do Chiefmate não respondeu como devia: esta etapa no Codex segue sem internet",
+  "An MCP server could not go to Codex: {problem}": "Um servidor MCP não pôde ir para o Codex: {problem}",
   "This is a team lead's step, which only reads: it can't be interrupted here.": "Esta é uma etapa do chefe de equipe, que só lê: ela não pode ser interrompida aqui.",
   "{owner} interrupted {agent}": "{owner} interrompeu {agent}",
   "You interrupted the agent: it waits for your next message, in the same session": "Você interrompeu o agente: ele espera a sua próxima mensagem, na mesma sessão",

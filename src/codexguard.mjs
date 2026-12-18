@@ -1,27 +1,42 @@
 // Chiefmate's guard for the steps on Codex. Codex runs it before each shell command of a step (a PreToolUse hook given
 // on its command line, src/tools.mjs codexStepArgs), with the call as JSON on standard input and the step's rules file
 // as its argument. It refuses what Claude Code's deny rules refuse a step there: the commands that would publish (the
-// words of GROK_DENY, src/tools.mjs, which ALWAYS_DISALLOWED's of src/runs.mjs are part of) and the folders the step may
-// not read (src/access.mjs stepAccess: Chiefmate's data/, other projects' working copies, the libraries' private
-// folders). Exit code 2, with the reason on standard error, refuses the command and Codex tells the model why; 0 lets
-// it run. A rules file missing or unreadable, or a call it can't read, refuses the command: the guard never fails open.
-// Like Claude Code's rules, it reads the command as written: a script that runs git push, or a folder reached in a way
-// the command doesn't spell out, passes it; the step's git also has no address to publish to (codexStepArgs).
+// words of GROK_DENY, src/tools.mjs, which ALWAYS_DISALLOWED's of src/runs.mjs are part of), the agent's own command
+// rules ("Bash(git commit:*)" for a team lead) and the folders the step may not read (src/access.mjs stepAccess:
+// Chiefmate's data/, other projects' working copies, the libraries' private folders). Exit code 2, with the reason on
+// standard error, refuses the command and Codex tells the model why; 0 lets it run. A rules file missing or unreadable,
+// a call it can't read or one with no command refuses it: the guard never fails open. Codex itself lets a call through
+// when the guard doesn't start or answer, so Chiefmate tries it before each step (src/tools.mjs guardWorks).
+// Like Claude Code's rules, it reads the command as written: a script that publishes, or a folder reached in a way the
+// command doesn't spell out, passes it; the step's git also has no address to push to (codexStepArgs).
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// The words that publish, in order in the command (GROK_DENY's, src/tools.mjs), each a whole word (git.exe counts as git).
+// The commands that publish (GROK_DENY's, src/tools.mjs): a program and its subcommand, or a word alone (a host).
 export const PUBLISHING = [
   ['git', 'push'], ['send-pack'], ['git', 'remote'], ['gh', 'pr'], ['gh', 'repo'], ['gh', 'api'], ['gh', 'gist'], ['gh', 'release'],
   ['gh', 'workflow'], ['gh', 'secret'], ['api.github.com'], ['uploads.github.com'], ['tailscale', 'serve'], ['tailscale', 'funnel'],
 ];
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const PUBLISHING_RULES = PUBLISHING.map(words => ({
-  words,
-  rule: new RegExp(words.map(w => `(?<![A-Za-z0-9_])${escape(w)}(?:\\.exe)?(?![A-Za-z0-9_])`).join('[\\s\\S]*?'), 'i'),
-}));
+// Between a program and its subcommand, only its options ("git -C <folder> -c <key=value> --no-pager push"): a search
+// for the word (git grep push, git log --grep=remote) or another command (git ls-remote) is not that command.
+const VALUE = `(?:"[^"]*"|'[^']*'|[^\\s"']+)`;
+const OPTIONS = `(?:\\s+(?:-[A-Za-z]\\s+${VALUE}|--?[\\w-]+(?:=${VALUE})?))*`;
+const word = w => `(?<![A-Za-z0-9_-])${escape(w)}(?:\\.exe)?["']?(?![A-Za-z0-9_-])`;
+
+/** The rule for a command, as words: a program and its subcommand (options between them), or one word anywhere. */
+export function commandRule(words) {
+  const [program, ...rest] = words;
+  if (!rest.length) return new RegExp(`(?<![A-Za-z0-9_])${escape(program)}(?![A-Za-z0-9_])`, 'i');
+  return new RegExp(`${word(program)}${OPTIONS}${rest.map(w => `\\s+["']?${escape(w)}["']?(?![A-Za-z0-9_-])`).join('')}`, 'i');
+}
+const PUBLISHING_RULES = PUBLISHING.map(words => ({ words, rule: commandRule(words) }));
+
+/** The commands an agent's own deny rules refuse ("Bash(git commit:*)"), as words. */
+export const deniedCommands = (disallowed = []) =>
+  disallowed.map(rule => String(rule).match(/^Bash\((.+)\)$/)?.[1]?.replace(/:?\*+$/, '').trim().split(/\s+/).filter(Boolean)).filter(words => words?.length);
 
 /** The folders and files a step's deny rules keep it from reading (src/access.mjs denyRules: "Read(//c/x/**)"), as paths. */
 export function deniedPaths(denied = []) {
@@ -56,16 +71,20 @@ function namedPaths(command, cwd, home) {
 
 /**
  * The guard's verdict on one call: null to let it run, else why it is refused. call: what Codex sends (tool_input.command
- * and cwd); rules: { paths } from the step's rules file.
+ * and cwd); rules: { paths, commands } from the step's rules file.
  */
 export function guardVerdict(call, rules, home = os.homedir()) {
   if (!rules || !Array.isArray(rules.paths)) return "Chiefmate's guard has no rules for this step, so it refuses every command.";
-  const command = call?.tool_input?.command;
-  if (typeof command !== 'string') return Array.isArray(command) ? guardVerdict({ ...call, tool_input: { command: command.join(' ') } }, rules, home) : null;
+  const given = call?.tool_input?.command;
+  const command = Array.isArray(given) ? given.join(' ') : given;
+  // Codex gives the guard its shell commands only (matcher "Bash"): one with no command to read is refused too.
+  if (typeof command !== 'string' || !command.trim()) return "Chiefmate's guard found no command to check in this call, so it refuses it.";
   const publishing = PUBLISHING_RULES.find(r => r.rule.test(command));
   if (publishing) {
-    return `Refused by Chiefmate: "${publishing.words.join(' ')}" publishes or changes GitHub or this computer's network access, and only Chiefmate does that, when the run ends. Leave those words out of the command (a search or a commit message too), or say in your report what is left to publish.`;
+    return `Refused by Chiefmate: "${publishing.words.join(' ')}" publishes or changes GitHub or this computer's network access, and only Chiefmate does that, when the run ends. Leave that command out, or say in your report what is left to publish.`;
   }
+  const own = (Array.isArray(rules.commands) ? rules.commands : []).find(words => Array.isArray(words) && words.length && commandRule(words.map(String)).test(command));
+  if (own) return `Refused by Chiefmate: "${own.join(' ')}" is not for this step (your agent's own rules).`;
   const text = spelledOut(command, home);
   const named = namedPaths(command, call?.cwd, home);
   for (const denied of rules.paths.map(plain).filter(Boolean)) {
