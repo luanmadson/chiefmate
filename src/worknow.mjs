@@ -167,7 +167,7 @@ export function saveWorkNote(projectId, note) {
 // ---------- The first message: the project's context, ready ----------
 
 /** The personal documentation's folder: in your own clone of the library when there is one, else Chiefmate's copy. */
-function docsFolder(config, project, cloneOf) {
+export function docsFolder(config, project, cloneOf) {
   if (!project.docs) return null;
   const id = project.docs.split('/')[0];
   const library = config.library?.[id];

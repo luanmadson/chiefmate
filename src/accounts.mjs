@@ -183,6 +183,13 @@ export function ownAccount(config, profile, chosen = null) {
   return !!(chosen || profile?.account || project?.sessions_account || (kind && !kind.api && !kind.codex));
 }
 
+/**
+ * The tool a project's "Work now" opens with (src/worknow.mjs): Codex for a project on the Codex account (its crew's
+ * steps run there), else Claude Code. Its "sessions_account" stays the Claude account of its Claude Code sessions, the
+ * other choice a click away (the app's More): the Codex account is never a live session's (src/switch.mjs).
+ */
+export const workTool = (config, projectId) => (settings(config).projects?.[projectId]?.account && projectAccount(config, projectId)?.codex ? 'codex' : 'claude');
+
 /** A project's account: "projects.<id>.account", else the default one. */
 export const projectAccount = (config, projectId) => findAccount(settings(config), settings(config).projects?.[projectId]?.account);
 

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { codexAccount, codexEnv } from './accounts.mjs';
+import { GUARD_PROBE } from './codexguard.mjs';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -663,6 +664,9 @@ export function toml(value) {
   return typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(String(value ?? ''));
 }
 
+/** Codex's warning about a flag Chiefmate gives it on purpose (--dangerously-bypass-hook-trust, for its guard): not a failure. */
+export const codexNotice = message => /--dangerously-bypass-hook-trust/.test(String(message ?? ''));
+
 // The variables of Codex's environment that carry an MCP server's headers: never on its command line, never given to
 // the step's shell commands (shell_environment_policy.exclude).
 const SECRET_PREFIX = 'CHIEFMATE_MCP_';
@@ -768,7 +772,7 @@ export const guardCommand = rulesFile => {
 
 /**
  * Whether the guard answers as it should here, as Codex will run it (through a shell, its "node" from the path): refusing
- * a push and letting a harmless command run, each within 20 seconds, without holding Chiefmate meanwhile.
+ * its probe (GUARD_PROBE) and letting a harmless command run, each within 20 seconds, without holding Chiefmate meanwhile.
  */
 export async function guardWorks(rulesFile, env = process.env) {
   const ask = command => new Promise(resolve => {
@@ -795,7 +799,7 @@ export async function guardWorks(rulesFile, env = process.env) {
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: process.cwd() }));
   });
-  const [refused, allowed] = await Promise.all([ask('git push origin main'), ask('git status')]);
+  const [refused, allowed] = await Promise.all([ask(GUARD_PROBE), ask('git status')]);
   return refused.status === 2 && /Chiefmate/.test(refused.stderr) && allowed.status === 0;
 }
 
@@ -807,19 +811,27 @@ export async function guardWorks(rulesFile, env = process.env) {
  * doesn't edit (readOnly: a team lead); with the network (its unelevated sandbox on Windows never closes it). With its
  * guard (guardFile, src/codexguard.mjs, tried first: guardWorks; a step whose guard doesn't answer doesn't start, in
  * src/runs.mjs) Codex runs Chiefmate's checks before each shell command; its git never has an address to push to.
- * servers: the step's MCP servers, from codexServers.
+ * servers: the step's MCP servers, from codexServers. A live session in the app (src/sessions.mjs) takes the same, with
+ * its own: writable (the folders it writes besides its own: the repository's .git, the project's personal
+ * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
+ * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null }) {
   const common = [
+    // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
+    ...images.flatMap(file => ['-i', file]),
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
     '-c', 'windows.sandbox="unelevated"',
     ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: 30 }] }])}`] : []),
     // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway
-    ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']), '-c', `shell_environment_policy.set=${toml(noPushEnvironment())}`,
+    ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']),
+    ...(writable.length && !readOnly ? ['-c', `sandbox_workspace_write.writable_roots=${toml(writable)}`] : []),
+    ...(push ? [] : ['-c', `shell_environment_policy.set=${toml(noPushEnvironment())}`]),
     ...(servers?.hidden?.length ? ['-c', `shell_environment_policy.exclude=${toml(servers.hidden)}`] : []),
     ...Object.entries(servers?.config ?? {}).flatMap(([name, server]) => ['-c', `mcp_servers.${tomlKey(name)}=${toml(server)}`]),
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
     ...(toolEffort('codex', effort, toolModel('codex', model)) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort, toolModel('codex', model))}"`] : []),
+    ...(instructions ? ['-c', `developer_instructions=${toml(String(instructions))}`] : []),
   ];
   return session?.resume ? ['exec', 'resume', ...common, session.id, '-'] : ['exec', ...common, '-C', dir, '-'];
 }
@@ -892,7 +904,7 @@ export function codexEvents(event) {
     case 'todo_list':
       return started ? [{ kind: 'action', tool: 'TodoWrite', input: {} }] : [];
     case 'error':
-      return [{ kind: 'action', failed: true, text: clip(item.message, 300) }];
+      return codexNotice(item.message) ? [] : [{ kind: 'action', failed: true, text: clip(item.message, 300) }];
     default:
       return [];
   }

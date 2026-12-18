@@ -7,19 +7,21 @@
 // in data/sessions/<id>.jsonl as they happen. With "window", it opens Windows Terminal (or PowerShell) in the folder,
 // running "node src/cli.mjs session-run <id>", which starts the tool with that message; the app finds that window's
 // processes by its command line. Ending a session stops its processes and everything under it.
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
 import { attachmentAccess, deleteImages, imageFiles, moveImages, takeImages, withImages } from './attachments.mjs';
 import { browserServers, isPlaywright, takeBrowser } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
-import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
+import { accountEnv, accountHome, accountLabel, codexAccount, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
-import { checkBeforeStating, commandParts, commandWords, GH_API_WRITES, GH_READS, GH_WRITES, ruleCovers } from './ghrules.mjs';
+import { allowedIn, checkBeforeStating, commandParts, commandWords, GH_API_WRITES, GH_READS, GH_WRITES, ruleCovers } from './ghrules.mjs';
+import { askedRule, deniedPaths } from './codexguard.mjs';
 import { fileRule } from './needs.mjs';
 import { loadConfig } from './config.mjs';
 import { cancelConsults, consultable, consultAddress, consulting, consultNewsText } from './consult.mjs';
@@ -35,14 +37,14 @@ import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs'
 import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
-import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
+import { codexEnvironment, codexNotice, codexServers, codexStepArgs, guardWorks, signedIn, spawnable, toolCommand, where } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
 import { memoryChangeWords } from './memory.mjs';
-import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
+import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -291,7 +293,8 @@ export const codexInstructions = text => (text ? ['-c', `developer_instructions=
  * The tool's arguments, the first message last. Claude Code starts without the user's own configuration, as the
  * crew's steps do (no user settings, hooks, plugins, skills, ~/.claude/CLAUDE.md or MCP servers of their own), with
  * the external tools released to the session (see sessionMcp).
- * Codex has no option to skip its own configuration (~/.codex): it gets the folder (-C) and the model.
+ * Codex in a window keeps its own configuration (~/.codex; in the app it runs without it, codexArgs): it gets the folder
+ * (-C) and the model.
  * A Claude Code window with its own conversation id (session.toolSession) starts it (--session-id), or, with resume,
  * carries it on (--resume) after the computer restarted. The owner's free terminal (session.terminal) adds its own
  * (terminalLimits); any other refuses only LIVE_REFUSED. Both run GitHub's reads without asking (windowPermissions). system: the instructions added to the tool's own (Claude
@@ -656,11 +659,6 @@ const APP_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'MultiEdit', 'Write', 'Notebo
 // or a repository (gh pr view, list, diff, checks, status; gh repo view, list) needs no permission.
 export const ASK_FIRST = ['Bash(git push:*)', ...GH_WRITES, 'Bash(git remote:*)'];
 
-/**
- * Whether the owner's permissions in a session cover a rule: the rule itself, or a broader one given before the rules
- * went by action ("Bash(gh pr:*)" covers "Bash(gh pr merge:*)").
- */
-const allowedIn = (allowed, rule) => allowed.some(a => a === rule || (a.endsWith(':*)') && rule.startsWith(`${a.slice(0, -3)} `)));
 // The longest a turn may work before it is stopped.
 const TURN_MINUTES = 180;
 
@@ -1025,11 +1023,12 @@ const browserSystem = owner => `The project's browser (Playwright's tools) stays
  * The instructions added to Claude Code's own on every turn of a session in the app (not the agent in charge's,
  * chargeSystem): the app's rules, the browser's, "Work now"'s (workStanding: the agent's rules, instructions and memories,
  * the project's notes and memory) and the manager's address (managerSystem), which a long conversation's summary or a
- * resume never drops. Claude Code keeps the first turn's on resume and takes the turn's own after a summary.
+ * resume never drops. Claude Code keeps the first turn's on resume and takes the turn's own after a summary. Codex's
+ * (standing: false) leave "Work now"'s out: they go in its first message (workContext), past the command line's limit.
  */
-export function appInstructions(config, session, mcp = sessionMcp(config, session)) {
+export function appInstructions(config, session, mcp = sessionMcp(config, session), { standing = true } = {}) {
   const owner = config.owner || 'the owner';
-  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(session.work ? [workStanding(config, session, { cloneOf: projectClone })] : []), '', managerSystem(config, session)].join('\n');
+  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: projectClone })] : []), '', managerSystem(config, session)].join('\n');
 }
 
 /**
@@ -1133,9 +1132,7 @@ export function deliverSession(id) {
   try {
     if (session.tool === 'codex') {
       const images = items.flatMap(m => imageFiles(`session/${id}`, m.images));
-      const run = runCodex({ session, prompt: withNews(changes), images, system: managerSystem(config, session), log: rawLog(id), onEvent });
-      Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
-      promise = run.promise;
+      promise = codexTurn(config, session, { prompt: withNews(changes), images, mcp, log: rawLog(id), onEvent, turn });
     } else {
       promise = claudeTurn((session.turns ?? 0) > 0);
     }
@@ -1374,8 +1371,8 @@ function permissionOf(denial, dir, allowed = []) {
     const command = String(input.command ?? '');
     // The parts of the command refused ("cd x && gh pr merge 1") and the rules of ASK_FIRST that cover them
     // ("Bash(gh pr merge:*)"): every one, so that one yes lets the same command run again whole ("gh repo view .. &&
-    // git push .." needs two).
-    const ruleOf = p => ASK_FIRST.find(r => ruleCovers(r, p));
+    // git push .." needs two). Refused by Codex's guard ("guard"), as the guard reads it (askedRule).
+    const ruleOf = p => (denial?.guard ? askedRule(ASK_FIRST, p) : ASK_FIRST.find(r => ruleCovers(r, p)));
     const parts = commandParts(command).filter(ruleOf);
     const rules = [...new Set(parts.map(ruleOf))];
     const missing = parts.filter(p => !allowedIn(allowed, ruleOf(p)));
@@ -1541,16 +1538,154 @@ function explainPush(args, dir) {
 
 /**
  * Codex's arguments for a turn in the app: "codex exec" the first time, "codex exec resume <thread>" after, with the
- * events as JSON lines and the message through standard input. It may edit the session's folder and run commands
- * there (workspace-write), never asking (there is no one to ask): what its sandbox refuses comes back as a failed action.
- * system: the instructions added to Codex's own on every turn (its developer instructions), the manager's address.
+ * events as JSON lines and the message through standard input, as a step's (codexStepArgs in src/tools.mjs): without the
+ * owner's own Codex configuration, never asking (there is no one to ask mid-turn), in its workspace-write sandbox with
+ * the network. Besides the session's folder it writes "writable" (codexWritable); its git keeps its addresses, since
+ * Chiefmate's guard ("guardFile", codexGuardRules) holds what Claude Code asks the owner for until they allow it; its MCP
+ * servers ("servers", from codexServers) and model and effort (codexTurnLevels) as given. images: the owner's, with -i;
+ * system: the instructions added to Codex's own on every turn (its developer instructions, appInstructions).
  */
-export function codexArgs(session, images = [], system = null) {
-  // The owner's images go with -i, each on its own (both "exec" and "exec resume" take it); "-i" takes several values,
-  // so they come first and the flag after them (--json) ends the list before the session and "-".
-  const attached = images.flatMap(file => ['-i', file]);
-  const common = [...attached, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...codexInstructions(system), ...(session.model ? ['-m', session.model] : [])];
-  return session.toolSession && (session.turns ?? 0) > 0 ? ['exec', 'resume', ...common, session.toolSession, '-'] : ['exec', ...common, '-C', session.cwd, '-'];
+export function codexArgs(session, images = [], system = null, { servers = null, guardFile = null, writable = [], model = session.model ?? null, effort = null } = {}) {
+  const resume = !!session.toolSession && (session.turns ?? 0) > 0;
+  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, images, instructions: system });
+}
+
+// A Codex session's guard (src/codexguard.mjs): its rules, written afresh before each turn, the commands it refused,
+// and GitHub's sign-in for its git during a turn (codexGitEnvironment).
+const GUARDS = path.join(SESSIONS, 'guard');
+const guardRulesFile = id => path.join(GUARDS, `${id}.json`);
+const refusalsFile = id => path.join(GUARDS, `${id}.refused.jsonl`);
+const signinFile = id => path.join(GUARDS, `${id}.signin`);
+
+/**
+ * A Codex session's guard rules, as a Claude Code session's rules have them (sessionAccess): what waits for the owner's
+ * yes (ASK_FIRST, but what they allowed in this session), the files no session reads (the owner's key, Chiefmate's
+ * secrets) and the guard's own folder, with where its refusals are written down.
+ */
+export function codexGuardRules(config, session) {
+  const { disallowed } = sessionAccess(session);
+  return { session: true, owner: config.owner || 'the owner', paths: [...deniedPaths(disallowed), GUARDS.replaceAll('\\', '/')], asks: ASK_FIRST, allowed: session.allowed ?? [], refusals: refusalsFile(session.id) };
+}
+
+const ASKPASS = fileURLToPath(new URL('./codexaskpass.mjs', import.meta.url)).replaceAll('\\', '/');
+
+/**
+ * Git's settings in a Codex session on Windows, where its sandbox starts neither Git's own shell (sh.exe: git runs its
+ * credential helpers and its terminal prompt through it, "CreateFileMapping ... Win32 error 5") nor TLS through Windows
+ * (schannel: "No credentials are available in the security package"): TLS through OpenSSL, no credential helper nor
+ * terminal prompt, and GitHub's sign-in from codexaskpass.mjs, out of "signin" (gh's, taken before the turn:
+ * takeSignin; none in the tests). Elsewhere, none. env: the environment they join, for its own GIT_CONFIG_COUNT.
+ */
+export function codexGitEnvironment(signin, env = {}, platform = process.platform) {
+  if (platform !== 'win32') return {};
+  const from = Number(env.GIT_CONFIG_COUNT) || 0;
+  const pairs = [['http.sslBackend', 'openssl'], ['credential.helper', '']];
+  return {
+    GIT_CONFIG_COUNT: String(from + pairs.length),
+    ...Object.fromEntries(pairs.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${from + i}`, key], [`GIT_CONFIG_VALUE_${from + i}`, value]])),
+    GIT_ASKPASS: ASKPASS, GIT_TERMINAL_PROMPT: '0', CHIEFMATE_GIT_SIGNIN: signin,
+  };
+}
+
+/**
+ * GitHub's sign-in for a Codex session's turn, in its file (signinFile): gh's ("gh auth token"), taken here, outside
+ * Codex's sandbox, where nothing can start gh; none when gh has none. Never in the environment, which a command that
+ * lists it would show.
+ */
+async function takeSignin(id) {
+  const file = signinFile(id);
+  rmSync(file, { force: true });
+  if (process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST) return file;
+  const token = await new Promise(resolve => {
+    try {
+      execFile('gh', ['auth', 'token', '--hostname', 'github.com'], { encoding: 'utf8', windowsHide: true, timeout: 20_000 }, (error, stdout) => resolve(error ? '' : String(stdout).trim()));
+    } catch {
+      resolve('');
+    }
+  });
+  if (token) writeFileSync(file, token, { mode: 0o600 });
+  return file;
+}
+
+/**
+ * The folders a Codex session writes besides its own (its sandbox writes only the session's folder): its repository's
+ * git folders (Codex keeps .git read-only, and a commit failed: "index.lock: Permission denied"; a separate copy's are in
+ * its clone's) and the project's personal documentation in the owner's own clone of the library (never Chiefmate's
+ * copy, which is reset from GitHub).
+ */
+export function codexWritable(config, session) {
+  const dirs = [];
+  const git = spawnSync('git', ['-C', session.cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  if (git.status === 0) for (const line of String(git.stdout).split(/\r?\n/).map(x => x.trim()).filter(Boolean)) dirs.push(path.resolve(session.cwd, line));
+  const project = session.project ? config.projects?.[session.project] : null;
+  const docs = project ? docsFolder(config, project, projectClone) : null;
+  if (docs && !docs.copy) dirs.push(docs.dir);
+  return [...new Set(dirs.map(d => d.replaceAll('\\', '/')))];
+}
+
+/** A Codex session's model and effort: its profile's model, else the Codex account's; the account's effort (src/accounts.mjs). */
+export function codexTurnLevels(config, session) {
+  const account = codexAccount(config);
+  return { model: session.model ?? account?.codex.model ?? null, effort: account?.codex.effort ?? null };
+}
+
+const sizeOf = file => {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+};
+
+/** The commands the guard refused in a Codex session since "from" (the size its refusals file had), as Claude Code's denials. */
+export function refusalsSince(id, from = 0) {
+  let text = '';
+  try {
+    text = readFileSync(refusalsFile(id)).subarray(from).toString('utf8');
+  } catch {
+    return [];
+  }
+  return text.split('\n').filter(Boolean).flatMap(line => {
+    try {
+      const r = JSON.parse(line);
+      return [{ tool_name: 'Bash', tool_input: { command: String(r.command ?? '') }, guard: true, ...(r.id ? { tool_use_id: r.id } : {}) }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * One turn of Codex in the app, with what a Claude Code turn has: its MCP servers (the browser kept between turns, as
+ * Claude Code's), the folders it writes, the network and Chiefmate's guard, tried first as Codex will run it: a turn
+ * whose guard doesn't answer doesn't start (Codex lets a command through when its guard fails, and its sandbox on
+ * Windows never closes the network). The commands the guard refused come back as the turn's "denials", for the owner's
+ * cards (addPermissions), as Claude Code's refusals do.
+ */
+async function codexTurn(config, session, { prompt, images = [], mcp, log, onEvent, turn }) {
+  ensureDir(GUARDS);
+  const rules = guardRulesFile(session.id);
+  writeFileSync(rules, JSON.stringify(codexGuardRules(config, session)));
+  const servers = await codexServers(browserServers(config, mcp.servers, { ...sessionBrowser(session), keep: recordFile(session.id) }));
+  for (const problem of servers.problems) note(session.id, t('An MCP server could not go to Codex: {problem}', { problem }), { error: true });
+  const own = codexEnvironment({ ...sessionEnv(session.id), ...servers.env });
+  if (!(await guardWorks(rules, own))) {
+    return { ok: false, error: t("Chiefmate's guard for Codex didn't answer as it should, so this turn didn't start: Codex never works here without it. Send your message again to try once more.") };
+  }
+  const signin = await takeSignin(session.id);
+  try {
+    // stopped while the guard was tried or the sign-in taken
+    if (turn.ending || turn.interrupted) return { ok: false, canceled: true, error: null };
+    const env = { ...own, ...codexGitEnvironment(signin, own) };
+    const before = sizeOf(refusalsFile(session.id));
+    const args = codexArgs(session, images, appInstructions(config, session, mcp, { standing: false }), { servers, guardFile: rules, writable: codexWritable(config, session), ...codexTurnLevels(config, session) });
+    const run = runCodex({ session, args, env, prompt, log, onEvent });
+    Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
+    const result = await run.promise;
+    return { ...result, denials: refusalsSince(session.id, before) };
+  } finally {
+    rmSync(signin, { force: true });
+  }
 }
 
 /** A shell command as Codex reports it, without the shell around it ("pwsh.exe -Command '...'"). */
@@ -1581,17 +1716,20 @@ export function codexItem(event, dir) {
     case 'todo_list':
       return done ? null : { type: 'action', text: t('Updated the to-do list') };
     case 'error':
-      return { type: 'action', failed: true, text: clip(item.message, 300) };
+      return codexNotice(item.message) ? null : { type: 'action', failed: true, text: clip(item.message, 300) };
     default:
       return null;
   }
 }
 
-/** One turn of Codex, headless. Returns { promise, cancel, pid }, as runClaude does; the result has "session" (the thread). */
-function runCodex({ session, prompt, images = [], system = null, log, onEvent }) {
+/**
+ * One turn of Codex, headless, with its arguments (codexArgs) and environment (codexEnvironment: without Windows' app
+ * aliases on the PATH, which Codex's sandbox can't start). Returns { promise, cancel, pid }, as runClaude does; the result
+ * has "session" (the thread).
+ */
+function runCodex({ session, args, env, prompt, log, onEvent }) {
   const tool = spawnable('codex');
-  // Without Windows' app aliases on the PATH, which Codex's sandbox can't start (see codexEnvironment).
-  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session, images, system)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(tool.command, [...tool.prefix, ...args], { cwd: session.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
   let failure = null;

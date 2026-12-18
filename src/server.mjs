@@ -19,7 +19,7 @@ import { openCleanups } from './cleanup.mjs';
 import { callableAgents, openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { setCardsReader } from './actions.mjs';
-import { accountHome, codexAccount, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
+import { accountHome, codexAccount, findAccount, legacyAccount, listAccounts, sessionAccount, workTool } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, faceSeed, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
@@ -735,7 +735,8 @@ function buildState() {
     // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it).
     // standing: { state: "active" | "hibernated" | "retired", since, reason, by } (src/standing.mjs): not "active", the
     // project is archived: held, its notices, cards and calls marked with "standing" and counted for nothing.
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, code: codes[id], color: /^#[0-9a-f]{6}$/i.test(String(p.color ?? '')) ? String(p.color).toLowerCase() : null, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), ...sectionOf(id) })),
+    // workTool: what its "Work now" opens with, Claude Code or Codex (src/accounts.mjs).
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, code: codes[id], color: /^#[0-9a-f]{6}$/i.test(String(p.color ?? '')) ? String(p.color).toLowerCase() : null, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), workTool: workTool(config, id), ...sectionOf(id) })),
     // The sections the owner listed projects in (src/sections.mjs); absent with no setting.
     ...(sections.state ? { sections: sections.state } : {}),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.

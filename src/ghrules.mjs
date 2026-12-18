@@ -23,6 +23,12 @@ export const GH_API_WRITES = API_WRITE_OPTIONS.map(o => `Bash(gh api* ${o}*)`);
 // GH_API_WRITES asked, where gh api is allowed this way).
 export const GH_READS = [...['view', 'list', 'diff', 'checks', 'status'].map(a => `Bash(gh pr ${a}:*)`), 'Bash(gh api:*)'];
 
+/**
+ * Whether the owner's permissions in a session cover a rule: the rule itself, or a broader one given before the rules
+ * went by action ("Bash(gh pr:*)" covers "Bash(gh pr merge:*)").
+ */
+export const allowedIn = (allowed, rule) => allowed.some(a => a === rule || (a.endsWith(':*)') && rule.startsWith(`${a.slice(0, -3)} `)));
+
 /** A command line's words, quotes taken off. */
 export const commandWords = text => (String(text).match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(w => w.replace(/^(["'])(.*)\1$/, '$2'));
 
