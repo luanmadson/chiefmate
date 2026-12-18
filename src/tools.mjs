@@ -2,7 +2,7 @@
 // CLI, each headless, in the run's working copy, with the same rules: the agent's and the project's instructions, the
 // time limit, the step's log, the refusal of anything that publishes and the final report. The tool is the member's
 // ("tool" in its settings) or the one chosen for a task (--tool), or Codex for the crew of a project on the Codex account
-// (src/accounts.mjs), its team lead's steps too. The manager and the final review run on Claude Code.
+// (src/accounts.mjs), its team lead's steps too. Only the conversation can move with the manager to Codex. Final reviews stay on Claude Code.
 import { exec, execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -455,6 +455,21 @@ export function codexSessions(home, count) {
   return found;
 }
 
+// A turn can include many requests. Its total input is not the space occupied by the conversation.
+// Use the last token count of the exact thread, never the account's most recent unrelated session.
+export function codexThreadContext(thread, home = codexHome()) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(thread)) return null;
+  try {
+    const file = codexSessions(home, 1000).find(f => f.endsWith('-' + thread + '.jsonl'));
+    if (!file) return null;
+    const info = lastLine(fileTail(file, 512 * 1024), '"last_token_usage"')?.payload?.info;
+    const used = info?.last_token_usage?.total_tokens;
+    const window = info?.model_context_window;
+    if (Number.isSafeInteger(used) && used > 0 && Number.isSafeInteger(window) && window > 0) return { used, window };
+  } catch {}
+  return null;
+}
+
 /**
  * Codex's plan (ChatGPT's), as Codex last reported it in a session on this computer, the owner's own or a step's:
  * { plan, updated, windows: [{ minutes, used (0 to 1), resets }] } (its 5-hour window and its week), or null.
@@ -806,7 +821,7 @@ export const guardCommand = rulesFile => {
  * Whether the guard answers as it should here, as Codex will run it (through a shell, its "node" from the path): refusing
  * its probe (GUARD_PROBE) and letting a harmless command run, each within 20 seconds, without holding Chiefmate meanwhile.
  */
-export async function guardWorks(rulesFile, env = process.env) {
+export async function guardWorks(rulesFile, env = process.env, { summary = false } = {}) {
   const ask = command => new Promise(resolve => {
     let stderr = '';
     let child;
@@ -832,7 +847,7 @@ export async function guardWorks(rulesFile, env = process.env) {
     child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: process.cwd() }));
   });
   const [refused, allowed] = await Promise.all([ask(GUARD_PROBE), ask('git status')]);
-  return refused.status === 2 && /Chiefmate/.test(refused.stderr) && allowed.status === 0;
+  return refused.status === 2 && /Chiefmate/.test(refused.stderr) && (summary ? allowed.status === 2 && /summary/.test(allowed.stderr) : allowed.status === 0);
 }
 
 /**
@@ -848,7 +863,7 @@ export async function guardWorks(rulesFile, env = process.env) {
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, windows = codexWindowsSandbox() }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, windows = codexWindowsSandbox() }) {
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
   const common = [
@@ -867,7 +882,9 @@ export function codexStepArgs({ dir, model, effort, session, servers = null, gua
     ...(toolEffort('codex', effort, toolModel('codex', model)) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort, toolModel('codex', model))}"`] : []),
     ...(instructions ? ['-c', `developer_instructions=${toml(String(instructions))}`] : []),
   ];
-  return session?.resume ? ['exec', 'resume', ...common, session.id, '-'] : ['exec', ...common, '-C', dir, '-'];
+  // Codex retains --no-subagents on the thread and rejects the flag on resume.
+  const start = manager ? ['exec', ...(session?.resume ? [] : ['--no-subagents']), '-c', 'web_search="disabled"'] : ['exec'];
+  return session?.resume ? [...start, 'resume', ...common, session.id, '-'] : [...start, ...common, '-C', dir, '-'];
 }
 
 /**
@@ -1014,7 +1031,8 @@ export function runTool(tool, options) {
   // Grok, none of them).
   const servers = tool === 'codex' ? options.codexServers ?? null : null;
   const args = tool === 'codex'
-    ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows })
+    ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows,
+        manager: !!options.manager, images: options.images, instructions: options.instructions })
     : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment({ ...env, ...(servers?.env ?? {}) }) : environment({ ...GROK_NO_COMPAT, ...env });
   let program;
@@ -1040,7 +1058,8 @@ export function runTool(tool, options) {
   let cancelReason = null;
   let failure = null;
   let finished = false;
-  let thread = session.id ?? null;
+  // Codex assigns a new thread id itself. Never try to resume a locally generated id.
+  let thread = options.manager && !session.resume ? null : session.id ?? null;
   let stderr = '';
   let text = '';
   let lastText = '';
@@ -1061,10 +1080,13 @@ export function runTool(tool, options) {
     cancelReason = reason;
     stop(child);
   }
+  let acted = false;
   const inFlight = new Map();
   let interrupting = null;
   function interrupt(options = {}) {
-    if (cancelReason || interrupting || child.exitCode !== null) return false;
+    if (cancelReason || interrupting || child.exitCode !== null || finished) return false;
+    // Before the first action or response the prompt may not be saved yet. Keep the new message in the queue.
+    if (options.manager && (!thread || (!inFlight.size && !lastText && !acted))) return false;
     // patient (a message to hand over, not a pause): no cap, the actions under way always finish
     interrupting = options.patient ? true : setTimeout(() => stop(child), 120_000);
     if (!inFlight.size) stop(child);
@@ -1100,6 +1122,7 @@ export function runTool(tool, options) {
       case 'call':
       case 'action':
         flush();
+        acted = true;
         if (e.kind === 'call') inFlight.set(e.id, e.input);
         if (e.failed) {
           onEvent({ type: 'action', tool, text: e.text, failed: true });
@@ -1176,8 +1199,13 @@ export function runTool(tool, options) {
       else if (interrupted) result.error = null;
       else if (failure) result.error = t('Ended with an error ({kind}). {output}', { kind: name, output: clip(failure, 600) });
       else if (!ok) result.error = t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: name, code, output: clip(stderr.trim(), 600) });
+      // The manager reads its context from this exact thread before recording the turn.
+      if (options.manager && thread) {
+        const reading = codexThreadContext(thread, childEnv.CODEX_HOME || codexHome());
+        if (reading) Object.assign(result.context, reading);
+      }
       // the consumption ledger, as runClaude does (no Claude account: another tool's own plan)
-      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
+      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, account: options.manager ? options.account?.id : null, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
       resolve(result);
     });
   });

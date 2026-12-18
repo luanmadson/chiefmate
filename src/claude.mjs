@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { spawnBackground } from './background.mjs';
-import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
+import { accountEnv, accountLabel, listAccounts, managerClaudeAccount, manyAccounts } from './accounts.mjs';
 import { readContextWindows, saveContextWindow } from './store.mjs';
 import { loadConfig } from './config.mjs';
 import { addCredit, creditBudget, creditHold, creditRefused, estimateCost, resultCost } from './credit.mjs';
@@ -607,7 +607,7 @@ export function runClaude(options) {
   } = options;
   // The account it runs on (src/accounts.mjs): the one given, else the manager's (Chiefmate's own short calls); never
   // the Codex account, where Claude Code doesn't run (the manager's in its place).
-  const account = options.account?.codex ? managerAccount() : options.account ?? managerAccount();
+  const account = options.account?.codex ? managerClaudeAccount() : options.account ?? managerClaudeAccount();
   let accountVars;
   let hold = null;
   try {

@@ -133,6 +133,7 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
   // Codex gives the guard its shell commands only (matcher "Bash"): one with no command to read is refused too.
   if (typeof command !== 'string' || !command.trim()) return "Chiefmate's guard found no command to check in this call, so it refuses it.";
   if (command.trim() === GUARD_PROBE) return "Refused by Chiefmate's guard: it answers.";
+  if (rules.summary) return "Refused by Chiefmate. A manager summary takes no shell commands.";
   if (platform === 'win32' && (/\b(?:CHIEFMATE_GIT_SIGNIN|GH_CONFIG_DIR)\b/i.test(command)
     || showToken.test(command) || (authStatus.test(command) && /--show-token\b/i.test(command)))) return SIGNIN_REFUSAL;
   // A direct headless Chromium launch can crash on the owner's desktop, even with a blank page. Refuse recognizable
