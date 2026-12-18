@@ -4,7 +4,8 @@
 // ("tool" in its settings) or the one chosen for a task (--tool), or Codex for the crew of a project on the Codex account
 // (src/accounts.mjs), its team lead's steps too. The manager and the final review run on Claude Code.
 import { exec, execFile, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, createWriteStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -378,7 +379,8 @@ export function windowsToolAdvice(mode) {
   const local = mode === 'elevated'
     ? 'The Windows sandbox uses a dedicated account. Run the normal tests. For a local test page you can use installed Playwright headless with a fresh offline context and a short timeout.'
     : 'The restricted Windows token blocks child process pipes. Skip shell launches of Playwright and Chromium, which can open error dialogs on the owner’s desktop.';
-  return `${local} If a Node test runner fails with EPERM, run one test file at a time with node --test --test-isolation=none where supported. Do not change the project to work around a sandbox error. ${browser}`;
+  const downloads = 'For public HTTPS downloads run curl.exe -fsSL -o .tmp/file https://example.org/file by itself, with a new relative filename. Chiefmate uses Node HTTPS inside the sandbox for simple downloads (64 MiB maximum). For other requests use Node or Python with certificate verification on.';
+  return `${local} If a Node test runner fails with EPERM, run one test file at a time with node --test --test-isolation=none where supported. Do not change the project to work around a sandbox error. ${browser} ${downloads}`;
 }
 
 /** The end of a text file, at most "bytes" of it, from its first whole line. */
@@ -779,9 +781,15 @@ export async function codexServers(servers = {}, { helper = runHeadersHelper } =
 // (url.<base>.pushInsteadOf, in the environment of its commands only), so a plain git push fails from a script too. A
 // script that gives a push address of its own (remote.<name>.pushurl) or its own git settings is beyond it.
 const NO_PUSH = ['https://', 'http://', 'ssh://', 'git://', 'git@'];
-const noPushEnvironment = () => ({
-  GIT_CONFIG_COUNT: String(NO_PUSH.length),
+const noPushEnvironment = windows => ({
+  GIT_CONFIG_COUNT: String(NO_PUSH.length + (windows ? 3 : 0)),
   ...Object.fromEntries(NO_PUSH.flatMap((prefix, i) => [[`GIT_CONFIG_KEY_${i}`, 'url.no-push://.pushInsteadOf'], [`GIT_CONFIG_VALUE_${i}`, prefix]])),
+  ...(windows ? {
+    GIT_TERMINAL_PROMPT: '0',
+    [`GIT_CONFIG_KEY_${NO_PUSH.length}`]: 'http.sslBackend', [`GIT_CONFIG_VALUE_${NO_PUSH.length}`]: 'openssl',
+    [`GIT_CONFIG_KEY_${NO_PUSH.length + 1}`]: 'http.sslVerify', [`GIT_CONFIG_VALUE_${NO_PUSH.length + 1}`]: 'true',
+    [`GIT_CONFIG_KEY_${NO_PUSH.length + 2}`]: 'credential.helper', [`GIT_CONFIG_VALUE_${NO_PUSH.length + 2}`]: '',
+  } : {}),
 });
 
 /**
@@ -841,17 +849,19 @@ export async function guardWorks(rulesFile, env = process.env) {
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
 export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, windows = codexWindowsSandbox() }) {
+  const hidden = [...(servers?.hidden ?? [])];
+  if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
   const common = [
     // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
     ...images.flatMap(file => ['-i', file]),
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
     ...(windows ? ['-c', windows === 'elevated' ? 'windows.sandbox="elevated"' : 'windows.sandbox="unelevated"'] : []),
-    ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: 30 }] }])}`] : []),
+    ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: windows && !push && !readOnly ? 150 : 30 }] }])}`] : []),
     // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway
     ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']),
     ...(writable.length && !readOnly ? ['-c', `sandbox_workspace_write.writable_roots=${toml(writable)}`] : []),
-    ...(push ? [] : ['-c', `shell_environment_policy.set=${toml(noPushEnvironment())}`]),
-    ...(servers?.hidden?.length ? ['-c', `shell_environment_policy.exclude=${toml(servers.hidden)}`] : []),
+    ...(push ? [] : ['-c', `shell_environment_policy.set=${toml(noPushEnvironment(windows))}`]),
+    ...(hidden.length ? ['-c', `shell_environment_policy.exclude=${toml(hidden)}`] : []),
     ...Object.entries(servers?.config ?? {}).flatMap(([name, server]) => ['-c', `mcp_servers.${tomlKey(name)}=${toml(server)}`]),
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
     ...(toolEffort('codex', effort, toolModel('codex', model)) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort, toolModel('codex', model))}"`] : []),
@@ -1013,7 +1023,16 @@ export function runTool(tool, options) {
   } catch (error) {
     return { promise: Promise.resolve({ ok: false, error: error.message, tokens: {}, turns: 0 }), cancel() {}, interrupt: () => false, pid: null, args };
   }
-  const child = spawnBackground(program.command, [...program.prefix, ...args], { cwd: dir, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const reads = tool === 'codex' && options.reads && options.guardFile ? mkdtempSync(path.join(os.tmpdir(), 'chiefmate-read-')) : null;
+  if (reads) childEnv.CHIEFMATE_READS = reads;
+  const cleanup = () => reads && rm(reads, { recursive: true, force: true, maxRetries: 3 }).catch(error => console.error('Temporary GitHub read:', error.code));
+  let child;
+  try {
+    child = spawnBackground(program.command, [...program.prefix, ...args], { cwd: dir, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
   const logStream = log ? createWriteStream(log, { flags: 'a' }) : null;
   const raw = log ? createWriteStream(`${log.replace(/\.jsonl$/, '')}.raw.jsonl`, { flags: 'a' }) : null;
   const write = event => logStream?.write(`${JSON.stringify(event)}\n`);
@@ -1162,5 +1181,5 @@ export function runTool(tool, options) {
       resolve(result);
     });
   });
-  return { promise, cancel, interrupt, pid: child.pid, args };
+  return { promise: reads ? promise.finally(cleanup) : promise, cancel, interrupt, pid: child.pid, args };
 }

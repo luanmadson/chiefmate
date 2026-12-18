@@ -5,7 +5,7 @@
 // their own data folder (CHIEFMATE_DATA when given, else a temporary one removed at the end).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -110,6 +110,36 @@ test('a search for those words, or another command, runs: only the command itsel
   ]) assert.equal(verdict(command), null, `refused: ${command}`);
 });
 
+test('literal searches do not publish or require permission, commands and protected paths still do', () => {
+  const live = { session: true, paths: rules.paths, asks: ASK_FIRST };
+  for (const command of ['rg "git push" docs', "rg -n -F 'gh pr create' .", "grep -r -- 'git push' docs"]) {
+    for (const policy of [rules, live]) assert.equal(guardVerdict(call(command), policy, HOME), null, command);
+  }
+  for (const command of ['bash -c "git push"', 'rg "$(git push)" docs', "rg -f 'git push' x", "rg 'git push' docs | bash",
+    'rg "text" docs; git push', 'rg "text" docs && gh pr create', 'rg "text" docs\ngit push']) {
+    assert.match(verdict(command), /publishes/, command);
+  }
+  assert.match(guardVerdict(call("rg 'text' docs; git push"), live, HOME), /allows it/);
+  assert.match(verdict('rg "git push" ../blog'), /may not read/);
+});
+
+test('relative Markdown links in literal document text do not name a working copy. File operations still do', () => {
+  const script = (body, file = '.tmp/edit.js') => "@'\r\n" + body + "\r\n'@ | Set-Content " + file;
+  const link = "const link = '[Guide](../blog/guide.md)'";
+  for (const text of [link, "const x = '[Index](../blog/README.md#one)'", '[Page](../blog/sub/á.md)']) {
+    assert.equal(verdict(script(text)), null);
+  }
+  for (const command of [
+    script(link, '../blog/change.js'), script(link) + '\ncat ../blog/private.txt',
+    script(link + '\nfs.readFileSync("../blog/guide.md")'), script("fs.readFileSync('../blog/guide.md')"),
+    "node -e \"require('fs').readFileSync('../blog/guide.md')\"",
+    script("fs.readFileSync(\x60../blog/guide.md\x60)"),
+    script("const file = '../blog/guide.md'"), script("[Guide](" + CHIEFMATE + "/workspaces/blog/guide.md)"),
+    "cat '../blog/guide.md'", "@'\n" + link + "\n'@ | node",
+  ]) assert.match(verdict(command), /may not read/, command);
+  assert.match(verdict(script(link + '\nexecSync("git push")')), /publishes/);
+});
+
 test("the agent's own command rules: a team lead's git commit is refused", () => {
   const own = { ...rules, commands: deniedCommands(['Edit', 'Write', 'Bash(git commit:*)', 'Bash(npm publish)', 'Read(//c/x/**)']) };
   assert.deepEqual(own.commands, [['git', 'commit'], ['npm', 'publish']]);
@@ -180,15 +210,20 @@ test("a step on Codex: the network, its MCP servers, the guard before each comma
   assert.equal(setting('sandbox_workspace_write.network_access'), 'true');
   assert.equal(setting('sandbox_workspace_write.writable_roots'), undefined, "a folder for reading made writable");
   assert.ok(args.includes('--dangerously-bypass-hook-trust'), "the guard needs a trust Codex won't ask anyone for");
-  assert.match(setting('hooks.PreToolUse'), /^\[\{matcher = "Bash", hooks = \[\{type = "command", command = "node \\".+codexguard\.mjs\\" \\"C:\/data\/runs\/r\/01-writer\.guard\.json\\"", timeout = 30\}\]\}\]$/);
-  assert.match(setting('shell_environment_policy.set'), /GIT_CONFIG_COUNT = "5".*GIT_CONFIG_KEY_0 = "url\.no-push:\/\/\.pushInsteadOf", GIT_CONFIG_VALUE_0 = "https:\/\/"/);
+  assert.match(setting('hooks.PreToolUse'), /^\[\{matcher = "Bash", hooks = \[\{type = "command", command = "node \\".+codexguard\.mjs\\" \\"C:\/data\/runs\/r\/01-writer\.guard\.json\\"", timeout = (?:30|150)\}\]\}\]$/);
+  assert.ok(setting('shell_environment_policy.set').includes('GIT_CONFIG_COUNT = "' + (process.platform === 'win32' ? 8 : 5) + '"'));
+  assert.match(setting('shell_environment_policy.set'), /GIT_CONFIG_KEY_0 = "url\.no-push:\/\/\.pushInsteadOf", GIT_CONFIG_VALUE_0 = "https:\/\/"/);
   // the servers: their secrets in Codex's environment, never on its command line, and kept from the step's commands
   assert.equal(setting('mcp_servers.playwright'), '{command = "npx", args = ["@playwright/mcp", "--config", "C:/a b/c.json"], env = {PATH = "C:/bin"}, env_vars = ["DB_URL", "API_KEY"], default_tools_approval_mode = "approve", startup_timeout_sec = 60}');
   assert.equal(setting('mcp_servers.same'), '{command = "node", args = ["c.js"], env_vars = ["API_KEY"], default_tools_approval_mode = "approve", startup_timeout_sec = 60}', 'the same value under the same name refused');
   assert.equal(setting('mcp_servers."web site"'), '{url = "https://x/mcp", env_http_headers = {X-Id = "CHIEFMATE_MCP_1", Authorization = "CHIEFMATE_MCP_2"}, default_tools_approval_mode = "approve", startup_timeout_sec = 60}');
   for (const left of ['broken', 'other', 'codexy', 'old']) assert.equal(setting(`mcp_servers.${left}`), undefined, `${left} given to Codex`);
   assert.deepEqual(servers.env, { DB_URL: 'postgres://u:p-000@h/db', API_KEY: 'k-123', CHIEFMATE_MCP_1: 'h-456', CHIEFMATE_MCP_2: 'Bearer s-789' });
-  assert.equal(setting('shell_environment_policy.exclude'), '["CHIEFMATE_MCP_*", "DB_URL", "API_KEY"]');
+  assert.deepEqual(JSON.parse(setting('shell_environment_policy.exclude')).slice(0, 3), ['CHIEFMATE_MCP_*', 'DB_URL', 'API_KEY']);
+  const windowsArgs = codexStepArgs({ dir: COPY, session: {}, guardFile: 'C:/g.json', windows: 'elevated' }).join(' ');
+  assert.match(windowsArgs, /timeout = 150/);
+  assert.match(windowsArgs, /pushInsteadOf.*http.sslBackend.*openssl.*http.sslVerify.*true.*credential.helper/);
+  assert.match(windowsArgs, /exclude=.*GH_TOKEN.*GITHUB_TOKEN.*GIT_ASKPASS.*CHIEFMATE_GIT_SIGNIN/);
   assert.ok(!args.some(a => /k-123|k-999|h-456|s-789|p-000|o-1/.test(a)), 'a secret on the command line');
   // A team lead (no edit): read-only, the network as Windows' sandbox leaves it.
   const lead = codexStepArgs({ dir: COPY, session: {}, guardFile: 'C:/g.json', readOnly: true });
@@ -201,6 +236,35 @@ test("a step on Codex: the network, its MCP servers, the guard before each comma
   assert.deepEqual(resumed.slice(0, 2), ['exec', 'resume']);
   assert.ok(resumed.some(a => a.startsWith('hooks.PreToolUse=')) && resumed.some(a => a.startsWith('mcp_servers.playwright=')));
   assert.equal(toml({ a: 'x"y\\z', b: [1, true], c: null }), '{a = "x\\"y\\\\z", b = [1, true]}');
+});
+
+test('each step discards the temporary GitHub results on success and failure', async t => {
+  const { runTool } = await import('../src/tools.mjs');
+  const dir = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'read-step-'));
+  const before = process.env.CHIEFMATE_CODEX;
+  t.after(() => {
+    if (before === undefined) delete process.env.CHIEFMATE_CODEX;
+    else process.env.CHIEFMATE_CODEX = before;
+  });
+  process.env.CHIEFMATE_CODEX = path.join(dir, 'tool.mjs');
+  writeFileSync(process.env.CHIEFMATE_CODEX, [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "fs.writeFileSync(path.join(process.env.CHIEFMATE_READS, 'result'), 'data');",
+    "fs.writeFileSync('location', process.env.CHIEFMATE_READS);",
+    "console.log(JSON.stringify({ type: process.env.TEST_OUTCOME }));",
+  ].join('\n'));
+  const locations = new Set();
+  for (const ok of [true, false]) {
+    const step = runTool('codex', { dir, prompt: 'test', guardFile: path.join(dir, 'guard.json'), reads: { name: 'sample/site', branch: 'main' },
+      env: { TEST_OUTCOME: ok ? 'turn.completed' : 'turn.failed' }, windows: 'elevated', spend: false });
+    const result = await step.promise;
+    assert.equal(result.ok, ok, result.error);
+    const location = readFileSync(path.join(dir, 'location'), 'utf8');
+    assert.equal(existsSync(location), false);
+    locations.add(location);
+  }
+  assert.equal(locations.size, 2);
 });
 
 test("a live session on Codex: what waits for the owner's card is read as the card reads it, and each refusal is written down", async () => {

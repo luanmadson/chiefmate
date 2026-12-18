@@ -97,6 +97,13 @@ try {
   if (!(await started())) {
     failures.push('the server did not start');
   } else {
+    // Synchronous CLI checks can outlast the local server's keep-alive while the client cannot process a
+    // closed socket. Use a fresh connection for each request in this block. Never replay a failed write.
+    const fetch = (url, options = {}) => {
+      const headers = new Headers(options.headers);
+      headers.set('Connection', 'close');
+      return globalThis.fetch(url, { ...options, headers });
+    };
     const state = await (await fetch(`${base}/api/state`)).json();
     // The app's refresh: compressed, and an unchanged state (apart from "now") answers 304 with no body. (node:http,
     // as fetch hides the compression.)
@@ -185,17 +192,9 @@ try {
     // The owner's commands carry the owner's key, as the app and the owner's terminal do (src/owner.mjs).
     const { ownerKey, OWNER_HEADER } = await import('../src/owner.mjs');
     const ownerHeader = { [OWNER_HEADER]: ownerKey(path.join(data, 'security')) };
-    const keyless = async (route, body, more = {}) => {
-      const send = () => fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...more }, body: JSON.stringify(body) });
-      try {
-        return await send();
-      } catch (error) {
-        // The command line's runs (execFileSync) block this process: past the server's keep-alive (5 s), fetch reuses a
-        // connection the server already closed, and the request fails before reaching it. Once more, on a new one.
-        if (!['ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code)) throw error;
-        return send();
-      }
-    };
+    const keyless = (route, body, more = {}) => fetch(base + route, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...more }, body: JSON.stringify(body),
+    });
     const post = (route, body) => keyless(route, body, ownerHeader);
     const protectedCosts = await keyless('/api/costs', { weeks: 1 });
     expect(protectedCosts.status === 403 && (await protectedCosts.json()).owner, 'project costs answered without the owner key');
@@ -1166,7 +1165,7 @@ try {
     }
   }
 } catch (error) {
-  failures.push(error.message);
+  failures.push(`Local server checks: ${error.stack ?? error.message}${error.cause?.code ? ' (' + error.cause.code + ')' : ''}`);
 } finally {
   child.kill();
   await closed;
@@ -2329,7 +2328,10 @@ try {
     const recorded = existsSync(record) ? readFileSync(record, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
     expect(process.platform !== 'win32' || (recorded.length === 1 && recorded[0].url === page && recorded[0].place === 'private'),
       `the sign-in page did not reach the BROWSER whole, or was not kept to a private window: ${JSON.stringify(recorded)}`);
-    expect(existsSync(path.join(fresh, 'CLAUDE.md')) && JSON.parse(readFileSync(path.join(fresh, '.claude.json'), 'utf8')).theme === 'dark' && readFileSync(path.join(own, 'who.json'), 'utf8') === luca,
+    // verifyAssist points the account at the new folder before carryUserSetup finishes copying the files.
+    const preferences = path.join(fresh, '.claude.json');
+    const copied = await until(() => existsSync(path.join(fresh, 'CLAUDE.md')) && existsSync(preferences), 50);
+    expect(copied && JSON.parse(readFileSync(preferences, 'utf8')).theme === 'dark' && readFileSync(path.join(own, 'who.json'), 'utf8') === luca,
       "the user's setup was not carried into the fresh folder, or the shared folder was touched");
     const after = await until(() => {
       const out = cli(['accounts']).out;
