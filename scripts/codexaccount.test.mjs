@@ -105,13 +105,13 @@ test('the switch: on standby only for a test, once on as any account; only a pro
   assert.deepEqual([back.from, back.to], ['codex', 'max'], 'the project did not come back from the Codex account');
 });
 
-test("a project on the Codex account: its crew's steps there, the manager's and the lead's on the manager's account", () => {
+test("a project on the Codex account: its crew's and team lead's steps there, the manager's on the manager's account", () => {
   const config = settings({ standby: false }, { site: { name: 'Site', account: 'codex' }, notes: { name: 'Notes', sensitive: true, account: 'codex' } });
   const load = () => config;
   const run = project => ({ project, steps: [{ agent: 'generalist', status: 'done' }, { agent: 'writer', status: 'pending' }], review: { agent: 'manager', status: 'pending' } });
   assert.equal(stepAccount(run('site'), config, load, { agent: 'generalist' }).account.id, 'codex');
   assert.equal(stepAccount(run('site'), config, load, { agent: 'manager' }).account.id, 'team', "the final review went to the Codex account");
-  assert.equal(stepAccount(run('site'), config, load, { agent: 'lead' }).account.id, 'team', "the team lead went to the Codex account");
+  assert.equal(stepAccount(run('site'), config, load, { agent: 'lead' }).account.id, 'codex', "the team lead kept off the Codex account");
   assert.equal(stepAccount(run('site'), config, load).account.id, 'codex', 'the next step to run (the writer) is not the one read');
   assert.equal(stepAccount(run('notes'), config, load, { agent: 'generalist' }).account.id, 'codex', 'a sensitive project kept off Codex');
   assert.equal(stepAccount({ project: 'site', steps: [{ agent: 'writer', status: 'done' }], review: { agent: 'manager', status: 'pending' } }, config, load).account.id, 'team');
@@ -127,6 +127,7 @@ test("a task chosen for Codex in a project on a Claude account: its crew's steps
   assert.equal(stepAccount(run({ tool: 'codex' }), config, load).account.id, 'codex', "a step on Codex held by the Claude account's limits");
   assert.equal(stepAccount(run(), config, load, { agent: 'writer', toolAsked: 'codex', status: 'pending' }).account.id, 'codex', "a mission's step on Codex");
   assert.equal(stepAccount(run({ tool: 'codex' }), config, load, { agent: 'manager', status: 'pending' }).account.id, 'max', 'the final review went to the Codex account');
+  assert.equal(stepAccount(run({ tool: 'codex' }), config, load, { agent: 'lead', status: 'pending' }).account.id, 'max', "the team lead of a project on a Claude account went to the Codex account");
   assert.equal(stepAccount(run({ tool: 'codex' }), config, load, { agent: 'generalist', status: 'running', tool: 'claude' }).account.id, 'max', 'a step back on Claude Code went to the Codex account');
   assert.equal(stepAccount(run(), config, load).account.id, 'max', 'a step on Claude Code went to the Codex account');
   const member = { ...config, agents: { generalist: { tool: 'codex' } } };

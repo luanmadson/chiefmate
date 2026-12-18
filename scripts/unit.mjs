@@ -3175,7 +3175,8 @@ test("Codex's PATH leaves out Windows' app aliases, which its sandbox can't star
   process.env[key] = ['C:\\Windows\\System32', 'C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps', 'C:\\Tools'].join(';');
   try {
     const env = codexEnvironment({ CHIEFMATE_RUN: 'r' });
-    assert.equal(env[key], 'C:\\Windows\\System32;C:\\Tools');
+    // Chiefmate's own Node.js first, for the guard Codex runs before each command (src/codexguard.mjs)
+    assert.equal(env[key], [path.dirname(process.execPath), 'C:\\Windows\\System32', 'C:\\Tools'].join(';'));
     assert.equal(env.CHIEFMATE_RUN, 'r');
   } finally {
     process.env[key] = saved;

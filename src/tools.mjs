@@ -2,12 +2,13 @@
 // CLI, each headless, in the run's working copy, with the same rules: the agent's and the project's instructions, the
 // time limit, the step's log, the refusal of anything that publishes and the final report. The tool is the member's
 // ("tool" in its settings) or the one chosen for a task (--tool), or Codex for the crew of a project on the Codex account
-// (src/accounts.mjs). The manager, the team leads and the final review run on Claude Code.
+// (src/accounts.mjs), its team lead's steps too. The manager and the final review run on Claude Code.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, createWriteStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { codexAccount, codexEnv } from './accounts.mjs';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
 import { loadConfig } from './config.mjs';
@@ -48,8 +49,9 @@ export const availableTools = (config, date = new Date()) => TOOLS.filter(x => t
 
 /**
  * The tool a member's steps run on: { tool, asked, until, reason }. asked: its "tool" setting (claude by default);
- * reason, when the tool is not the one asked: "lead" (the manager and the team leads stay on Claude Code), "unknown"
- * (not a tool Chiefmate knows), "off" or "expired" (its "available_until" day passed: back to Claude Code by itself).
+ * reason, when the tool is not the one asked: "lead" (the manager and the team leads stay on Claude Code; a project on the
+ * Codex account runs its lead there, src/runs.mjs), "unknown" (not a tool Chiefmate knows), "off" or "expired" (its
+ * "available_until" day passed: back to Claude Code by itself).
  */
 export function agentTool(config, agent, date = new Date()) {
   const asked = String(agent?.tool ?? 'claude').toLowerCase();
@@ -87,11 +89,12 @@ export const toolModel = (tool, model) => (tool !== 'claude' && /^(claude|opus|s
 
 /**
  * The tools other than Claude Code a run's crew steps ran on, or were chosen to run on while still to come (--tool, a
- * mission step's "tool"), for the app. The manager and the team lead are always on Claude Code.
+ * mission step's "tool"), for the app. The manager is always on Claude Code; a team lead's step counts once it ran on
+ * another tool (a project on the Codex account).
  */
 export function runTools(run) {
   const found = new Set();
-  const crew = (run.steps ?? []).filter(s => s.agent !== 'manager' && s.agent !== 'lead');
+  const crew = (run.steps ?? []).filter(s => s.agent !== 'manager' && (s.agent !== 'lead' || s.tool));
   for (const s of crew) {
     const tool = s.tool ?? (s.status === 'pending' ? s.toolAsked ?? run.tool : null);
     if (tool && tool !== 'claude') found.add(tool);
@@ -530,17 +533,20 @@ export function spawnable(tool) {
 }
 
 /**
- * Codex's environment: this computer's, without the folders of Windows' app aliases (…\Microsoft\WindowsApps) on the
- * PATH. Codex's sandbox runs each command with a restricted token, which may not start an app alias: with PowerShell 7
- * installed from the Store, its pwsh.exe there failed every command with "CreateProcessAsUserW failed: 5 (Access is
- * denied)". Without that folder, Codex uses Windows PowerShell (System32), which the sandbox starts.
+ * Codex's environment: this computer's, without the folders of the Store's apps (…\Microsoft\WindowsApps and
+ * …\Program Files\WindowsApps, and theirs) on the PATH, and with Chiefmate's own Node.js first. Codex's sandbox runs each
+ * command with a restricted token, which may not start a Store app: with PowerShell 7 installed from the Store, its
+ * pwsh.exe there failed every command with "CreateProcessAsUserW failed: 5 (Access is denied)". Without those folders,
+ * Codex uses Windows PowerShell (System32), which the sandbox starts.
  */
 export function codexEnvironment(extra = {}) {
   // every Codex process on the Codex account's folder, when it has one (its sign-in and its plan)
   const env = environment({ ...codexEnv(theCodexAccount()), ...extra });
-  if (process.platform !== 'win32') return env;
+  // Chiefmate's own Node.js first, for the guard Codex runs before each command (guardCommand).
+  const node = path.dirname(process.execPath);
   for (const key of Object.keys(env).filter(k => k.toLowerCase() === 'path')) {
-    env[key] = String(env[key]).split(';').filter(p => p && !/[\\/]Microsoft[\\/]WindowsApps[\\/]?$/i.test(p)).join(';');
+    const parts = String(env[key]).split(path.delimiter).filter(p => p && !(process.platform === 'win32' && /[\\/]WindowsApps([\\/]|$)/i.test(p)));
+    env[key] = [node, ...parts.filter(p => path.resolve(p).toLowerCase() !== path.resolve(node).toLowerCase())].join(path.delimiter);
   }
   return env;
 }
@@ -648,16 +654,67 @@ export function toolEffort(tool, effort, model = null, catalog = undefined) {
   return effort;
 }
 
+// A value of Codex's settings as TOML on one line, for -c: strings as JSON writes them (TOML reads them alike), lists,
+// and tables inline.
+const tomlKey = key => (/^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key));
+export function toml(value) {
+  if (Array.isArray(value)) return `[${value.map(toml).join(', ')}]`;
+  if (value && typeof value === 'object') return `{${Object.entries(value).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => `${tomlKey(k)} = ${toml(v)}`).join(', ')}}`;
+  return typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(String(value ?? ''));
+}
+
+/**
+ * An MCP server of the settings (Claude Code's shape: command, args and env, or type, url and headers) as Codex takes
+ * it, its tools used without asking (no one is there to answer); null for one Codex can't start.
+ */
+export function codexServer(server) {
+  if (!server || typeof server !== 'object') return null;
+  // a server started by npx may take a while the first time
+  const common = { default_tools_approval_mode: 'approve', startup_timeout_sec: 60 };
+  if (server.command) return { command: server.command, args: server.args ?? [], ...(server.env && Object.keys(server.env).length ? { env: server.env } : {}), ...(server.cwd ? { cwd: server.cwd } : {}), ...common };
+  if (server.url && server.type !== 'sse') return { url: server.url, ...(server.headers && Object.keys(server.headers).length ? { http_headers: server.headers } : {}), ...common };
+  return null;
+}
+
+// The addresses the git of a step on Codex publishes to (git push, from any script too): none, every one rewritten to
+// a kind git has no way to reach (url.<base>.pushInsteadOf, in the environment of its commands only).
+const NO_PUSH = ['https://', 'http://', 'ssh://', 'git://', 'git@'];
+const noPushEnvironment = () => ({
+  GIT_CONFIG_COUNT: String(NO_PUSH.length),
+  ...Object.fromEntries(NO_PUSH.flatMap((prefix, i) => [[`GIT_CONFIG_KEY_${i}`, 'url.no-push://.pushInsteadOf'], [`GIT_CONFIG_VALUE_${i}`, prefix]])),
+});
+
+/**
+ * The command Codex runs before each shell command of a step: Chiefmate's guard (src/codexguard.mjs) with the step's
+ * rules. It starts with a bare "node" (Chiefmate's own, first on the path of Codex's environment, codexEnvironment): a
+ * command that starts with a quoted program doesn't run on Windows, and Codex lets the call through when its hook fails.
+ */
+export const guardCommand = rulesFile => {
+  const quote = p => `"${String(p).replaceAll('\\', '/')}"`;
+  return `node ${quote(fileURLToPath(new URL('./codexguard.mjs', import.meta.url)))} ${quote(rulesFile)}`;
+};
+
 /**
  * Codex's arguments for a step: "codex exec" the first time, "codex exec resume <thread>" to go on, the events as JSON
  * lines and the prompt through standard input. Without the owner's own configuration (--ignore-user-config; the sign-in
- * stays), in its workspace-write sandbox (it writes only the working copy, keeps .git read-only and has no network),
- * never asking (no one is there to answer).
+ * stays), never asking (no one is there to answer), in its workspace-write sandbox: it writes only the working copy and
+ * the step's other folders (writable), keeps .git read-only and has the network, as a step on Claude Code does. With its
+ * guard (guardFile, src/codexguard.mjs) Codex runs Chiefmate's checks before each shell command and its git has no
+ * address to publish to; with no guard, no network. mcpServers: the step's MCP servers, as in the settings.
  */
-export function codexStepArgs({ dir, model, effort, session }) {
+export function codexStepArgs({ dir, model, effort, session, writable = [], mcpServers = {}, guardFile = null }) {
+  const servers = Object.entries(mcpServers ?? {}).map(([name, server]) => [name, codexServer(server)]).filter(([, server]) => server);
   const common = [
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
     '-c', 'windows.sandbox="unelevated"',
+    ...(guardFile
+      ? [
+        '--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: 30 }] }])}`,
+        '-c', 'sandbox_workspace_write.network_access=true', '-c', `shell_environment_policy.set=${toml(noPushEnvironment())}`,
+      ]
+      : []),
+    ...(writable.length ? ['-c', `sandbox_workspace_write.writable_roots=${toml(writable.map(d => String(d).replaceAll('\\', '/')))}`] : []),
+    ...servers.flatMap(([name, server]) => ['-c', `mcp_servers.${tomlKey(name)}=${toml(server)}`]),
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
     ...(toolEffort('codex', effort, toolModel('codex', model)) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort, toolModel('codex', model))}"`] : []),
   ];
@@ -804,7 +861,10 @@ export function runTool(tool, options) {
     promptFile = `${log}.prompt.md`;
     writeFileSync(promptFile, first);
   }
-  const args = tool === 'codex' ? codexStepArgs({ dir, model, effort, session }) : grokStepArgs({ dir, model, effort, session, promptFile });
+  // On Codex, the step's folders, MCP servers and guard (on Grok, none of them).
+  const args = tool === 'codex'
+    ? codexStepArgs({ dir, model, effort, session, writable: options.addDirs ?? [], mcpServers: options.mcpServers ?? {}, guardFile: options.guardFile ?? null })
+    : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment(env) : environment({ ...GROK_NO_COMPAT, ...env });
   let program;
   try {

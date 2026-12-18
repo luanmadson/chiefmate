@@ -8,6 +8,7 @@ import path from 'node:path';
 import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, codexAccount, codexEnv, knownHomes, managerAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
+import { deniedPaths, PUBLISHING } from './codexguard.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { addAgentLesson, agentKey, memoryOn } from './agents.mjs';
 import { applyMemory, memoryChangeWords, ownMemoryLines, readDecisions, takeMemoryBlock } from './memory.mjs';
@@ -860,12 +861,15 @@ export function stepAccount(run, config, load = loadConfig, step = undefined) {
   const account = projectAccount(latest, run.project);
   const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
   if (account.codex) return { account: codexStep(next) ? account : managerAccount(latest), config: latest };
-  const codex = codexStep(next) && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
+  const codex = codexStep(next) && next.agent !== LEAD && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
   return { account: codex ?? account, config: latest };
 }
 
-/** Whether a step of a project on the Codex account runs on Codex: a crew member's, never the manager's (its final review) nor the team lead's. */
-export const codexStep = step => !!step && step.agent !== 'manager' && step.agent !== LEAD;
+/**
+ * Whether a step of a project on the Codex account runs on Codex: a crew member's or its team lead's, never the
+ * manager's (its final review). In a project on another account, only a crew member's goes there (stepOnCodex).
+ */
+export const codexStep = step => !!step && step.agent !== 'manager';
 
 /**
  * Whether a crew step goes on Codex: the tool it runs on, while it goes on or stays paused; else the one chosen for its
@@ -1348,7 +1352,8 @@ export function toolLines(tool) {
     return [
       '',
       '## Working on Codex',
-      "- You run on the Codex CLI, in its sandbox: you may write only inside the working copy, its `.git` folder is read-only and there is no network. So leave your changes uncommitted: Chiefmate commits them when your step ends. Don't install packages from the network; if the work truly needs it, say so in your report.",
+      "- You run on the Codex CLI, in its sandbox: you may write only inside the working copy and the other folders this step was given, and its `.git` folder is read-only. So leave your changes uncommitted: Chiefmate commits them when your step ends. You have the network and this step's MCP tools, as on Claude Code.",
+      "- Chiefmate's guard checks each shell command before it runs, as Claude Code's rules do there: a command that would publish (git push, git remote, gh pr, gh repo, gh api, gh gist, gh release, gh workflow, gh secret, requests to GitHub's API, tailscale serve, tailscale funnel) or that names a folder this step may not read (Chiefmate's `data/`, other projects' working copies, private folders) is refused, even inside a longer command line. It matches words, so a search may be refused too (\"git\" then \"remote\", \"gh\" then \"pr\"): then reword it. A refused command was not run. Your git has no address to publish to either.",
       "- Chiefmate's command line above (needs-you, plan, defect) talks to Chiefmate on this computer and works from the sandbox.",
       // Codex's unelevated sandbox on Windows: libuv's named pipes are refused (EPERM), the process itself is not.
       ...(process.platform === 'win32' ? ["- On Windows, the sandbox refuses the pipes a program opens to read the output of another one it starts: Node.js's child_process with its default stdio fails with EPERM, so do most test runners (`node --test`, `npm test`) and scripts that call git that way. That is the sandbox, not your change: don't spend time on it, nor change the project to get around it. Chiefmate runs the project's checks itself after the crew's steps, outside the sandbox; say in your report which ones you couldn't run."] : []),
@@ -1374,6 +1379,19 @@ export function stepTools(agent, mcp, access) {
     disallowed: [...new Set([...ALWAYS_DISALLOWED, ...(agent.disallowed ?? []), ...access.denied])],
   };
 }
+
+/** Writes the rules of a step's guard on Codex (src/codexguard.mjs), in its run's folder: the paths it may not read. Returns the file. */
+function codexGuardFile(runId, name, access) {
+  const file = path.join(runDir(runId), `${name}.guard.json`);
+  writeFileSync(file, JSON.stringify({ paths: deniedPaths(access.denied) }, null, 2));
+  return file;
+}
+
+/** The same for a step on Codex: its MCP servers' tools, and what its guard refuses (src/codexguard.mjs): the words that publish and the folders it may not read. */
+export const codexTools = (mcp, access) => ({
+  tools: mcp.tools,
+  disallowed: [...PUBLISHING.map(words => `Shell: ${words.join(' … ')}`), ...deniedPaths(access.denied).map(p => `Read: ${p}`)],
+});
 
 /**
  * The context of the step at work: the tokens of its last turn, against the model's window, and how many times
@@ -1402,7 +1420,7 @@ const bullets = items => (items.length ? items.map(i => `- \`${i}\``).join('\n')
 // How each tool runs a step, for its context report.
 const TOOL_CONTEXT = {
   claude: "- The user's own Claude Code configuration: none. Setting sources `project,local` (no user settings, hooks, plugins or skills), `claudeMdExcludes` for `~/.claude` (no global CLAUDE.md or rules), `--strict-mcp-config`.",
-  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), in its `workspace-write` sandbox (it writes only the working copy, `.git` is read-only, no network), never asking. Chiefmate commits what it leaves. No MCP server and no extra folder are given to it.",
+  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), never asking, in its `workspace-write` sandbox: it writes only the working copy and the folders below (`writable_roots`), `.git` is read-only, with the network. Chiefmate commits what it leaves. Before each shell command Chiefmate's guard (src/codexguard.mjs, a PreToolUse hook) refuses what is denied below, and its git has no address to publish to (`pushInsteadOf`). Its MCP servers are below, their tools used without asking.",
   grok: "- Grok CLI (`grok --prompt-file`): approving its own actions except the deny rules below (Grok takes no hook from the command line), without the owner's Claude Code and Cursor hooks, MCP servers, skills, rules and instructions (`GROK_CLAUDE_*` and `GROK_CURSOR_*` off); Grok's own settings (`~/.grok`) still apply. No MCP server and no extra folder are given to it.",
 };
 
@@ -1662,7 +1680,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
   const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
-  const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
+  const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : tool === 'codex' ? codexTools(mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
 
@@ -1785,6 +1803,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     disallowed,
     addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
     mcpServers,
+    // On Codex: the rules its guard reads before each shell command (src/codexguard.mjs), written afresh at each start.
+    guardFile: tool === 'codex' ? codexGuardFile(run.id, name, access) : null,
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
     env: { ...(tool === 'codex' ? codexEnv(codexOwn) : {}), CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747), ...(tool === 'claude' ? compactEnv(compactWindow({ agent, project, config })) : {}) },
