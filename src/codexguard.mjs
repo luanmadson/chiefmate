@@ -18,6 +18,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { browserKind } from './defaultbrowser.mjs';
+import { downloadCommand, downloadRequest } from './codexdownload.mjs';
+import { projectRead, readCommand } from './codexreads.mjs';
 import { allowedIn, commandParts, ruleCovers } from './ghrules.mjs';
 
 // The commands that publish (GROK_DENY's, src/tools.mjs): a program and its subcommand, or a word alone (a host).
@@ -41,6 +43,29 @@ export function commandRule(words) {
   return new RegExp(`${word(program)}${rest.map(w => `${OPTIONS}\\s+["']?${escape(w)}["']?(?![A-Za-z0-9_-])`).join('')}`, 'i');
 }
 const PUBLISHING_RULES = PUBLISHING.map(words => ({ words, rule: commandRule(words) }));
+
+// Only the first, literal search pattern of a top-level invocation is data. Keep options that take arguments
+// (especially -f), substitutions, interpreters, command separators and the rest of the line under the normal rules.
+const SEARCH = /^([ \t]*(?:rg|grep)(?:\.exe)?[ \t]+(?:(?:-[niFsHrw]+|--(?:fixed-strings|line-number|ignore-case|hidden))[ \t]+)*(?:-e[ \t]+|--[ \t]+)?)(?:"[^"'$@&|;<>\x60\\\r\n]*"|'[^'$@&|;<>\x60\\\r\n]*')(?=[ \t]|$)/;
+const commandText = s => /[|&;<>\r\n]/.test(s) ? s : s.replace(SEARCH, "$1''");
+
+// A relative Markdown link in document text inside a *literal* PowerShell here-string is relative to the document,
+// not the shell. Remove just the destination from the relative-path check. Absolute names, the output file, other
+// string literals and every command (including the rest of the script) are still checked. Scan the script body
+// separately too, so the outer delimiters cannot swallow a quoted filename in the script.
+function documentText(s) {
+  const bodies = [];
+  const text = s.replace(/(?:^|;)[ \t]*@'\r?\n([\s\S]*?)^'@/gim, (all, body, index) => {
+    const writes = /^[ \t]*\|[ \t]*(?:Set-Content|Out-File)\b/i.test(s.slice(index + all.length));
+    const maskLink = line => /\b(?:open|read(?!me\b)\w*|Get-Content|cat|type|require|import|Path|resolve|exec\w*|eval|spawn\w*)\b/i.test(line)
+      ? line
+      : line.replace(/(\[[^\]\r\n]{1,200}\]\()(?:\.\.\/)+(?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md(?:#[\p{L}\p{N}_.-]+)?\)/giu, '$1link.md)');
+    const literal = writes ? body.split('\n').map(maskLink).join('\n') : body;
+    bodies.push(literal);
+    return all.replace(body, () => literal);
+  });
+  return [text, ...bodies];
+}
 
 /**
  * The commands an agent's own deny rules refuse ("Bash(git commit:*)"), as words. A rule for an option before the action
@@ -88,6 +113,8 @@ function spelledOut(command, home) {
 /** The paths the command names in words of their own (quotes taken off), relative ones read from its folder. */
 function namedPaths(command, cwd, home) {
   const words = String(command).match(/"[^"]*"|'[^']*'|[^\s"'|&;<>()]+/g) ?? [];
+  // A script passed in quotes may itself contain a quoted relative path, including a JS template literal.
+  for (const match of command.matchAll(/(["'\x60])(\.\.?[\\/][^"'\x60\r\n]+)\1/g)) words.push(match[2]);
   return words
     .map(w => w.replace(/^["']|["']$/g, '').replace(/^[A-Za-z-]+[:=](?=[.~\\/])/, ''))
     .filter(w => /[\\/]/.test(w) || w === '..' || w === '~')
@@ -106,7 +133,7 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
   // Codex gives the guard its shell commands only (matcher "Bash"): one with no command to read is refused too.
   if (typeof command !== 'string' || !command.trim()) return "Chiefmate's guard found no command to check in this call, so it refuses it.";
   if (command.trim() === GUARD_PROBE) return "Refused by Chiefmate's guard: it answers.";
-  if (rules.session && platform === 'win32' && (/\b(?:CHIEFMATE_GIT_SIGNIN|GH_CONFIG_DIR)\b/i.test(command)
+  if (platform === 'win32' && (/\b(?:CHIEFMATE_GIT_SIGNIN|GH_CONFIG_DIR)\b/i.test(command)
     || showToken.test(command) || (authStatus.test(command) && /--show-token\b/i.test(command)))) return SIGNIN_REFUSAL;
   // A direct headless Chromium launch can crash on the owner's desktop, even with a blank page. Refuse recognizable
   // launches, including the PowerShell form that first resolves the executable into a variable. Leave file searches,
@@ -114,11 +141,12 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
   if (platform === 'win32' && directBrowser(command)) {
     return BROWSER_REFUSAL;
   }
+  const actions = commandText(command);
   if (rules.session) {
     const owner = rules.owner || 'the owner';
     const asks = (Array.isArray(rules.asks) ? rules.asks : []).map(String);
     const allowed = (Array.isArray(rules.allowed) ? rules.allowed : []).map(String);
-    const waiting = commandParts(command).find(part => {
+    const waiting = commandParts(actions).find(part => {
       const rule = askedRule(asks, part);
       return rule && !allowedIn(allowed, rule);
     });
@@ -126,15 +154,19 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
       return `Refused by Chiefmate until ${owner} allows it: "${waiting.slice(0, 200)}" sends something out of this computer or changes where it goes. Chiefmate now shows ${owner} a card in the app with this command: that card is their yes, so don't ask for it in the conversation. Say in a line what it sends and end your turn; when ${owner} allows it, Chiefmate tells you, and you run the same command again.`;
     }
   } else {
-    const publishing = PUBLISHING_RULES.find(r => r.rule.test(command));
+    const read = platform === 'win32' && projectRead(given, rules.project);
+    const publishing = PUBLISHING_RULES.find(r => r.rule.test(actions) && !(read && r.words[0] === 'gh' && r.words[1] === 'pr'));
     if (publishing) {
+      if (rules.project && publishing.words[1] === 'pr') {
+        return 'Refused by Chiefmate. Only standalone gh pr view <number> and gh pr list are available for this project. Use --json without filters or pipes. Only Chiefmate may publish changes.';
+      }
       return `Refused by Chiefmate: "${publishing.words.join(' ')}" publishes or changes GitHub or this computer's network access, and only Chiefmate does that, when the run ends. Leave that command out, or say in your report what is left to publish.`;
     }
-    const own = (Array.isArray(rules.commands) ? rules.commands : []).find(words => Array.isArray(words) && words.length && commandRule(words.map(String)).test(command));
+    const own = (Array.isArray(rules.commands) ? rules.commands : []).find(words => Array.isArray(words) && words.length && commandRule(words.map(String)).test(actions));
     if (own) return `Refused by Chiefmate: "${own.join(' ')}" is not for this step (your agent's own rules).`;
   }
   const text = spelledOut(command, home);
-  const named = namedPaths(command, call?.cwd, home);
+  const named = documentText(command).flatMap(s => namedPaths(s, call?.cwd, home));
   for (const denied of rules.paths.map(plain).filter(Boolean)) {
     const written = new RegExp(`${escape(denied)}(?![\\w.-])`).test(text);
     if (written || named.some(p => p === denied || p.startsWith(`${denied}/`))) {
@@ -166,7 +198,7 @@ function directBrowser(command) {
 }
 
 /** The hook itself: reads the call, says no on standard error with exit code 2, or lets it run (exit code 0). */
-export function guard(rulesFile, input, home = os.homedir()) {
+export function guard(rulesFile, input, home = os.homedir(), { reads = process.env.CHIEFMATE_READS, platform = process.platform, exec } = {}) {
   let rules = null;
   try {
     rules = JSON.parse(readFileSync(rulesFile, 'utf8'));
@@ -177,7 +209,20 @@ export function guard(rulesFile, input, home = os.homedir()) {
   } catch {
     return { code: 2, reason: "Chiefmate's guard couldn't read this call, so it refuses it." };
   }
-  const reason = guardVerdict(call, rules, home);
+  const reason = guardVerdict(call, rules, home, platform);
+  if (!reason && platform === 'win32') {
+    const download = downloadRequest(call.tool_input.command);
+    if (download) return { code: 0, reason: null, command: downloadCommand(download) };
+  }
+  if (!reason && platform === 'win32' && !rules.session && projectRead(call.tool_input.command, rules.project)) {
+    try {
+      const command = readCommand(call.tool_input.command, { ...rules, reads }, rulesFile, exec);
+      if (command) return { code: 0, reason: null, command };
+    } catch {
+      // Never echo gh's output, Git's authentication diagnostics or the environment on a failed read.
+    }
+    return { code: 2, reason: 'Chiefmate could not read this project on GitHub. Check its availability with the manager. The working copy was left alone.' };
+  }
   // A live session's refusal, written down for Chiefmate to show the owner (src/sessions.mjs): never the probe's.
   if (reason && reason !== BROWSER_REFUSAL && reason !== SIGNIN_REFUSAL && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
     try {
@@ -197,5 +242,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     verdict = { code: 2, reason: `Chiefmate's guard failed (${error.message}), so it refuses this call.` };
   }
   if (verdict.reason) process.stderr.write(verdict.reason);
-  process.exit(verdict.code);
+  if (verdict.command) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: verdict.command } } }));
+  process.exitCode = verdict.code;
 }

@@ -9,6 +9,7 @@ import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructio
 import { accountHome, codexAccount, codexEnv, knownHomes, managerAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
 import { deniedCommands, deniedPaths, PUBLISHING } from './codexguard.mjs';
+import { documentedRevisions, readProject } from './codexreads.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { addAgentLesson, agentKey, memoryOn } from './agents.mjs';
 import { applyMemory, memoryChangeWords, ownMemoryLines, readDecisions, takeMemoryBlock } from './memory.mjs';
@@ -1315,7 +1316,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
   add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id)]);
-  add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool, windows));
+  add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool, windows, access.reads));
   return parts;
 }
 
@@ -1348,14 +1349,16 @@ export function stepLevels(tool, agent, { levels = {}, codex = null, config = {}
 export const askedTool = (run, step) => step?.toolAsked ?? run?.tool ?? null;
 
 /** What a step on Codex or Grok must know of its tool, at the end of its prompt. */
-export function toolLines(tool, windows) {
+export function toolLines(tool, windows, reads = null) {
   if (tool === 'codex') {
     const advice = windowsToolAdvice(windows === undefined ? codexWindowsSandbox() : windows);
     return [
       '',
       '## Working on Codex',
       "- You run on the Codex CLI, in its sandbox: you may write only inside the working copy (the other folders this step was given are for reading), and its `.git` folder is read-only. So leave your changes uncommitted: Chiefmate commits them when your step ends. You have the network and this step's MCP tools, as on Claude Code.",
-      "- Chiefmate's guard checks each shell command before it runs, as Claude Code's rules do there: a command that would publish (git push, git remote, gh pr, gh repo, gh api, gh gist, gh release, gh workflow, gh secret, requests to GitHub's API, tailscale serve, tailscale funnel) or that names a folder this step may not read (Chiefmate's `data/`, other projects' working copies, private folders) is refused, even inside a longer command line. A refused command was not run. Your git has no address to push to either.",
+      "- Chiefmate's guard refuses publishing (git push, git remote, gh pr, gh repo, gh api, gh gist, gh release, gh workflow, gh secret, requests to GitHub's API, tailscale serve, tailscale funnel) and access to Chiefmate's data, other projects' working copies and private folders, even inside a longer command. A refused command was not run. Your git has no address to push to either.",
+      ...(advice && reads ? ["- For this project's GitHub repository only, Chiefmate makes these exceptions for reading. Run each command by itself. Use `git ls-remote origin HEAD`, `gh pr view 42 --json number,state,title,body` or `gh pr list --state open --limit 20` (JSON, no filters or pipes). `git fetch origin` reads the current base branch into a temporary bare repository and prints its path and commit. Read it with `git --git-dir=<path> show HEAD:<file>`. It does not update the working copy or origin refs. The snapshot expires at the end of the turn. Never request another project's files through these commands."] : []),
+      ...(reads?.revisions ?? []).map(repo => `- To check which revision this documentation describes, run only \`git ls-remote https://github.com/${repo.name}.git refs/heads/${repo.branch}\` on its own. This gives the revision only. Ask the manager for any specific files missing from the task.`),
       "- Chiefmate's command line above (needs-you, plan, defect) talks to Chiefmate on this computer and works from the sandbox.",
       ...(advice ? [`- ${advice} Chiefmate runs the configured checks again after the crew's steps.`] : []),
     ];
@@ -1385,9 +1388,9 @@ export function stepTools(agent, mcp, access) {
  * Writes the rules of a step's guard on Codex (src/codexguard.mjs), in its run's folder: the paths it may not read and
  * its agent's own command rules. Returns the file.
  */
-function codexGuardFile(runId, name, access, agent) {
+function codexGuardFile(runId, name, access, agent, project) {
   const file = path.join(runDir(runId), `${name}.guard.json`);
-  writeFileSync(file, JSON.stringify({ paths: deniedPaths(access.denied), commands: deniedCommands(agent.disallowed) }, null, 2));
+  writeFileSync(file, JSON.stringify({ paths: deniedPaths(access.denied), commands: deniedCommands(agent.disallowed), project }, null, 2));
   return file;
 }
 
@@ -1398,10 +1401,11 @@ export const codexReadOnly = agent => ['Edit', 'Write'].some(tool => (agent?.dis
  * The same for a step on Codex: its MCP servers' tools, and what it may not do: the commands its guard refuses
  * (src/codexguard.mjs: those that publish and its agent's own), the folders it may not read and, read-only, any edit.
  */
-export const codexTools = (mcp, access, agent = {}) => ({
+export const codexTools = (mcp, access, agent = {}, reads = null) => ({
   tools: mcp.tools,
   disallowed: [
-    ...PUBLISHING.map(words => `Shell: ${words.join(' … ')}`), ...deniedCommands(agent.disallowed).map(words => `Shell: ${words.join(' … ')}`),
+    ...PUBLISHING.map(words => `Shell: ${words.join(' … ')}${reads && words[1] === 'pr' ? ' (except standalone view and list for this project)' : ''}`),
+    ...deniedCommands(agent.disallowed).map(words => `Shell: ${words.join(' … ')}`),
     ...(codexReadOnly(agent) ? ['Edit, Write (read-only sandbox)'] : []), ...deniedPaths(access.denied).map(p => `Read: ${p}`),
   ],
 });
@@ -1713,8 +1717,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
   const windows = tool === 'codex' ? codexWindowsSandbox(codexOwn?.configDir || undefined) : null;
+  const reads = windows && !codexReadOnly(agent) ? readProject(project, base) : null;
+  if (reads) {
+    reads.revisions = documentedRevisions(run.project, config.projects, taskTexts(run, step));
+    access.reads = reads;
+  }
   const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool, windows }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
-  const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : tool === 'codex' ? codexTools(mcp, access, agent) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
+  const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : tool === 'codex' ? codexTools(mcp, access, agent, reads) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
   // On Codex, its MCP servers (a server's headersHelper runs now, outside the sandbox); one it can't have, told.
@@ -1801,7 +1810,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // On Codex, the rules its guard reads before each shell command (src/codexguard.mjs), written afresh at each start,
   // and the guard tried as Codex will run it: Codex lets a command through when its guard doesn't run, and its sandbox
   // on Windows leaves the network open, so a step whose guard doesn't answer as it should never starts.
-  const guardFile = tool === 'codex' ? codexGuardFile(run.id, name, access, agent) : null;
+  const guardFile = tool === 'codex' ? codexGuardFile(run.id, name, access, agent, reads) : null;
   if (guardFile && !(await guardWorks(guardFile, codexEnvironment(codexEnv(codexOwn))))) {
     Object.assign(step, { status: 'failed', ended: now(), error: t("Chiefmate's guard for Codex didn't answer as it should, so this step didn't start: it never runs on Codex without it. Resume the run to try again.") });
     saveRun(run);
@@ -1853,6 +1862,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     codexServers: servers,
     guardFile,
     windows,
+    reads,
     readOnly: tool === 'codex' && codexReadOnly(agent),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
