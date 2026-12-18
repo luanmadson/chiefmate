@@ -19,7 +19,7 @@ const CATALOG = [
 process.env.CODEX_HOME = path.join(process.env.CHIEFMATE_DATA, 'codex-home');
 mkdirSync(process.env.CODEX_HOME, { recursive: true });
 writeFileSync(path.join(process.env.CODEX_HOME, 'models_cache.json'), JSON.stringify({ models: CATALOG }));
-const { accountEnv, codexAccount, codexEnv, findAccount, listAccounts, managerAccount, openingAccount, ownAccount, projectAccount } = await import('../src/accounts.mjs');
+const { accountEnv, codexAccount, codexEnv, findAccount, listAccounts, managerAccount, openingAccount, ownAccount, projectAccount, workTool } = await import('../src/accounts.mjs');
 const { codexStatus, codexUsage, refreshCodexUsage } = await import('../src/codexaccount.mjs');
 const { readUsage } = await import('../src/store.mjs');
 const { switchAccount } = await import('../src/switch.mjs');
@@ -60,6 +60,17 @@ test('the Codex account: no Claude account, found by its id, never the manager\'
   assert.deepEqual(codexEnv(findAccount(config, 'max')), {});
   assert.equal(codexAccount({ accounts: [{ id: 'max', name: 'Max' }] }), null);
   assert.equal(codexAccount({ accounts: [{ id: 'max' }, { id: 'max', kind: 'codex' }] }), null, 'an id of a Claude account');
+});
+
+test('"Work now" on Codex for a project on the Codex account, whatever account its Claude Code sessions keep', () => {
+  const config = { ...settings({}, { site: { name: 'Site', account: 'codex', sessions_account: 'team' }, notes: { name: 'Notes', account: 'max' } }), sessions_account: 'team' };
+  assert.equal(workTool(config, 'site'), 'codex', "a project on Codex opened Work now on Claude Code");
+  assert.equal(workTool(config, 'notes'), 'claude');
+  assert.equal(workTool(config, 'missing'), 'claude');
+  assert.equal(workTool({ ...config, default_account: 'codex' }, 'other'), 'claude', 'a project with no account of its own taken as on Codex');
+  assert.equal(workTool({ ...config, accounts: config.accounts.filter(a => a.id !== 'codex') }, 'site'), 'claude', 'Codex with no Codex account');
+  // its Claude Code sessions (Work now with Claude Code, under More) keep their own account
+  assert.equal(openingAccount(config, { tool: 'claude', project: 'site' }).id, 'team');
 });
 
 test("its usage: Codex's reading as an account's, kept only when newer", () => {

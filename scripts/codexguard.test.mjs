@@ -5,7 +5,7 @@
 // their own data folder (CHIEFMATE_DATA when given, else a temporary one removed at the end).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -14,10 +14,11 @@ import { fileURLToPath } from 'node:url';
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-codexguard-'));
 process.env.CHIEFMATE_TEST = '1';
-const { deniedCommands, deniedPaths, guard, guardVerdict, PUBLISHING } = await import('../src/codexguard.mjs');
+const { askedRule, deniedCommands, deniedPaths, guard, GUARD_PROBE, guardVerdict, PUBLISHING } = await import('../src/codexguard.mjs');
 const { codexEnvironment, codexServers, codexStepArgs, GROK_DENY, guardWorks, toml } = await import('../src/tools.mjs');
 const { denyRules } = await import('../src/access.mjs');
 const { codexReadOnly, codexTools, shownArgs, shownServer } = await import('../src/runs.mjs');
+const { ASK_FIRST } = await import('../src/sessions.mjs');
 
 after(() => {
   if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
@@ -146,6 +147,58 @@ test("a step on Codex: the network, its MCP servers, the guard before each comma
   assert.deepEqual(resumed.slice(0, 2), ['exec', 'resume']);
   assert.ok(resumed.some(a => a.startsWith('hooks.PreToolUse=')) && resumed.some(a => a.startsWith('mcp_servers.playwright=')));
   assert.equal(toml({ a: 'x"y\\z', b: [1, true], c: null }), '{a = "x\\"y\\\\z", b = [1, true]}');
+});
+
+test("a live session on Codex: what waits for the owner's card is read as the card reads it, and each refusal is written down", async () => {
+  const dir = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'live-'));
+  const refusals = path.join(dir, 's1.refused.jsonl');
+  const live = { session: true, owner: 'Ana', paths: deniedPaths(denyRules(`${CHIEFMATE}/data/secrets`)), asks: ASK_FIRST, allowed: [], refusals };
+  const check = (command, rules = live) => guardVerdict(call(command), rules, HOME);
+  for (const command of ['git push origin main', 'git -C . push', 'git -c x=y push', 'npm test && git push', 'gh pr create --fill', 'gh pr -R o/r merge 1', 'gh pr -R o/r view 1', 'gh repo delete x', 'git remote add x y']) {
+    assert.match(check(command) ?? '', /until Ana allows it: .*a card in the app/, `let through: ${command}`);
+  }
+  // what a Claude Code session runs without asking runs here too: commits, GitHub's reads, any other command
+  for (const command of ['git commit -m x', 'git status', 'gh pr view 1', 'gh pr list', 'gh api repos/x', 'gh issue list', 'curl https://api.github.com/x', 'git log --grep=push']) {
+    assert.equal(check(command), null, `refused: ${command}`);
+  }
+  assert.match(check(`cat ${CHIEFMATE}/data/secrets/key`) ?? '', /no live session reads/);
+  // a yes: that rule's commands run, written in any of those ways; the others still wait
+  const pushed = { ...live, allowed: ['Bash(git push:*)'] };
+  assert.equal(check('git -C . push', pushed), null);
+  assert.match(check('git push && gh pr create --fill', pushed) ?? '', /"gh pr create --fill"/, 'the part still waiting not named');
+  // the card names the rule the guard read: a yes to it lets the command run (no card that a yes cannot release)
+  assert.equal(askedRule(ASK_FIRST, 'git -C . push'), 'Bash(git push:*)');
+  assert.equal(askedRule(ASK_FIRST, 'gh pr -R o/r merge 1'), 'Bash(gh pr -*)');
+  assert.equal(check('gh pr -R o/r merge 1', { ...live, allowed: ['Bash(gh pr -*)'] }), null);
+  assert.equal(askedRule(ASK_FIRST, 'git status'), null);
+  // as Codex runs it: each refusal written down with its call's id, the probe and what runs never
+  const file = path.join(dir, 's1.json');
+  writeFileSync(file, JSON.stringify(live));
+  assert.equal(guard(file, JSON.stringify({ ...call('git push origin x'), tool_use_id: 'u1' }), HOME).code, 2);
+  assert.equal(guard(file, JSON.stringify(call(GUARD_PROBE)), HOME).code, 2);
+  assert.equal(guard(file, JSON.stringify(call('git status')), HOME).code, 0);
+  const written = readFileSync(refusals, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(written.map(r => [r.id, r.command]), [['u1', 'git push origin x']]);
+  // tried before each turn with its probe: a session where the owner allowed the push has a guard that answers
+  writeFileSync(file, JSON.stringify({ ...live, allowed: ASK_FIRST }));
+  assert.equal(await guardWorks(file), true, 'a guard with everything allowed taken as not working');
+  assert.equal(readFileSync(refusals, 'utf8').trim().split('\n').length, 1, 'the probe written down as a refusal');
+  // a step's guard: the rules for an option before the action left out (the actions' own rules read it)
+  assert.deepEqual(deniedCommands(['Bash(gh pr merge:*)', 'Bash(gh pr -*)']), [['gh', 'pr', 'merge']]);
+  assert.match(guardVerdict(call('gh pr -R o/r merge 1'), { ...rules, commands: deniedCommands(['Bash(gh pr merge:*)']) }, HOME) ?? '', /publishes|own rules/);
+});
+
+test("a live session's turn on Codex: its folders to write, its git with its addresses, the owner's images and the instructions", () => {
+  const live = codexStepArgs({ dir: COPY, session: {}, guardFile: 'C:/g.json', writable: [`${COPY}/.git`, 'C:/lib/docs'], push: true, images: ['C:/a.png', 'C:/b.png'], instructions: 'Be "brief".' });
+  const settings = live.filter((a, i) => live[i - 1] === '-c');
+  const setting = key => settings.find(s => s.startsWith(`${key}=`))?.slice(key.length + 1);
+  assert.deepEqual(live.slice(0, 6), ['exec', '-i', 'C:/a.png', '-i', 'C:/b.png', '--json'], 'the images not ended before the rest');
+  assert.equal(setting('sandbox_workspace_write.writable_roots'), `["${COPY}/.git", "C:/lib/docs"]`);
+  assert.equal(setting('shell_environment_policy.set'), undefined, 'a session whose push the owner allows has no address to push to');
+  assert.equal(setting('developer_instructions'), '"Be \\"brief\\"."');
+  assert.ok(live.includes('--ignore-user-config') && setting('hooks.PreToolUse') && setting('sandbox_workspace_write.network_access') === 'true');
+  // read-only (a step's lead): no folder made writable
+  assert.equal(codexStepArgs({ dir: COPY, session: {}, readOnly: true, writable: ['C:/x'] }).some(a => /writable_roots/.test(a)), false);
 });
 
 test("the records of a step: an MCP server's environment and headers hidden, on Claude Code's command line too", () => {

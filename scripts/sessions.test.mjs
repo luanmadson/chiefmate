@@ -6,6 +6,7 @@
 // Everything is made up, in its own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass
 // again), else a temporary one.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -53,6 +54,35 @@ writeFileSync(fakeClaude, [
   '});',
 ].join('\n'));
 process.env.CHIEFMATE_CLAUDE = fakeClaude;
+// Codex: it records its arguments, warns about the guard's flag as Codex does, and for "RUN<command>" (or the command
+// the owner allowed) asks its guard (hooks.PreToolUse, as Codex runs it: through a shell, the call on standard input)
+// before it "runs" the command.
+const fakeCodex = path.join(work, 'fake-codex.mjs');
+writeFileSync(fakeCodex, [
+  "import { appendFileSync } from 'node:fs';",
+  "import { spawnSync } from 'node:child_process';",
+  'const args = process.argv.slice(2);',
+  "if (args[0] === 'login') process.exit(0);",
+  "let raw = '';",
+  "process.stdin.on('data', d => { raw += d; });",
+  "process.stdin.on('end', () => {",
+  `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ session: process.env.CHIEFMATE_SESSION, prompt: raw, args, git: process.env.GIT_ASKPASS ?? null }) + '\\n');`,
+  "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+  "  say({ type: 'thread.started', thread_id: 'thread-' + process.env.CHIEFMATE_SESSION });",
+  "  say({ type: 'item.completed', item: { id: 'w', type: 'error', message: '`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.' } });",
+  // the command refused before, once the owner allowed it: run again, as the agent is told to
+  "  const run = /RUN<([^>]*)>/.exec(raw) ?? /allowed this in the Chiefmate app: Run: (.*?)\\. You may do it now/.exec(raw);",
+  '  if (run) {',
+  "    const hooks = args.find(a => a.startsWith('hooks.PreToolUse='));",
+  '    const command = hooks ? JSON.parse(/command = ("(?:[^"\\\\]|\\\\.)*")/.exec(hooks)[1]) : null;',
+  "    const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: run[1] }, tool_use_id: 'use-' + process.pid, cwd: process.cwd() };",
+  "    const r = command ? spawnSync(command, { shell: true, input: JSON.stringify(call), encoding: 'utf8' }) : { status: 0 };",
+  "    say({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: r.status === 2 ? 'Refused: ' + r.stderr.trim() : 'Ran it.' } });",
+  "  } else say({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'Done.' } });",
+  "  say({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } });",
+  '});',
+].join('\n'));
+process.env.CHIEFMATE_CODEX = fakeCodex;
 
 const sessions = await import('../src/sessions.mjs');
 
@@ -175,6 +205,64 @@ test('what no permission in the app would release is a note, once, never a card:
   // The agent reads the note with its next turn.
   await turn(s.id, 'Go on.');
   assert.ok(turnsOf(s.id).at(-1).prompt.includes('no permission given in the app releases it'), "the agent is not told that the app can't release it");
+});
+
+test("a live session on Codex: its guard holds a push for the owner's card, a yes lets the same command run, and Codex's warning is no failure", async () => {
+  const s = session({ tool: 'codex', toolSession: null, model: 'gpt-x' });
+  await turn(s.id, 'Publish it. RUN<cd site && git -C . push origin x>');
+  const { args, git } = turnsOf(s.id).at(-1);
+  const setting = key => args.find((a, i) => args[i - 1] === '-c' && a.startsWith(`${key}=`))?.slice(key.length + 1);
+  assert.ok(args.includes('--ignore-user-config'), "Codex ran with the owner's own configuration");
+  assert.equal(setting('sandbox_mode'), '"workspace-write"');
+  assert.equal(setting('sandbox_workspace_write.network_access'), 'true', 'no network: gh fails');
+  assert.equal(setting('shell_environment_policy.set'), undefined, "its git can't push even when the owner allows it");
+  assert.match(setting('developer_instructions') ?? '', /are refused until \S+ allows them in the app, on a card/, 'the agent is not told of the card');
+  assert.equal(args[args.indexOf('-m') + 1], 'gpt-x');
+  if (process.platform === 'win32') assert.match(git ?? '', /codexaskpass\.mjs$/, "git without GitHub's sign-in in Codex's sandbox");
+  else assert.equal(git, null);
+  const [ask] = asks(s.id);
+  assert.equal(ask?.rule, 'Bash(git push:*)', `the push held by the guard reached no card: ${ask?.rule}`);
+  assert.match(sessions.sessionHistory(s.id).items.filter(e => e.kind === 'say').at(-1)?.text ?? '', /^Refused: Refused by Chiefmate until \S+ allows it/);
+  assert.ok(!sessions.sessionHistory(s.id).items.some(e => e.failed && /hook-trust/.test(e.text ?? '')), "Codex's warning about the guard's flag shown as a failure");
+  sessions.answerPermission(s.id, ask.id, true);
+  await until(() => turnsOf(s.id).length === 2 && !sessions.turnOf(s.id), 'the turn after the yes');
+  assert.equal(sessions.sessionHistory(s.id).items.filter(e => e.kind === 'say').at(-1)?.text, 'Ran it.', 'the guard still held the push the owner allowed');
+  assert.deepEqual(turnsOf(s.id).at(-1).args.slice(0, 2), ['exec', 'resume'], 'the second turn started a new Codex conversation');
+  assert.equal(openAsks(s.id).length, 0);
+});
+
+test("a Codex session's git on Windows, GitHub's sign-in as git asks for it, the folders it writes and its model and level", () => {
+  assert.deepEqual(sessions.codexGitEnvironment('C:/d/s1.signin', {}, 'linux'), {});
+  const env = sessions.codexGitEnvironment('C:/d/s1.signin', { GIT_CONFIG_COUNT: '1' }, 'win32');
+  assert.deepEqual(Object.entries(env).filter(([k]) => k !== 'GIT_ASKPASS'), [
+    ['GIT_CONFIG_COUNT', '3'], ['GIT_CONFIG_KEY_1', 'http.sslBackend'], ['GIT_CONFIG_VALUE_1', 'openssl'], ['GIT_CONFIG_KEY_2', 'credential.helper'],
+    ['GIT_CONFIG_VALUE_2', ''], ['GIT_TERMINAL_PROMPT', '0'], ['CHIEFMATE_GIT_SIGNIN', 'C:/d/s1.signin'],
+  ], "a setting given before was overwritten, or one is missing");
+  assert.match(env.GIT_ASKPASS, /\/src\/codexaskpass\.mjs$/);
+  // as git runs it: the question its only argument; GitHub only
+  const signin = path.join(work, 'x.signin');
+  writeFileSync(signin, 'tok-1\n');
+  const ask = question => spawnSync(process.execPath, [env.GIT_ASKPASS, question], { env: { ...process.env, CHIEFMATE_GIT_SIGNIN: signin }, encoding: 'utf8' });
+  assert.equal(ask("Username for 'https://github.com': ").stdout, 'x-access-token\n');
+  assert.equal(ask("Password for 'https://x-access-token@github.com': ").stdout, 'tok-1\n');
+  const elsewhere = ask("Password for 'https://x@example.com': ");
+  assert.deepEqual([elsewhere.status, elsewhere.stdout], [1, ''], 'the sign-in given to another site');
+  rmSync(signin);
+  assert.equal(ask("Password for 'https://x-access-token@github.com': ").status, 1, 'no sign-in, and git not told');
+  // its folders: the repository's .git and the project's documentation in the owner's own clone of the library
+  const repo = path.join(work, 'repo');
+  const lib = path.join(work, 'lib');
+  mkdirSync(path.join(lib, 'docs'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
+  const config = { owner: 'Lia', library: { lib: { local_clone: lib } }, projects: { acme: { name: 'Acme', docs: 'lib/docs', local_clone: repo } } };
+  const slash = p => p.replaceAll('\\', '/');
+  assert.deepEqual(sessions.codexWritable(config, { project: 'acme', cwd: repo }).map(p => p.toLowerCase()), [slash(path.join(repo, '.git')), slash(path.join(lib, 'docs'))].map(p => p.toLowerCase()));
+  assert.deepEqual(sessions.codexWritable({ owner: 'Lia', projects: {} }, { cwd: work }), [], 'a folder with no repository nor project');
+  // its model and level: the session's model, else the Codex account's; the account's level
+  const codex = { accounts: [{ id: 'codex', name: 'Codex', kind: 'codex', model: 'gpt-a', effort: 'high' }] };
+  assert.deepEqual(sessions.codexTurnLevels(codex, {}), { model: 'gpt-a', effort: 'high' });
+  assert.deepEqual(sessions.codexTurnLevels(codex, { model: 'gpt-x' }), { model: 'gpt-x', effort: 'high' });
+  assert.deepEqual(sessions.codexTurnLevels({ accounts: [] }, {}), { model: null, effort: null });
 });
 
 // ---------- The opening and the standing instructions ----------

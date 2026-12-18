@@ -6704,6 +6704,8 @@ const terminalOf = id => (state?.sessions?.open ?? []).find(x => x.terminal && x
  */
 function drawProjectActions(id, info) {
   const noClone = noCloneAttr(info);
+  // Claude Code, or Codex for a project whose live sessions are on the Codex account (the other one is under More)
+  const tool = workToolOf(id);
   const big = (attrs, title, hint, kind = '', chip = '') => `<button type="button" class="button small${kind === ' primary' ? '' : ' secondary'}${kind === ' accent' ? ' accent' : ''}" ${attrs}${hint && !attrs.includes('title=') ? ` title="${esc(hint)}"` : ''}>${chip}${esc(title)}</button>`;
   const c = state.charge?.[id];
   const agent = c ? t(c.name) : t('The agent in charge');
@@ -6728,8 +6730,8 @@ function drawProjectActions(id, info) {
         : tasks.queued.length ? t('A task of this project is in the queue, not started yet: this session is separate from it') : '';
   const workNow = !c ? ''
     : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session with {name}', { name: worker }), `${worker} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary', sessionChip(work))
-      : ready.length ? big(`data-work-now="claude" data-separate="1"${noClone}`, t('Open a separate session'), apart)
-        : big(`data-work-now="claude"${noClone}`, t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
+      : ready.length ? big(`data-work-now="${tool}" data-separate="1"${noClone}`, tool === 'codex' ? t('Open a separate session on Codex') : t('Open a separate session'), apart)
+        : big(`data-work-now="${tool}"${noClone}`, tool === 'codex' ? t('Work now on Codex') : t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
   // "with whom": Work now's arrow opens the list of the project's crew (pickAgent); a tap on the button itself stays
   // with the agent in charge
   const arrow = c && workNow ? pickArrowHtml(callableOf(state, id), { t, esc }) : '';
@@ -6799,7 +6801,8 @@ function requestRow(r) {
 }
 
 /**
- * The secondary actions, in the "More" menu: Work now with Codex, the prompt builder, the development environment, Stop
+ * The secondary actions, in the "More" menu: Work now with the other tool (Codex, or Claude Code for a project whose
+ * live sessions are on the Codex account), the prompt builder, the development environment, Stop
  * processes, the folder, VS Code and the manager's conversation about the project. The live sessions start in the Live tab's New session.
  */
 function drawProjectMore(id, info) {
@@ -6815,7 +6818,8 @@ function drawProjectMore(id, info) {
   // the processes themselves are listed in Projects (#projects/<id>); Stop ends them after you confirm the list
   const canStop = state.computer?.projects.find(x => x.id === id)?.processes.some(x => !x.crew && !x.guarded);
   const items = [
-    state.charge?.[id] && !workSession(id) ? item(`data-work-now="codex"${noClone}`, t('Work now with Codex')) : '',
+    // the tool Work now doesn't open with (workToolOf)
+    state.charge?.[id] && !workSession(id) ? (workToolOf(id) === 'codex' ? item(`data-work-now="claude"${noClone}`, t('Work now with Claude Code')) : item(`data-work-now="codex"${noClone}`, t('Work now with Codex'))) : '',
     state.prompts?.configured ? item('data-project-live', t('Prompt builder, then a live session')) : '',
     devItem,
     canStop ? item(`data-stop="${esc(id)}"`, t('Stop processes')) : '',
@@ -8087,8 +8091,11 @@ async function workWith(project, key, button) {
     location.hash = sessionHash(open);
     return;
   }
-  await workNow(project, 'claude', button, { member: key });
+  await workNow(project, workToolOf(project), button, { member: key });
 }
+
+/** The tool a project's "Work now" opens with: Codex for a project whose live sessions are on the Codex account. */
+const workToolOf = id => (state.projects.find(p => p.id === id)?.workTool === 'codex' ? 'codex' : 'claude');
 
 /** "Work now" with several tasks going on: the run chosen, "separate" (the separate session) or '' (cancel). */
 function chooseTask(tasks, project) {

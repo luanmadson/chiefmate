@@ -1251,7 +1251,7 @@ async function sessionCommand() {
     }
     const window = has('--window');
     const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null, undefined, { system: '(its instructions)' })
-      : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir }, [], '(its instructions)')
+      : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir }, [], '(its instructions)', { guardFile: '(its guard)', writable: sessions.codexWritable(config, { ...profile, cwd: folder.dir }), ...sessions.codexTurnLevels(config, profile) })
       : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--append-system-prompt-file', '(its instructions)', '--disallowedTools', ...sessions.ASK_FIRST, ...sessions.LIVE_REFUSED];
     console.log(window ? 'In a window of its own.' : 'In the app: each message is one turn of the tool, resuming the same session; the message goes through standard input.');
     console.log(`Folder: ${folder.dir}${folder.copy ? " (Chiefmate's read-only copy of the library)" : ''}`);
