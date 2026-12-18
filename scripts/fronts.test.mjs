@@ -411,4 +411,7 @@ test('parallel fronts: the files a front has in common with the runs of its proj
   const unknown = { ...front, id: 'o-unread', branch: 'chiefmate/unread' };
   assert.equal(touchedNow(unknown, config, root), null);
   assert.deepEqual(overlapOf(unknown, [going, unknown], r => touchedNow(r, config, root)).map(o => o.id), ['o-going']);
+  // The first lookup started a background git diff. Windows keeps its working directory locked until it exits.
+  for (let i = 0; i < 200 && touchedNow(unknown, config, root) === null; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(touchedNow(unknown, config, root), []);
 });

@@ -4,6 +4,7 @@ import { closeSync, createWriteStream, existsSync, fstatSync, openSync, readSync
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
+import { spawnBackground } from './background.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
 import { readContextWindows, saveContextWindow } from './store.mjs';
 import { loadConfig } from './config.mjs';
@@ -625,7 +626,8 @@ export function runClaude(options) {
   const args = claudeArgs({ ...options, systemFile, streaming, maxBudget: account.api ? creditBudget(account) : null });
 
   const [file, before] = command();
-  const child = spawn(file, [...before, ...args], { cwd: dir, env: environment({ ...env, ...accountVars }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const launch = env.CHIEFMATE_RUN || env.CHIEFMATE_SESSION ? spawnBackground : spawn;
+  const child = launch(file, [...before, ...args], { cwd: dir, env: environment({ ...env, ...accountVars }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const logStream = log ? createWriteStream(log, { flags: 'a' }) : null;
   let cancelReason = null;
   let final = null;

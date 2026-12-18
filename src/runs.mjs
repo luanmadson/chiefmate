@@ -50,7 +50,7 @@ import { citeContext, nowNote } from './prcites.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
-import { chooseTool, codexEnvironment, codexServers, GROK_DENY, guardWorks, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
+import { chooseTool, codexEnvironment, codexServers, codexWindowsSandbox, GROK_DENY, guardWorks, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel, windowsToolAdvice } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
   advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
@@ -129,6 +129,7 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them.${runId ? ` When the run ends, Chiefmate keeps a copy of the files left in \`.tmp/\` in the run's own folder, \`${artifactsDir(runId)}\` (a folder named \`final\` first, then the newest, up to ${ARTIFACTS_MB} MB; never \`node_modules\`, \`.env\` or other secret files), shown on the run's page: save the run's final files (a video, a PDF, a presentation) in \`.tmp/<topic>/final/\` and cite them in your report by that kept path (you don't open that folder: it is in Chiefmate's \`data/\`).` : ''} The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
+- Run one test suite at a time. Never split it into simultaneous commands. Keep the runner's own parallelism modest and run every required check.
 - Write project content in the language the project already uses.
 - If you get stuck, undo whatever is half-done and explain it in your report.
 - When you see something wrong in the same place as your part, or of the same kind, fix it too if it is small, safe and needs no new decision, and list it in your report. Work worth doing beyond that (large, risky or in another area): don't do it, propose it for ${config.owner || 'the owner'}'s planning board, during the step or at its end, with \`${cliCommand()} plan propose ${projectId} "<short title, at most ${TITLE_MAX} characters: what will be done>" --summary "<1-2 sentences: what and why>" --agent <member who should do it> --priority high|medium|low\`. Propose only what has a clear gain, one item per idea, and check \`${cliCommand()} plan list --project ${projectId} --all\` first so you don't repeat an item. The manager triages the proposals and ${config.owner || 'the owner'} decides. Don't propose fixes within your own task or the next run of a mission already approved: those you just do.
@@ -1189,7 +1190,7 @@ function stepCites(config, projectId) {
  * A step's prompt in parts, in order, each with a key and where it comes from (the project's Context tab shows them,
  * src/context.mjs): their lines, joined, are the prompt as it is sent.
  */
-export function promptParts({ run, step, project, previous, finalReview, changes, traces, visits = null, config, libraries, base, access, built, agents, tool = null }) {
+export function promptParts({ run, step, project, previous, finalReview, changes, traces, visits = null, config, libraries, base, access, built, agents, tool = null, windows }) {
   const prLanguage = project.language || config.language || 'en';
   const local = project.deliver === 'local';
   const parts = [];
@@ -1314,7 +1315,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
   add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id)]);
-  add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool));
+  add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool, windows));
   return parts;
 }
 
@@ -1347,16 +1348,16 @@ export function stepLevels(tool, agent, { levels = {}, codex = null, config = {}
 export const askedTool = (run, step) => step?.toolAsked ?? run?.tool ?? null;
 
 /** What a step on Codex or Grok must know of its tool, at the end of its prompt. */
-export function toolLines(tool) {
+export function toolLines(tool, windows) {
   if (tool === 'codex') {
+    const advice = windowsToolAdvice(windows === undefined ? codexWindowsSandbox() : windows);
     return [
       '',
       '## Working on Codex',
       "- You run on the Codex CLI, in its sandbox: you may write only inside the working copy (the other folders this step was given are for reading), and its `.git` folder is read-only. So leave your changes uncommitted: Chiefmate commits them when your step ends. You have the network and this step's MCP tools, as on Claude Code.",
       "- Chiefmate's guard checks each shell command before it runs, as Claude Code's rules do there: a command that would publish (git push, git remote, gh pr, gh repo, gh api, gh gist, gh release, gh workflow, gh secret, requests to GitHub's API, tailscale serve, tailscale funnel) or that names a folder this step may not read (Chiefmate's `data/`, other projects' working copies, private folders) is refused, even inside a longer command line. A refused command was not run. Your git has no address to push to either.",
       "- Chiefmate's command line above (needs-you, plan, defect) talks to Chiefmate on this computer and works from the sandbox.",
-      // Codex's unelevated sandbox on Windows: libuv's named pipes are refused (EPERM), the process itself is not.
-      ...(process.platform === 'win32' ? ["- On Windows, the sandbox refuses the pipes a program opens to read the output of another one it starts: Node.js's child_process with its default stdio fails with EPERM, so do most test runners (`node --test`, `npm test`) and scripts that call git that way. That is the sandbox, not your change: don't spend time on it, nor change the project to get around it. Chiefmate runs the project's checks itself after the crew's steps, outside the sandbox; say in your report which ones you couldn't run."] : []),
+      ...(advice ? [`- ${advice} Chiefmate runs the configured checks again after the crew's steps.`] : []),
     ];
   }
   if (tool === 'grok') {
@@ -1711,7 +1712,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
-  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
+  const windows = tool === 'codex' ? codexWindowsSandbox(codexOwn?.configDir || undefined) : null;
+  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool, windows }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : tool === 'codex' ? codexTools(mcp, access, agent) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
@@ -1850,6 +1852,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // On Codex: its MCP servers as Codex takes them (their secrets out of its command line), its guard and its sandbox.
     codexServers: servers,
     guardFile,
+    windows,
     readOnly: tool === 'codex' && codexReadOnly(agent),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).

@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { codexAccount, codexEnv } from './accounts.mjs';
 import { GUARD_PROBE } from './codexguard.mjs';
+import { spawnBackground } from './background.mjs';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -356,6 +357,29 @@ function theCodexAccount() {
 
 /** Codex's folder: the Codex account's own (its "config_dir"), else CODEX_HOME, else ~/.codex. */
 export const codexHome = () => theCodexAccount()?.configDir || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+
+// Codex's dedicated Windows accounts can use pipes between their own processes. Never trigger initial provisioning
+// (administrator consent, local users and firewall rules) from a scheduled job. Only inspect the non-secret marker
+// in the active Codex home, never a user's settings or credentials.
+export function codexWindowsSandbox(home = codexHome(), platform = process.platform) {
+  if (platform !== 'win32') return null;
+  try {
+    const marker = JSON.parse(readFileSync(path.join(home, '.sandbox', 'setup_marker.json'), 'utf8'));
+    if (Number.isInteger(marker?.version) && marker.version > 0 && marker.online_username && marker.offline_username) return 'elevated';
+  } catch {
+    // No usable setup marker. Keep the restricted token.
+  }
+  return 'unelevated';
+}
+
+export function windowsToolAdvice(mode) {
+  if (!mode) return '';
+  const browser = 'For browser work prefer the project’s Playwright tools when available. Never launch a browser executable directly or retry with weaker protection. If blocked, report exactly which visual checks remain. A reconstruction is not a screenshot.';
+  const local = mode === 'elevated'
+    ? 'The Windows sandbox uses a dedicated account. Run the normal tests. For a local test page you can use installed Playwright headless with a fresh offline context and a short timeout.'
+    : 'The restricted Windows token blocks child process pipes. Skip shell launches of Playwright and Chromium, which can open error dialogs on the owner’s desktop.';
+  return `${local} If a Node test runner fails with EPERM, run one test file at a time with node --test --test-isolation=none where supported. Do not change the project to work around a sandbox error. ${browser}`;
+}
 
 /** The end of a text file, at most "bytes" of it, from its first whole line. */
 function fileTail(file, bytes) {
@@ -816,12 +840,12 @@ export async function guardWorks(rulesFile, env = process.env) {
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, windows = codexWindowsSandbox() }) {
   const common = [
     // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
     ...images.flatMap(file => ['-i', file]),
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
-    '-c', 'windows.sandbox="unelevated"',
+    ...(windows ? ['-c', windows === 'elevated' ? 'windows.sandbox="elevated"' : 'windows.sandbox="unelevated"'] : []),
     ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: 30 }] }])}`] : []),
     // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway
     ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']),
@@ -980,7 +1004,7 @@ export function runTool(tool, options) {
   // Grok, none of them).
   const servers = tool === 'codex' ? options.codexServers ?? null : null;
   const args = tool === 'codex'
-    ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly })
+    ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows })
     : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment({ ...env, ...(servers?.env ?? {}) }) : environment({ ...GROK_NO_COMPAT, ...env });
   let program;
@@ -989,7 +1013,7 @@ export function runTool(tool, options) {
   } catch (error) {
     return { promise: Promise.resolve({ ok: false, error: error.message, tokens: {}, turns: 0 }), cancel() {}, interrupt: () => false, pid: null, args };
   }
-  const child = spawn(program.command, [...program.prefix, ...args], { cwd: dir, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawnBackground(program.command, [...program.prefix, ...args], { cwd: dir, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const logStream = log ? createWriteStream(log, { flags: 'a' }) : null;
   const raw = log ? createWriteStream(`${log.replace(/\.jsonl$/, '')}.raw.jsonl`, { flags: 'a' }) : null;
   const write = event => logStream?.write(`${JSON.stringify(event)}\n`);
