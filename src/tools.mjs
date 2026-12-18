@@ -1,8 +1,8 @@
 // The tools a crew member's steps may run on: Claude Code (src/claude.mjs, the default), the Codex CLI and the Grok
 // CLI, each headless, in the run's working copy, with the same rules: the agent's and the project's instructions, the
 // time limit, the step's log, the refusal of anything that publishes and the final report. The tool is the member's
-// ("tool" in its settings) or the one chosen for a task (--tool). The manager, the team leads, the final review and the
-// projects marked "sensitive" always run on Claude Code.
+// ("tool" in its settings) or the one chosen for a task (--tool), or Codex for the crew of a project on the Codex account
+// (src/accounts.mjs). The manager, the team leads and the final review run on Claude Code.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, createWriteStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -72,15 +72,13 @@ export function parseTool(value) {
 }
 
 /**
- * The tool a step runs on: { tool, asked, until, reason, task }. The final review always on Claude Code; a project
- * marked "sensitive" always on Claude Code (reason "sensitive"); else the tool chosen for the task (task: true), if
- * any, else the member's own (agentTool).
+ * The tool a step runs on: { tool, asked, until, reason, task }. The final review always on Claude Code; else the tool
+ * chosen for the task (task: true), if any, else the member's own (agentTool).
  */
 export function chooseTool(config, agent, { finalReview = false, asked = null, project = null, date = new Date() } = {}) {
   if (finalReview) return { tool: 'claude', asked: 'claude', until: null, reason: null, task: false };
   const task = !!asked;
   const choice = agentTool(config, task ? { ...agent, tool: asked } : agent, date);
-  if (project?.sensitive === true && choice.tool !== 'claude') return { tool: 'claude', asked: choice.asked, until: null, reason: 'sensitive', task };
   return { ...choice, task };
 }
 
@@ -588,21 +586,66 @@ const GROK_NO_COMPAT = Object.fromEntries(['CLAUDE', 'CURSOR'].flatMap(v => ['HO
 
 // ---------- The command lines ----------
 
+// The levels Codex took before its catalog listed them model by model: no "max".
 const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
-// Codex has no "max": its highest level stands in (as it does for "none" its lowest).
-const CODEX_NEAREST = new Map([['max', 'xhigh'], ['none', 'minimal']]);
+// The levels in order, for the nearest one a model takes; one beyond them (Codex's "ultra") goes only to a model that takes it.
+const LEVEL_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+let catalogKept = { at: 0, home: null, models: null };
+
+/** The models of Codex's own catalog (models_cache.json in its folder, which Codex refreshes), or null; read at most once a minute. */
+function codexCatalog(home = codexHome()) {
+  if (catalogKept.home === home && Date.now() - catalogKept.at < 60_000) return catalogKept.models;
+  let models = null;
+  try {
+    models = JSON.parse(readFileSync(path.join(home, 'models_cache.json'), 'utf8')).models;
+  } catch {
+    // no catalog yet: the levels Codex took before
+  }
+  catalogKept = { at: Date.now(), home, models: Array.isArray(models) ? models : null };
+  return catalogKept.models;
+}
+
+/**
+ * The levels a Codex model takes, as Codex's catalog lists them: the model's own; with no model (Codex's default), the
+ * ones every model it lists takes; with no catalog, or a model it doesn't list, the ones Codex took before.
+ */
+export function codexLevels(model, catalog = codexCatalog()) {
+  const levels = m => (m?.supported_reasoning_levels ?? []).map(l => l?.effort ?? l).filter(l => typeof l === 'string');
+  if (!catalog?.length) return CODEX_EFFORTS;
+  if (model) {
+    const own = levels(catalog.find(m => m?.slug === model));
+    return own.length ? own : CODEX_EFFORTS;
+  }
+  const listed = catalog.filter(m => m?.visibility === 'list' && levels(m).length);
+  return listed.length ? levels(listed[0]).filter(l => listed.every(m => levels(m).includes(l))) : CODEX_EFFORTS;
+}
+
+/** The level among "levels" nearest to "effort" (the lower one on a tie), or null for a level of no known order. */
+function nearestLevel(effort, levels) {
+  if (levels.includes(effort)) return effort;
+  const at = LEVEL_ORDER.indexOf(effort);
+  if (at < 0) return null;
+  let best = null;
+  for (const level of LEVEL_ORDER.filter(l => levels.includes(l))) {
+    if (best === null || Math.abs(LEVEL_ORDER.indexOf(level) - at) < Math.abs(LEVEL_ORDER.indexOf(best) - at)) best = level;
+  }
+  return best;
+}
 // Grok refuses a level it doesn't know and the step dies at its start: the others go as the nearest one it takes.
 const GROK_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const GROK_NEAREST = new Map([['max', 'xhigh'], ['minimal', 'low'], ['none', 'low']]);
 /**
- * The effort a step's tool is given: the member's level (on Grok, the nearest one it takes), or null when that tool
- * doesn't take it (its own default).
+ * The effort a step's tool is given: the level asked (on Codex, the nearest one its model takes, codexLevels; on Grok,
+ * the nearest one it takes), or null when there is none (the tool's own default). catalog: Codex's (the tests give their own).
  */
-export function toolEffort(tool, effort) {
-  if (tool === 'grok') effort = GROK_NEAREST.get(effort) ?? effort;
-  if (tool === 'codex') effort = CODEX_NEAREST.get(effort) ?? effort;
-  const known = { codex: CODEX_EFFORTS, grok: GROK_EFFORTS }[tool];
-  return (known ? known.includes(effort) : !!effort) ? effort : null;
+export function toolEffort(tool, effort, model = null, catalog = undefined) {
+  if (!effort) return null;
+  if (tool === 'codex') return nearestLevel(effort, codexLevels(model, catalog === undefined ? codexCatalog() : catalog));
+  if (tool === 'grok') {
+    const level = GROK_NEAREST.get(effort) ?? effort;
+    return GROK_EFFORTS.includes(level) ? level : null;
+  }
+  return effort;
 }
 
 /**
@@ -616,7 +659,7 @@ export function codexStepArgs({ dir, model, effort, session }) {
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
     '-c', 'windows.sandbox="unelevated"',
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
-    ...(toolEffort('codex', effort) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort)}"`] : []),
+    ...(toolEffort('codex', effort, toolModel('codex', model)) ? ['-c', `model_reasoning_effort="${toolEffort('codex', effort, toolModel('codex', model))}"`] : []),
   ];
   return session?.resume ? ['exec', 'resume', ...common, session.id, '-'] : ['exec', ...common, '-C', dir, '-'];
 }

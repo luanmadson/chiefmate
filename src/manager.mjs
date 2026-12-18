@@ -208,7 +208,9 @@ export function codexLine(config, codex = codexAccount(config)) {
   const standby = codex.codex.standby
     ? ` ON STANDBY until ${owner} turns it on: until then move a project there only for a test or a need of the kind (account-use ${codex.id} --project <id> --test --why "<which test>"), and back once it is over; once on, as any account`
     : '';
-  return `- ${accountLabel(codex)} (the Codex account: the crew's steps of its projects run on Codex, within its plan; your conversation, your final reviews, the team leads, the live sessions of Claude Code and the projects marked sensitive never go there;${standby}): ${windowText(usage.five_hour, '5-hour window')}; ${windowText(usage.seven_day, 'plan week')}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}. Projects: ${projects.join(', ') || 'none'}.`;
+  // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
+  const windows = [usage.five_hour || !usage.seven_day ? windowText(usage.five_hour, '5-hour window') : null, windowText(usage.seven_day, 'plan week')].filter(Boolean).join('; ');
+  return `- ${accountLabel(codex)} (the Codex account: the crew's steps of its projects run on Codex, within its plan, and so do a crew step's chosen for Codex (--tool codex) in a project on another account; your conversation, your final reviews, the team leads and the live sessions of Claude Code stay on the Claude accounts; a step on Codex gets no network, no MCP server and no folder beyond its working copy yet, so a project whose work needs them stays on a Claude account;${standby}): ${windows}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}. Projects: ${projects.join(', ') || 'none'}.`;
 }
 
 /**

@@ -7,7 +7,7 @@
 // sessions open keep their account; the manager's answer going on, and its continuations, keep theirs (src/manager.mjs
 // reads its account once per answer). Refused: an account missing from the settings, signed out, held for who is
 // signed in to its folder (src/identity.mjs), or the one already in use. The Codex account (src/accounts.mjs) takes only
-// a project, never one marked "sensitive", and while on standby only for a test (--test, said in the reason).
+// a project, and while on standby only for a test (--test, said in the reason).
 import path from 'node:path';
 import { accountLabel, findAccount, listAccounts, managerAccount, openingAccount, projectAccount } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
@@ -67,7 +67,6 @@ export function switchAccount(to, target = {}, { why, by = 'manager', config = l
   if (account.api && what !== 'project') throw new Error(`${accountLabel(account)} is an API account: only a project's steps run on it, never your conversation nor live sessions (the plan's monthly API credit does not cover interactive use).`);
   if (account.codex) {
     if (what !== 'project') throw new Error(`${accountLabel(account)} is the Codex account: only a project's crew steps run on it, on Codex; your conversation and the live sessions of Claude Code stay on the Claude accounts.`);
-    if (config.projects?.[project]?.sensitive === true) throw new Error(`The project ${project} is marked sensitive: its work stays on Claude Code, never on the Codex account.`);
     if (account.codex.standby && !test) throw new Error(`${accountLabel(account)} is on standby until ${config.owner || 'the owner'} turns it on: until then a project goes there only for a test or a need of the kind, with --test (say which in --why), and comes back once it is over.`);
   }
   if (!String(to ?? '').trim()) throw new Error('Which account? node src/cli.mjs account-use <account> ... (the ids: node src/cli.mjs accounts)');

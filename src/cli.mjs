@@ -3134,9 +3134,11 @@ async function main() {
         const u = refreshCodexUsage(codex);
         const s = sessionNow(config, undefined, Date.now(), codex);
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === codex.id);
-        console.log(`${accountLabel(codex)}: the Codex account (only the crew's steps of its projects, on Codex), ${codex.configDir ? `its own folder, ${codex.configDir}` : "Codex's own folder (~/.codex)"}${codex.codex.standby ? `; ON STANDBY until ${config.owner || 'the owner'} turns it on (a project goes there only for a test: account-use ${codex.id} --project <id> --test)` : ''}`);
+        console.log(`${accountLabel(codex)}: the Codex account (the crew's steps of its projects, and those chosen for Codex in others), ${codex.configDir ? `its own folder, ${codex.configDir}` : "Codex's own folder (~/.codex)"}${codex.codex.standby ? `; ON STANDBY until ${config.owner || 'the owner'} turns it on (a project goes there only for a test: account-use ${codex.id} --project <id> --test)` : ''}`);
         console.log(`  signed in: ${(await signedIn('codex')) ? 'yes' : 'NO: sign it in with "codex login"'}${u.plan ? `; plan ${u.plan}` : ''}`);
-        console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}; measured ${u.updated ? formatDateTime(u.updated) : 'never'}`);
+        // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
+        const five = u.five_hour || !u.seven_day ? `5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; ` : '';
+        console.log(`  ${five}plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}; measured ${u.updated ? formatDateTime(u.updated) : 'never'}`);
         console.log(`  ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}; model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }

@@ -12,7 +12,7 @@ import { afterText, afterWaits } from './after.mjs';
 import { loadConfig } from './config.mjs';
 import { closeFront, frontLines, frontMark, frontsView, inFront, maxFronts, mayJoin, noteClosed, sweepFronts } from './fronts.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
+import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns, stepAccount } from './runs.mjs';
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
@@ -742,9 +742,9 @@ function tick() {
     // a wait recorded before accounts was made on the account of that time (legacyAccount)
     const legacy = legacyAccount(config).id;
     for (const run of waiting) {
-      const own = projectAccount(config, run.project);
-      // a project on the Codex account may wait for the Claude account its review runs on (stepAccount in src/runs.mjs)
-      const account = own.codex && run.limitWait?.account && run.limitWait.account !== own.id ? findAccount(config, run.limitWait.account) : own;
+      // the account its next step goes on (stepAccount in src/runs.mjs): the project's; the manager's for the review of a
+      // project on the Codex account; the Codex account for a crew step on Codex
+      const account = stepAccount(run, config, () => config).account;
       const usage = account.codex ? refreshCodexUsage(account) : readUsage(account);
       if (!limitWaitCleared(run, effectiveLimits(config, undefined, undefined, account), usage, account, legacy)) continue;
       Object.assign(run, { status: 'queued', notBefore: null, note: null });

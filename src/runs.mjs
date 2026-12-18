@@ -847,7 +847,8 @@ function endPass(run) {
  * settings the run started with when the file can't be read now. A step going on keeps the account and folder it
  * started with (step.account, step.configDir) until it ends. A project on the Codex account (src/accounts.mjs): its
  * crew's steps go on it (codexStep), the others (the manager's final review, the team lead's) on the manager's Claude
- * account; with no step given, the next one to run.
+ * account. In a project on a Claude account, a crew step on Codex (its task's tool or its member's, stepOnCodex) goes
+ * on the Codex account too, so the limits of the plan it uses hold it. With no step given, the next one to run.
  */
 export function stepAccount(run, config, load = loadConfig, step = undefined) {
   let latest = config;
@@ -858,15 +859,29 @@ export function stepAccount(run, config, load = loadConfig, step = undefined) {
   }
   const account = projectAccount(latest, run.project);
   const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
-  if (account.codex && !codexStep(next, latest.projects?.[run.project])) return { account: managerAccount(latest), config: latest };
-  return { account, config: latest };
+  if (account.codex) return { account: codexStep(next) ? account : managerAccount(latest), config: latest };
+  const codex = codexStep(next) && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
+  return { account: codex ?? account, config: latest };
 }
 
+/** Whether a step of a project on the Codex account runs on Codex: a crew member's, never the manager's (its final review) nor the team lead's. */
+export const codexStep = step => !!step && step.agent !== 'manager' && step.agent !== LEAD;
+
 /**
- * Whether a step of a project on the Codex account runs on Codex: a crew member's, never the manager's (its final
- * review) nor the team lead's, and never in a project marked "sensitive" (Claude Code only, src/tools.mjs).
+ * Whether a crew step goes on Codex: the tool it runs on, while it goes on or stays paused; else the one chosen for its
+ * task (askedTool), else its member's own in the settings; never while Codex is off in the settings.
  */
-export const codexStep = (step, project) => !!step && step.agent !== 'manager' && step.agent !== LEAD && project?.sensitive !== true;
+export function stepOnCodex(run, step, config) {
+  if (config?.tools?.codex?.enabled === false) return false;
+  const tool = (step.status === 'running' || step.paused) && step.tool ? step.tool : askedTool(run, step) ?? config?.agents?.[step.agent]?.tool ?? null;
+  return tool === 'codex';
+}
+
+/** The Claude account a step of a project goes on with Claude Code: its project's, the manager's for a project on the Codex account. */
+const claudeAccount = (config, projectId) => {
+  const own = projectAccount(config, projectId);
+  return own.codex ? managerAccount(config) : own;
+};
 
 /**
  * Whether a step goes on with work it already began (paused, or cut off after it ran) rather than starting afresh: such
@@ -1307,9 +1322,22 @@ const memoryKeeper = (config, run, step, finalReview) =>
 
 /**
  * The tool a step runs on (src/tools.mjs, chooseTool): the one chosen for its task, else the member's; the final review
- * and a project marked "sensitive" always on Claude Code. options: { asked (askedTool), project }.
+ * always on Claude Code. options: { asked (askedTool), project }.
  */
 export const stepTool = (config, agent, finalReview = false, options = {}) => chooseTool(config, agent ?? {}, { ...options, finalReview });
+
+/**
+ * The model and effort a step runs with on its tool ("agent" with its task's levels already in): on Claude Code, the
+ * member's, else the settings' model; on Codex, the Codex account's model when the member's is Claude's, and the level
+ * chosen for the task (levels: --effort, the team lead's plan), else the Codex account's, else the member's, as the
+ * nearest one the model takes (toolEffort in src/tools.mjs; catalog: Codex's, the tests give their own).
+ */
+export function stepLevels(tool, agent, { levels = {}, codex = null, config = {}, catalog = undefined } = {}) {
+  if (tool === 'claude') return { model: agent.model ?? config.default_model, effort: agent.effort };
+  const model = toolModel(tool, agent.model) ?? (tool === 'codex' ? codex?.codex.model : null) ?? null;
+  const asked = tool === 'codex' ? levels.effort ?? codex?.codex.effort ?? agent.effort : agent.effort;
+  return { model, effort: toolEffort(tool, asked, model, catalog) };
+}
 
 /** The tool chosen for a step's task (--tool): the step's own (a mission's step), else the run's; null: none. */
 export const askedTool = (run, step) => step?.toolAsked ?? run?.tool ?? null;
@@ -1576,8 +1604,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const visits = finalReview ? crewVisits(run) : null;
   // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
   const { account: given, config: latest } = stepAccount(run, config, undefined, step);
-  // On the Codex account (src/accounts.mjs), a crew member's step runs on Codex, whatever its own tool or its task's.
-  const choice = given.codex ? { tool: 'codex', asked: 'codex', until: null, reason: null, task: false } : stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
+  // On a project on the Codex account (src/accounts.mjs), a crew member's step runs on Codex, whatever its own tool or
+  // its task's.
+  const onCodexAccount = given.codex && projectAccount(latest, run.project).codex;
+  const choice = onCodexAccount ? { tool: 'codex', asked: 'codex', until: null, reason: null, task: false } : stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
   // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
   // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
@@ -1593,13 +1623,11 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
   const unsigned = !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
-  // A step that goes on with Claude Code (it began there before its project went to the Codex account) stays on a
-  // Claude account: the manager's.
-  const account = tool === 'claude' && given.codex ? managerAccount(latest) : given;
-  // On Codex, the Codex account's model and effort when the member's own are Claude's or a level Codex lacks.
+  // A step that goes on with Claude Code (it began there before its project went to the Codex account, or Codex isn't
+  // signed in for its task) stays on a Claude account: its project's, else the manager's.
+  const account = tool === 'claude' && given.codex ? claudeAccount(latest, run.project) : given;
   const codexOwn = tool === 'codex' ? codexAccount(latest) : null;
-  const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model) ?? codexOwn?.codex.model ?? null;
-  const effort = tool === 'claude' ? agent.effort : toolEffort(tool, agent.effort) ?? (codexOwn ? toolEffort('codex', codexOwn.codex.effort) : null);
+  const { model, effort } = stepLevels(tool, agent, { levels, codex: codexOwn, config });
   const manager = step.agent === 'manager';
   const cited = citedDocs(taskTexts(run, step), { config, projectId: run.project, project, manager, copy: dir });
   // The files of other projects it cites: their text, as on their main branch, in the prompt (never their folders).
@@ -1700,9 +1728,6 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   }
   if (['expired', 'off', 'unknown'].includes(choice.reason)) {
     logAction(l, { type: 'action', text: t('{tool} is not available to the crew now: this step runs on Claude Code', { tool: TOOL_NAMES[choice.asked] ?? choice.asked }) });
-  }
-  if (choice.reason === 'sensitive') {
-    logAction(l, { type: 'action', text: t('{tool} was chosen, but this project is marked sensitive: this step runs on Claude Code', { tool: TOOL_NAMES[choice.asked] ?? choice.asked }) });
   }
   if (unsigned) {
     logAction(l, { type: 'action', text: t('{tool} is not signed in on this computer: this step runs on Claude Code', { tool: TOOL_NAMES[choice.tool] }) });
