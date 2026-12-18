@@ -10,7 +10,7 @@ import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentSettings, agentsView, changeAgent } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen, pullRequestReview, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
-import { channels, channelsSummary, markChannelSeen, startMessageBoxes } from './messagebox.mjs';
+import { channels, channelsSummary, managerBoxCommand, markChannelSeen, startMessageBoxes } from './messagebox.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
@@ -40,7 +40,7 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
-import { activeManagerTurn } from './managercodex.mjs';
+import { activeManagerTurn, managerBoxAnswer } from './managercodex.mjs';
 import { changeManagerRecord } from './managerrecords.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
@@ -1271,8 +1271,17 @@ export function startServer() {
       let body = await readBody(req, url.pathname === '/api/open-pr' ? 800_000 : 200_000);
       // The Codex manager's local CLI only. A claimed role, an owner session or a remote request
       // does not stand in for the short-lived grant held by the running manager process.
+      if (url.pathname === '/api/manager/box') {
+        const answer = managerBoxAnswer(req.headers['x-chiefmate-box-turn']);
+        if (remote || !answer) return reply(res, 403, { error: 'request refused' });
+        return reply(res, 200, { result: await managerBoxCommand(body, answer) });
+      }
       if (url.pathname === '/api/manager/record') {
         if (remote || !activeManagerTurn(req.headers['x-chiefmate-manager-turn'])) return reply(res, 403, { error: 'request refused' });
+        // Session enumeration can initialize a directory, even when the CLI only reads costs.
+        if (body?.action === 'read-costs') return reply(res, 200, { result: projectCosts({
+          projects: loadConfig().projects, project: body.project, weeks: body.weeks, sessions: listSessions(),
+        }) });
         return reply(res, 200, { result: changeManagerRecord(body) });
       }
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.

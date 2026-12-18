@@ -26,13 +26,21 @@ async function fixture(t) {
   const env = {
     ...process.env, CHIEFMATE_SMOKE: '1', CHIEFMATE_TEST: '1', CHIEFMATE_DATA: data, CHIEFMATE_CODEX: program,
     CHIEFMATE_CLAUDE: path.join(folder, 'no-claude.exe'), CODEX_HOME: home, CHIEFMATE_MANAGER: '', CHIEFMATE_RUN: '',
-    CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER_TURN: '', CHIEFMATE_REMOTE_ACCESS: '',
+    CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER_TURN: '', CHIEFMATE_BOX_TURN: '', CHIEFMATE_REMOTE_ACCESS: '',
   };
   mkdirSync(home);
   mkdirSync(file('runs'), { recursive: true });
   mkdirSync(path.join(folder, 'config'));
   const config = { language: 'en', owner: 'Demo', quick_model: false, manager_account: 'cx',
     accounts: [{ id: 'cx', kind: 'codex', config_dir: home }], projects: { demo: { name: 'Demo' }, other: { name: 'Other', lead: true } } };
+  config.message_boxes = { demo: { name: 'Test box', projects: ['demo'], read: 'node inbox.mjs', send: 'node outbox.mjs', sound: 'off' } };
+  writeFileSync(path.join(folder, 'inbox.mjs'), "console.log('[]');");
+  writeFileSync(path.join(folder, 'outbox.mjs'), [
+    "import fs from 'node:fs';",
+    "if (process.env.CHIEFMATE_BOX_TURN || process.env.CHIEFMATE_MANAGER_TURN) process.exit(1);",
+    "fs.appendFileSync('calls.txt', process.env.CHIEFMATE_MESSAGE + '\\n');",
+    "if (process.env.CHIEFMATE_MESSAGE === 'Unknown') { console.error('private response'); process.exitCode = 1; }",
+  ].join('\n'));
   writeFileSync(path.join(folder, 'config/chiefmate.json'), JSON.stringify(config));
   writeFileSync(file('runs', 'r1.json'), JSON.stringify({ id: 'r1', project: 'demo', title: 'Review', status: 'running',
     steps: [{ agent: 'generalist', status: 'done' }], review: { agent: 'manager', status: 'running' } }));
@@ -43,6 +51,7 @@ async function fixture(t) {
     "if (process.argv[2] === 'login') process.exit(0);",
     "const file = name => path.join(process.env.CHIEFMATE_DATA, name);",
     "for await (const chunk of process.stdin) {}",
+    "fs.writeFileSync(file('box-turn'), process.env.CHIEFMATE_BOX_TURN ?? '', { mode: 0o600 });",
     "fs.writeFileSync(file('turn'), process.env.CHIEFMATE_MANAGER_TURN ?? '', { mode: 0o600 });",
     "for (let i = 0; i < 1200 && !fs.existsSync(file('finish')); i++) await new Promise(r => setTimeout(r, 100));",
     "console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fixture' }));",
@@ -97,7 +106,9 @@ test('only a live Codex manager can submit the supported record changes to the l
     assert.equal((await post('/api/manager', { message: 'Local test' }, owner)).status, 202);
     await wait(() => existsSync(file('turn')) && read(file('turn')).length > 0);
     const turn = read(file('turn'));
-    const manager = { CHIEFMATE_MANAGER: '1', CHIEFMATE_MANAGER_TURN: turn };
+    const boxTurn = read(file('box-turn'));
+    assert.ok(boxTurn && boxTurn !== turn);
+    const manager = { CHIEFMATE_MANAGER: '1', CHIEFMATE_MANAGER_TURN: turn, CHIEFMATE_BOX_TURN: boxTurn };
     const run = (...args) => cli(args, manager);
     assert.equal((await post(route, denied, { ...auth(turn), origin: 'https://example.org' })).status, 403);
     assert.equal((await post(route, denied, { ...auth(turn), 'x-chiefmate': '0' })).status, 403);
@@ -108,6 +119,48 @@ test('only a live Codex manager can submit the supported record changes to the l
       { action: 'add-decision', projects: ['demo', 'missing'], text: 'Unknown scope' },
       { action: 'run-lesson', run: '../config', text: 'Wrong run' }, { action: 'remove-lesson', key: 'ghost', project: 'demo', id: '1' },
     ]) assert.equal((await post(route, body, auth(turn))).status, 400, body.action);
+
+    const boxRoute = '/api/manager/box';
+    const send = { action: 'send', box: 'demo', text: 'Blocked' };
+    const boxAuth = { 'x-chiefmate-box-turn': boxTurn };
+    for (const headers of [{}, owner, auth(turn), { 'x-chiefmate-box-turn': turn }, { ...boxAuth, origin: 'https://example.org' }]) {
+      assert.equal((await post(boxRoute, send, headers)).status, 403);
+    }
+    assert.equal((await post(boxRoute, { ...send, command: 'arbitrary' }, boxAuth)).status, 400);
+    assert.equal((await post(boxRoute, { ...send, box: 'unknown' }, boxAuth)).status, 400);
+    assert.equal((await post(route, send, auth(turn))).status, 400);
+    assert.equal((await post(route, denied, auth(boxTurn))).status, 403);
+    assert.ok(!existsSync(path.join(folder, 'calls.txt')));
+    assert.match(run('message-box', 'send', 'demo', 'Example', '--pr', '53'), /Sent to Test box/);
+    assert.match(run('message-box', 'send', 'demo', 'Example', '--pr', '53'), /already sent/);
+    for (let i = 0; i < 2; i++) {
+      const failed = cli(['message-box', 'send', 'demo', 'Unknown'], manager, false);
+      assert.doesNotMatch(failed, /private response/);
+    }
+    assert.match(run('message-box', 'check', 'demo'), /No new message/);
+    const history = run('message-box', 'log', 'demo', '2');
+    assert.match(history, /Example[\s\S]+delivery unconfirmed[\s\S]+Unknown/);
+    assert.doesNotMatch(history + read(file('message-boxes.json')), /private response|outbox\.mjs/);
+    assert.equal(read(path.join(folder, 'calls.txt')), 'Example\nUnknown\n');
+    const add = ['costs', 'add', '--project', 'demo', '--name', 'Sample', '--amount', '12.34', '--currency', 'BRL', '--frequency', 'monthly', '--due', '2026-12-19'];
+    const expense = JSON.parse(run(...add));
+    assert.equal(expense.by, 'manager');
+    assert.equal(expense.minor, 1234);
+    const listed = () => JSON.parse(run('costs', '--project', 'demo')).projects[0].expenses;
+    assert.equal(listed()[0].id, expense.id);
+    const remove = { action: 'remove-expense', id: expense.id };
+    assert.equal((await post('/api/costs/expense', { action: 'remove', id: expense.id, by: 'manager' }, auth(turn))).status, 403);
+    assert.equal((await post(route, remove, boxAuth)).status, 403);
+    assert.equal((await post(route, { ...remove, id: '../bad' }, auth(turn))).status, 400);
+    assert.equal((await post(route, { ...remove, by: 'owner' }, auth(turn))).status, 400);
+    for (const role of [{ CHIEFMATE_RUN: 'r1' }, { CHIEFMATE_SESSION: 's' }]) {
+      cli(add, role, false);
+      cli(['costs', 'remove', expense.id], role, false);
+      cli(['message-box', 'send', 'demo', 'Blocked'], role, false);
+    }
+    assert.equal(listed().length, 1);
+    run('costs', 'remove', expense.id);
+    assert.deepEqual(listed(), []);
 
     assert.match(run('remind', '+1h', 'Check this', '--project', 'demo', '--quiet', '--plan', '42'), /#1 set/);
     assert.match(run('remind', 'move', '1', '+2h'), /#1 moved/);
@@ -141,6 +194,10 @@ test('only a live Codex manager can submit the supported record changes to the l
     writeFileSync(file('finish'), 'yes');
     await wait(async () => !(await state()).manager.responding);
     assert.equal((await post(route, denied, auth(turn))).status, 403);
+    assert.equal((await post(boxRoute, send, boxAuth)).status, 403);
+    assert.equal((await post(route, remove, auth(turn))).status, 403);
+    assert.match(cli(['message-box', 'send', 'demo', 'Expired'], manager, false), /request refused/);
+    assert.equal(read(path.join(folder, 'calls.txt')), 'Example\nUnknown\n');
     assert.match(cli(['remind', '+1h', 'Expired'], manager, false), /request refused/);
     assert.equal(json(file('manager/reminders.json')).length, 2);
   } finally {
@@ -174,7 +231,7 @@ test('a server that received a write but lost its reply never triggers a second 
   const calls = [];
   const server = http.createServer(async (req, res) => {
     for await (const chunk of req) {} // lose the reply only after receiving the entire request
-    calls.push({ path: req.url, grant: !!req.headers['x-chiefmate-manager-turn'], owner: !!req.headers['x-chiefmate-owner'] });
+    calls.push({ path: req.url, grant: !!req.headers['x-chiefmate-manager-turn'], box: !!req.headers['x-chiefmate-box-turn'], owner: !!req.headers['x-chiefmate-owner'] });
     res.destroy();
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -184,9 +241,13 @@ test('a server that received a write but lost its reply never triggers a second 
       await assert.rejects(promisify(execFile)(process.execPath, ['src/cli.mjs', ...args],
         { cwd: folder, env: manager, windowsHide: true, timeout: 15000 }), /fetch failed/);
     }
+    await assert.rejects(promisify(execFile)(process.execPath, ['src/cli.mjs', 'message-box', 'send', 'demo', 'No retry'],
+      { cwd: folder, env: { ...manager, CHIEFMATE_BOX_TURN: 'box' }, windowsHide: true, timeout: 15000 }), /Delivery unconfirmed/);
+    assert.ok(!existsSync(path.join(folder, 'calls.txt')));
     assert.deepEqual(calls, [
-      { path: '/api/manager/record', grant: true, owner: false },
-      { path: '/api/gap', grant: false, owner: false },
+      { path: '/api/manager/record', grant: true, box: false, owner: false },
+      { path: '/api/gap', grant: false, box: false, owner: false },
+      { path: '/api/manager/box', grant: false, box: true, owner: false },
     ]);
     assert.ok(!existsSync(file('manager/reminders.json')) && !existsSync(file('manager/gaps.json')));
   } finally {

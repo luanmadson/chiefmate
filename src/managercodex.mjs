@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from '
 import path from 'node:path';
 import { codexEnv } from './accounts.mjs';
 import { deniedCommands, deniedPaths } from './codexguard.mjs';
+import { boxesOf } from './messagebox.mjs';
 import { protectedFolders } from './owner.mjs';
 import { codexEnvironment, codexHome, codexWindowsSandbox, guardWorks, runTool, signedIn, toolAvailable, windowsToolAdvice } from './tools.mjs';
 import { DATA, ensureDir, ROOT, writeJson } from './util.mjs';
@@ -29,7 +30,7 @@ function readNotes(file) {
 }
 
 // The caller checks readiness before taking any messages out of the queue permanently.
-export async function prepareCodexManager(config, account, disallowed, { summary = false } = {}) {
+export async function prepareCodexManager(config, account, disallowed, { summary = false, answerId = randomUUID() } = {}) {
   if (!account?.codex || account.codex.standby || !toolAvailable(config, 'codex') || !(await signedIn('codex'))) {
     throw new Error(t('Codex is unavailable for the manager. Check its settings and sign-in.'));
   }
@@ -53,12 +54,14 @@ export async function prepareCodexManager(config, account, disallowed, { summary
       'Your working directory is private scratch space. The installation at ' + ROOT + ' is read-only.',
       'Where the instructions say node src/cli.mjs, use node "' + cli + '" with the same arguments.',
       'Use notes.md in this folder for data/manager/notes.md. Chiefmate saves those notes after the turn.',
-      'Use the CLI for reminders, decisions, project memory and agent lessons. Leave the underlying records to Chiefmate.',
+      'Use the CLI for reminders, decisions, project memory, agent lessons and recorded expenses. Leave the underlying records to Chiefmate.',
+      'Use only the Chiefmate message-box commands for external messages. If delivery is uncertain, check the log and ask the owner before sending again.',
       'Never publish directly, commit, start subagents or read credentials. Report any action the sandbox refuses.',
       windowsToolAdvice(windows),
     ].join('\n');
   return {
     dir: work, guardFile, windows, manager: true, readOnly: summary, instructions,
+    boxAnswer: !summary && boxesOf(config).length ? answerId : null,
     env: { ...codexEnv(account), CHIEFMATE_MANAGER: '1', CHIEFMATE_PORT: String(process.env.CHIEFMATE_PORT || config.port || 4747) },
     saveNotes() {
       if (summary) return;
@@ -75,13 +78,19 @@ export async function prepareCodexManager(config, account, disallowed, { summary
 // A normal manager turn may ask its own local server to change records. Every child gets a different
 // random value, never the owner's key. A summary gets no grant, even when resuming the same thread.
 const activeTurns = new Set();
+// A record grant cannot invoke an external command. The box grant is separate and expires with the turn.
+// Only the non-secret id of the originating message stays the same across continuations of this answer.
+const boxTurns = new Map();
+export const managerBoxAnswer = value => boxTurns.get(value) ?? null;
 export const activeManagerTurn = value => typeof value === 'string' && activeTurns.has(value);
 
 export function runCodexManager(prepared, options) {
   const turn = prepared.readOnly ? null : randomUUID();
-  const env = { ...prepared.env, CHIEFMATE_MANAGER_TURN: turn ?? undefined };
+  const boxTurn = turn && prepared.boxAnswer ? randomUUID() : null;
+  const env = { ...prepared.env, CHIEFMATE_MANAGER_TURN: turn ?? undefined, CHIEFMATE_BOX_TURN: boxTurn ?? undefined };
   const run = runTool('codex', { ...options, ...prepared, env });
   if (turn) activeTurns.add(turn);
+  if (boxTurn) boxTurns.set(boxTurn, prepared.boxAnswer);
   const promise = run.promise.then(result => {
     // Only tool errors indicate a limit. A successful answer can quote the same words.
     if (!result.ok && !result.interrupted && !result.canceled &&
@@ -96,5 +105,8 @@ export function runCodexManager(prepared, options) {
     }
     return result;
   });
-  return { ...run, promise: promise.finally(() => activeTurns.delete(turn)) };
+  return { ...run, promise: promise.finally(() => {
+    activeTurns.delete(turn);
+    boxTurns.delete(boxTurn);
+  }) };
 }

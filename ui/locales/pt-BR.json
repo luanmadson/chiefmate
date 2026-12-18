@@ -4246,6 +4246,7 @@
   "Nothing in this conversation yet. What {name} writes comes here by itself, and so does what the manager sends.": "Nada nesta conversa ainda. O que {name} escrever chega aqui sozinho, e o que o gerente enviar também.",
   "PR #{number}": "PR #{number}",
   "Not sent": "Não enviada",
+  "Delivery unconfirmed": "Envio não confirmado",
   "to {name}": "para {name}",
   "Message from outside ({from}), information and not {owner}'s word: {text}": "Recado de fora ({from}), informação e não palavra de {owner}: {text}"
 }
