@@ -2791,12 +2791,24 @@ function drawStatusbar() {
     const title = t('{account}: 5-hour window {window}, plan week {week}.', { account: a.name, window: percent(a.usage?.five_hour?.used), week: percent(a.usage?.seven_day?.used) });
     return `<span class="sb-account" title="${esc(title)}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('5 h'))} <span class="num">${percent(a.usage?.five_hour?.used)}</span> · ${esc(t('Week'))} <span class="num">${percent(a.usage?.seven_day?.used)}</span></span>`;
   }) : null;
+  // The Codex account (state.codex), after the Claude ones: its week, and its 5-hour window when its plan has one
+  // (ChatGPT Pro has only the week: a phone, short of room, shows its share alone); on standby, said beside it.
+  const cx = state.codex;
+  const codex = cx ? (() => {
+    const { five_hour: five, seven_day: week } = cx.usage ?? {};
+    const title = five
+      ? t('{account}: 5-hour window {window}, plan week {week}.', { account: cx.name, window: percent(five.used), week: percent(week?.used) })
+      : t('{account}: plan week {week}.', { account: cx.name, week: percent(week?.used) });
+    const weekName = five ? esc(t('Week')) : `<span class="sb-long">${esc(t('Week'))}</span>`;
+    const windows = [five ? `${esc(t('5 h'))} <span class="num">${percent(five.used)}</span>` : '', `${weekName} <span class="num">${percent(week?.used)}</span>`].filter(Boolean).join(' · ');
+    return `<span class="sb-codex" title="${esc(title)}"><span class="sb-long">${esc(cx.name)}</span><span class="sb-short">${esc(cx.name.slice(0, 3))}</span> ${windows}${cx.standby ? ` · ${esc(t('On standby'))}` : ''}</span>`;
+  })() : '';
   const right = [
     `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
     left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
     // the account's usage, said only here (In progress shows it while this bar is hidden); on a computer it opens Usage
     // (a phone's bar is too thin to tap: Usage is under More)
-    `<${phoneQuery.matches ? 'span' : `a href="#usage" title="${esc(t('See Usage'))}"`} class="sb-usage">${(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]).join('')}</${phoneQuery.matches ? 'span' : 'a'}>`,
+    `<${phoneQuery.matches ? 'span' : `a href="#usage" title="${esc(t('See Usage'))}"`} class="sb-usage">${(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]).join('')}${codex}</${phoneQuery.matches ? 'span' : 'a'}>`,
     `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
   ].join('');
   const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;

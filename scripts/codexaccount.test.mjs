@@ -20,7 +20,7 @@ process.env.CODEX_HOME = path.join(process.env.CHIEFMATE_DATA, 'codex-home');
 mkdirSync(process.env.CODEX_HOME, { recursive: true });
 writeFileSync(path.join(process.env.CODEX_HOME, 'models_cache.json'), JSON.stringify({ models: CATALOG }));
 const { accountEnv, codexAccount, codexEnv, findAccount, listAccounts, managerAccount, openingAccount, ownAccount, projectAccount } = await import('../src/accounts.mjs');
-const { codexUsage, refreshCodexUsage } = await import('../src/codexaccount.mjs');
+const { codexStatus, codexUsage, refreshCodexUsage } = await import('../src/codexaccount.mjs');
 const { readUsage } = await import('../src/store.mjs');
 const { switchAccount } = await import('../src/switch.mjs');
 const { codexStep, stepAccount, stepLevels, stepOnCodex } = await import('../src/runs.mjs');
@@ -81,6 +81,24 @@ test("its usage: Codex's reading as an account's, kept only when newer", () => {
   assert.equal(refreshCodexUsage(codex, { read: () => null }).five_hour.used, 0.4);
   assert.equal(refreshCodexUsage(codex, { read: () => reading(0.6, '2026-12-17T13:00:00.000Z') }).five_hour.used, 0.6);
   assert.equal(readUsage(findAccount(settings(), 'max')).five_hour, undefined, "the Codex reading went to a Claude account's");
+});
+
+test("the status bar's Codex: its plan's windows as Codex last reported them, a renewed one expired, its standby", () => {
+  const codex = codexAccount(settings({ id: 'cx', standby: false }));
+  const pro = { plan: 'pro', updated: '2026-12-18T16:00:00.000Z', windows: [{ minutes: 10080, used: 0.01, resets: '2026-12-25T14:18:00.000Z' }] };
+  assert.deepEqual(codexStatus(codex, { read: () => pro, at: Date.parse('2026-12-18T17:00:00.000Z') }), {
+    id: 'cx', name: 'Codex', standby: false,
+    usage: { five_hour: null, seven_day: { used: 0.01, resets: '2026-12-25T14:18:00.000Z', status: 'allowed' }, updated: '2026-12-18T16:00:00.000Z' },
+  });
+  // past its renewal with no reading since: expired, not its old share
+  const later = codexStatus(codex, { read: () => null, at: Date.parse('2026-12-26T00:00:00.000Z') });
+  assert.equal(later.usage.seven_day.used, null);
+  assert.equal(later.usage.seven_day.expired, true);
+  const waiting = codexStatus(codexAccount(settings({ id: 'cy' })), { read: () => null });
+  assert.equal(waiting.standby, true);
+  assert.equal(waiting.usage.seven_day, null, 'a week with no reading');
+  assert.equal(codexStatus(null), null);
+  assert.equal(codexStatus(findAccount(settings(), 'max')), null, 'a Claude account shown as Codex');
 });
 
 test('the switch: on standby only for a test, once on as any account; only a project, a sensitive one too', () => {

@@ -896,7 +896,7 @@ Your Codex plan (ChatGPT's) can take a project's work too, as a third account be
 - **Its usage** is the plan's 5-hour window (when the plan has one: ChatGPT Pro has only the week) and week as Codex reports them in the sessions it writes there, kept in `data/accounts/<id>/usage.json` and read by the same rules as a Claude account's: the pause at `pause_at_5h_window`, `start_at_5h_window` and `pause_at_plan_week`, `max_parallel` (1 by default), the autopilot and the waits. It has no claude.ai page, window resets nor boost.
 - **Model and effort**: `model` is what its steps run with when the member's own is Claude's (Chiefmate starts Codex without your own Codex settings). `effort` comes before the member's on Codex; a task's own `--effort` before both. Each level goes as the nearest one the model takes, as Codex's own catalog lists them (`models_cache.json` in its folder).
 - **On standby** (`"standby": true`) until you turn it on: the manager moves a project there only for a test, `account-use codex --project <id> --test --why "<which test>"`, recorded as one; once on, as any account. Tasks may still choose Codex one by one (`--tool codex`).
-- **Where you see it**: `node src/cli.mjs accounts`, the manager's situation and Usage (Codex's plan).
+- **Where you see it**: `node src/cli.mjs accounts`, the manager's situation, Usage (Codex's plan) and the status bar, after the Claude accounts ("Codex Week 1%"; on a phone with several Claude accounts there's no room for it, so it shows only in Usage).
 
 ### Project costs
 
