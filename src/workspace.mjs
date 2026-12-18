@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.mjs';
+import { spawnBackground } from './background.mjs';
 import { clip, ensureDir, slug, WORKSPACES } from './util.mjs';
 
 /**
@@ -13,7 +14,8 @@ import { clip, ensureDir, slug, WORKSPACES } from './util.mjs';
 export function run(command, args, dir, { shell = false, maxMinutes = 20, signal } = {}) {
   return new Promise(resolve => {
     if (signal?.aborted) return resolve({ code: -1, output: '', stopped: 'aborted' });
-    const child = spawn(command, args, { cwd: dir, shell, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    const launch = shell ? spawnBackground : spawn;
+    const child = launch(command, args, { cwd: dir, shell, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     let output = '';
     let stopped = null;
     let grace = null;

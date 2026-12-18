@@ -265,6 +265,31 @@ test("a Codex session's git on Windows, GitHub's sign-in as git asks for it, the
   assert.deepEqual(sessions.codexTurnLevels({ accounts: [] }, {}), { model: null, effort: null });
 });
 
+test('Git and gh share one temporary sign-in per dedicated sandbox turn, with no token in the environment', () => {
+  const token = 'a-made-up-token';
+  const a = sessions.turnSignin('one', 'elevated', token);
+  const b = sessions.turnSignin('two', 'elevated', '');
+  try {
+    const env = sessions.codexGitEnvironment(a.file, {}, 'win32');
+    assert.equal(path.dirname(a.file), env.GH_CONFIG_DIR);
+    assert.equal(env.CHIEFMATE_GIT_SIGNIN, path.join(env.GH_CONFIG_DIR, 'hosts.yml'));
+    assert.equal(JSON.stringify(env).includes(token), false);
+    assert.equal(JSON.parse(readFileSync(a.file, 'utf8'))['github.com'].oauth_token, token);
+    assert.equal(readFileSync(path.join(env.GH_CONFIG_DIR, 'config.yml'), 'utf8').trim(), 'version: 1');
+    assert.notEqual(path.dirname(b.file), env.GH_CONFIG_DIR);
+    assert.equal(existsSync(b.file), false);
+    const ask = host => spawnSync(process.execPath, [env.GIT_ASKPASS, "Password for 'https://x@" + host + "': "], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.equal(ask('github.com').stdout.trim(), token);
+    assert.equal(ask('github.com.example.com').status, 1);
+    a.close();
+    assert.equal(existsSync(env.GH_CONFIG_DIR), false);
+    assert.equal(ask('github.com').status, 1);
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
 // ---------- The opening and the standing instructions ----------
 
 test("an opening that asks nothing ends saying so (defect: the agent answered with a question in the owner's words, then took it as the owner's)", () => {

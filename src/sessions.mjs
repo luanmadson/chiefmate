@@ -9,7 +9,7 @@
 // processes by its command line. Ending a session stops its processes and everything under it.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
 import { attachmentAccess, deleteImages, imageFiles, moveImages, takeImages, withImages } from './attachments.mjs';
 import { browserServers, isPlaywright, takeBrowser } from './browsers.mjs';
+import { spawnBackground } from './background.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
 import { accountEnv, accountHome, accountLabel, codexAccount, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
@@ -37,7 +38,7 @@ import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs'
 import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
-import { codexEnvironment, codexNotice, codexServers, codexStepArgs, guardWorks, signedIn, spawnable, toolCommand, where } from './tools.mjs';
+import { codexEnvironment, codexNotice, codexServers, codexStepArgs, codexWindowsSandbox, guardWorks, signedIn, spawnable, toolCommand, where, windowsToolAdvice } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
@@ -1545,9 +1546,10 @@ function explainPush(args, dir) {
  * servers ("servers", from codexServers) and model and effort (codexTurnLevels) as given. images: the owner's, with -i;
  * system: the instructions added to Codex's own on every turn (its developer instructions, appInstructions).
  */
-export function codexArgs(session, images = [], system = null, { servers = null, guardFile = null, writable = [], model = session.model ?? null, effort = null } = {}) {
+export function codexArgs(session, images = [], system = null, { servers = null, guardFile = null, writable = [], model = session.model ?? null, effort = null, windows = codexWindowsSandbox() } = {}) {
   const resume = !!session.toolSession && (session.turns ?? 0) > 0;
-  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, images, instructions: system });
+  const instructions = [system, windowsToolAdvice(windows)].filter(Boolean).join('\n\n');
+  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, images, instructions, windows });
 }
 
 // A Codex session's guard (src/codexguard.mjs): its rules, written afresh before each turn, the commands it refused,
@@ -1570,9 +1572,8 @@ export function codexGuardRules(config, session) {
 const ASKPASS = fileURLToPath(new URL('./codexaskpass.mjs', import.meta.url)).replaceAll('\\', '/');
 
 /**
- * Git's settings in a Codex session on Windows, where its sandbox starts neither Git's own shell (sh.exe: git runs its
- * credential helpers and its terminal prompt through it, "CreateFileMapping ... Win32 error 5") nor TLS through Windows
- * (schannel: "No credentials are available in the security package"): TLS through OpenSSL, no credential helper nor
+ * Git's settings in a Codex session on Windows. A restricted token can fail to start Git's own shell and a dedicated
+ * account has no access to the owner's credential manager. TLS through OpenSSL, no credential helper nor
  * terminal prompt, and GitHub's sign-in from codexaskpass.mjs, out of "signin" (gh's, taken before the turn:
  * takeSignin; none in the tests). Elsewhere, none. env: the environment they join, for its own GIT_CONFIG_COUNT.
  */
@@ -1584,18 +1585,37 @@ export function codexGitEnvironment(signin, env = {}, platform = process.platfor
     GIT_CONFIG_COUNT: String(from + pairs.length),
     ...Object.fromEntries(pairs.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${from + i}`, key], [`GIT_CONFIG_VALUE_${from + i}`, value]])),
     GIT_ASKPASS: ASKPASS, GIT_TERMINAL_PROMPT: '0', CHIEFMATE_GIT_SIGNIN: signin,
+    ...(path.basename(signin) === 'hosts.yml' ? { GH_CONFIG_DIR: path.dirname(signin) } : {}),
   };
 }
 
 /**
- * GitHub's sign-in for a Codex session's turn, in its file (signinFile): gh's ("gh auth token"), taken here, outside
- * Codex's sandbox, where nothing can start gh; none when gh has none. Never in the environment, which a command that
- * lists it would show.
+ * Git and gh share a single temporary sign-in on a dedicated Windows account. JSON is valid YAML. A v1 config
+ * prevents gh from trying to migrate the owner's account. Only the directory and file names go in the environment.
  */
-async function takeSignin(id) {
+export function turnSignin(id, windows, token) {
+  if (!validId(id)) throw new Error(t('Session not found.'));
   const file = signinFile(id);
   rmSync(file, { force: true });
-  if (process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST) return file;
+  if (windows !== 'elevated') {
+    if (token) writeFileSync(file, token, { mode: 0o600 });
+    return { file, close: () => rmSync(file, { force: true }) };
+  }
+  const dir = mkdtempSync(path.join(ensureDir(GUARDS), 'gh-'));
+  const hosts = path.join(dir, 'hosts.yml');
+  const close = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    writeFileSync(path.join(dir, 'config.yml'), 'version: 1\n');
+    if (token) writeFileSync(hosts, JSON.stringify({ 'github.com': { oauth_token: token, git_protocol: 'https' } }), { mode: 0o600 });
+    return { file: hosts, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+async function takeSignin(id, windows) {
+  if (process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST) return turnSignin(id, windows, '');
   const token = await new Promise(resolve => {
     try {
       execFile('gh', ['auth', 'token', '--hostname', 'github.com'], { encoding: 'utf8', windowsHide: true, timeout: 20_000 }, (error, stdout) => resolve(error ? '' : String(stdout).trim()));
@@ -1603,8 +1623,7 @@ async function takeSignin(id) {
       resolve('');
     }
   });
-  if (token) writeFileSync(file, token, { mode: 0o600 });
-  return file;
+  return turnSignin(id, windows, token);
 }
 
 /**
@@ -1672,19 +1691,20 @@ async function codexTurn(config, session, { prompt, images = [], mcp, log, onEve
   if (!(await guardWorks(rules, own))) {
     return { ok: false, error: t("Chiefmate's guard for Codex didn't answer as it should, so this turn didn't start: Codex never works here without it. Send your message again to try once more.") };
   }
-  const signin = await takeSignin(session.id);
+  const windows = codexWindowsSandbox(own.CODEX_HOME);
+  const signin = await takeSignin(session.id, windows);
   try {
     // stopped while the guard was tried or the sign-in taken
     if (turn.ending || turn.interrupted) return { ok: false, canceled: true, error: null };
-    const env = { ...own, ...codexGitEnvironment(signin, own) };
+    const env = { ...own, ...codexGitEnvironment(signin.file, own) };
     const before = sizeOf(refusalsFile(session.id));
-    const args = codexArgs(session, images, appInstructions(config, session, mcp, { standing: false }), { servers, guardFile: rules, writable: codexWritable(config, session), ...codexTurnLevels(config, session) });
+    const args = codexArgs(session, images, appInstructions(config, session, mcp, { standing: false }), { servers, guardFile: rules, writable: codexWritable(config, session), windows, ...codexTurnLevels(config, session) });
     const run = runCodex({ session, args, env, prompt, log, onEvent });
     Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
     const result = await run.promise;
     return { ...result, denials: refusalsSince(session.id, before) };
   } finally {
-    rmSync(signin, { force: true });
+    signin.close();
   }
 }
 
@@ -1729,7 +1749,7 @@ export function codexItem(event, dir) {
  */
 function runCodex({ session, args, env, prompt, log, onEvent }) {
   const tool = spawnable('codex');
-  const child = spawn(tool.command, [...tool.prefix, ...args], { cwd: session.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawnBackground(tool.command, [...tool.prefix, ...args], { cwd: session.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
   let failure = null;

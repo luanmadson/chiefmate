@@ -1,10 +1,9 @@
 #!/usr/bin/node
 // Git's sign-in for GitHub in a live session on Codex (codexGitEnvironment in src/sessions.mjs), run by git itself as
-// its GIT_ASKPASS, the question as its only argument. Git for Windows starts it with "node" (the first line above), not
-// through its own shell (sh.exe), which Codex's sandbox on Windows can't start; nor can a program started there start
-// another (gh), so Chiefmate takes gh's sign-in before the turn, outside the sandbox, and leaves it in a file named by
-// CHIEFMATE_GIT_SIGNIN: a token's user name and the token, for GitHub only.
+// its GIT_ASKPASS, the question as its only argument. The file for this turn is either a plain token or the same
+// JSON file that gh uses on the dedicated account. Return the sign-in for GitHub only.
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 const question = String(process.argv[2] ?? '');
 if (!/^(Username|Password) for 'https:\/\/([^@/']*@)?github\.com'/i.test(question)) process.exit(1);
@@ -13,8 +12,10 @@ if (/^Username/i.test(question)) {
   process.exit(0);
 }
 try {
-  const token = readFileSync(String(process.env.CHIEFMATE_GIT_SIGNIN ?? ''), 'utf8').trim();
-  if (!token) process.exit(1);
+  const file = String(process.env.CHIEFMATE_GIT_SIGNIN ?? '');
+  const raw = readFileSync(file, 'utf8').trim();
+  const token = path.basename(file) === 'hosts.yml' ? JSON.parse(raw)['github.com']?.oauth_token : raw;
+  if (typeof token !== 'string' || !token || /[\r\n]/.test(token)) process.exit(1);
   process.stdout.write(`${token}\n`);
 } catch {
   process.exit(1);

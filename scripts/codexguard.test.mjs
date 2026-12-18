@@ -5,7 +5,7 @@
 // their own data folder (CHIEFMATE_DATA when given, else a temporary one removed at the end).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -15,7 +15,7 @@ const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-codexguard-'));
 process.env.CHIEFMATE_TEST = '1';
 const { askedRule, deniedCommands, deniedPaths, guard, GUARD_PROBE, guardVerdict, PUBLISHING } = await import('../src/codexguard.mjs');
-const { codexEnvironment, codexServers, codexStepArgs, GROK_DENY, guardWorks, toml } = await import('../src/tools.mjs');
+const { codexEnvironment, codexServers, codexStepArgs, codexWindowsSandbox, GROK_DENY, guardWorks, toml } = await import('../src/tools.mjs');
 const { denyRules } = await import('../src/access.mjs');
 const { codexReadOnly, codexTools, shownArgs, shownServer } = await import('../src/runs.mjs');
 const { ASK_FIRST } = await import('../src/sessions.mjs');
@@ -30,6 +30,60 @@ const COPY = `${CHIEFMATE}/workspaces/site`;
 const rules = { paths: deniedPaths([...denyRules(`${CHIEFMATE}/data`), ...denyRules(`${CHIEFMATE}/workspaces/blog`), ...denyRules(`${CHIEFMATE}/secret.txt`, false)]), commands: [] };
 const call = (command, cwd = COPY) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
 const verdict = (command, cwd) => guardVerdict(call(command, cwd), rules, HOME);
+
+test('Windows refuses the direct headless launches seen in a task and a session, with no permission to release them', () => {
+  const live = { session: true, paths: [], asks: ASK_FIRST, allowed: ASK_FIRST };
+  for (const command of ['gh auth token', 'gh.exe auth status --show-token', 'cat $env:CHIEFMATE_GIT_SIGNIN', 'ls $env:GH_CONFIG_DIR']) {
+    assert.match(guardVerdict(call(command), live, HOME, 'win32'), /sign-in is private/);
+  }
+  assert.equal(guardVerdict(call('gh auth status'), live, HOME, 'win32'), null);
+  for (const command of [
+    'chrome-headless-shell.exe --dump-dom data:text/html,Test',
+    '& "C:\\Program Files\\Chromium\\chrome.exe" --headless --screenshot',
+    '$headless=(Get-ChildItem "$env:LOCALAPPDATA/ms-playwright/chromium_headless_shell-1255" -Recurse -Filter *.exe).FullName\n& $headless --disable-gpu --dump-dom data:text/html,Test',
+    '$headless="chrome-headless-shell.exe"; $flags=@("--single-process"); & $headless @flags',
+    'Start-Process -FilePath $browser -ArgumentList "--headless=new"',
+  ]) {
+    for (const policy of [rules, live]) assert.match(guardVerdict(call(command), policy, HOME, 'win32'), /direct browser launch/, command);
+    assert.equal(guardVerdict(call(command), rules, HOME, 'linux'), null);
+  }
+  for (const command of ['rg chrome-headless-shell.exe docs', 'Get-Process chrome-headless-shell', 'chrome.exe --version',
+    'python preview.py', 'node tests/render.cjs', 'Get-ChildItem C:/ms-playwright/chromium_headless_shell-1255']) {
+    assert.equal(guardVerdict(call(command), rules, HOME, 'win32'), null, command);
+  }
+});
+
+test('a dedicated Windows sandbox only with a setup marker in the chosen home, on start and resume', async () => {
+  const home = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'sandbox-'));
+  const marker = path.join(home, '.sandbox', 'setup_marker.json');
+  assert.equal(codexWindowsSandbox(home, 'win32'), 'unelevated');
+  mkdirSync(path.dirname(marker));
+  for (const text of ['{', '{}', '{"version":5,"online_username":"abc"}']) {
+    writeFileSync(marker, text);
+    assert.equal(codexWindowsSandbox(home, 'win32'), 'unelevated');
+  }
+  writeFileSync(marker, JSON.stringify({ version: 5, online_username: 'one', offline_username: 'two' }));
+  assert.equal(codexWindowsSandbox(home, 'win32'), 'elevated');
+  assert.equal(codexWindowsSandbox(home, 'linux'), null);
+  const { codexArgs } = await import('../src/sessions.mjs');
+  const { toolLines } = await import('../src/runs.mjs');
+  for (const windows of ['unelevated', 'elevated']) {
+    const options = { windows, guardFile: 'C:/g.json' };
+    const resumed = { resume: true, id: 'thread' };
+    const args = codexStepArgs({ ...options, dir: COPY, session: resumed });
+    const live = codexArgs({ cwd: COPY, turns: 1, toolSession: 'thread' }, [], 'Rules', { ...options, writable: [COPY + '/.git'] });
+    for (const a of [args, live]) {
+      assert.ok(a.includes('windows.sandbox="' + windows + '"'));
+      assert.ok(a.includes('sandbox_mode="workspace-write"') && a.includes('--ignore-user-config') && a.some(x => x.startsWith('hooks.PreToolUse=')));
+    }
+    assert.ok(args.some(x => x.includes('pushInsteadOf')) && !args.some(x => x.includes('writable_roots')));
+    assert.ok(live.some(x => x.includes('writable_roots')) && !live.some(x => x.includes('pushInsteadOf')));
+    for (const advice of [live.join(' '), toolLines('codex', windows).join(' ')]) {
+      assert.match(advice, /Never launch a browser executable directly/);
+      assert.match(advice, windows === 'elevated' ? /dedicated account/ : /restricted Windows token/);
+    }
+  }
+});
 
 test('the deny rules of a step, as the paths its guard keeps it from reading', () => {
   assert.deepEqual(rules.paths, [`${CHIEFMATE}/data`, `${CHIEFMATE}/workspaces/blog`, `${CHIEFMATE}/secret.txt`]);

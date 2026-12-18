@@ -17,6 +17,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { browserKind } from './defaultbrowser.mjs';
 import { allowedIn, commandParts, ruleCovers } from './ghrules.mjs';
 
 // The commands that publish (GROK_DENY's, src/tools.mjs): a program and its subcommand, or a word alone (a host).
@@ -98,13 +99,21 @@ function namedPaths(command, cwd, home) {
  * and cwd); rules: { paths, commands } from the step's rules file; a live session's: { session: true, owner, paths,
  * asks (the rules that wait for the owner's yes), allowed (those they gave), refusals }.
  */
-export function guardVerdict(call, rules, home = os.homedir()) {
+export function guardVerdict(call, rules, home = os.homedir(), platform = process.platform) {
   if (!rules || !Array.isArray(rules.paths)) return "Chiefmate's guard has no rules for this step, so it refuses every command.";
   const given = call?.tool_input?.command;
   const command = Array.isArray(given) ? given.join(' ') : given;
   // Codex gives the guard its shell commands only (matcher "Bash"): one with no command to read is refused too.
   if (typeof command !== 'string' || !command.trim()) return "Chiefmate's guard found no command to check in this call, so it refuses it.";
   if (command.trim() === GUARD_PROBE) return "Refused by Chiefmate's guard: it answers.";
+  if (rules.session && platform === 'win32' && (/\b(?:CHIEFMATE_GIT_SIGNIN|GH_CONFIG_DIR)\b/i.test(command)
+    || showToken.test(command) || (authStatus.test(command) && /--show-token\b/i.test(command)))) return SIGNIN_REFUSAL;
+  // A direct headless Chromium launch can crash on the owner's desktop, even with a blank page. Refuse recognizable
+  // launches, including the PowerShell form that first resolves the executable into a variable. Leave file searches,
+  // Playwright scripts and version checks alone. As with the other rules, this cannot see inside an arbitrary script.
+  if (platform === 'win32' && directBrowser(command)) {
+    return BROWSER_REFUSAL;
+  }
   if (rules.session) {
     const owner = rules.owner || 'the owner';
     const asks = (Array.isArray(rules.asks) ? rules.asks : []).map(String);
@@ -136,6 +145,26 @@ export function guardVerdict(call, rules, home = os.homedir()) {
   return null;
 }
 
+const BROWSER_REFUSAL = 'Chiefmate stopped a direct browser launch that can open Windows error dialogs. Use Playwright for a local preview if available. Do not retry the executable or change sandbox settings. Report any missing visual checks.';
+const SIGNIN_REFUSAL = 'The temporary GitHub sign-in is private. Use gh auth status without showing the token.';
+const showToken = commandRule(['gh', 'auth', 'token']);
+const authStatus = commandRule(['gh', 'auth', 'status']);
+const headlessProgram = /(?:^|[\\/])(?:chrome-headless-shell|headless_shell)(?:\.exe)?$/i;
+const browserFlags = /(?:^|[\s'"(,])--(?:headless|dump-dom|screenshot|remote-debugging-port|print-to-pdf|no-sandbox)(?:[=\s'"),]|$)/i;
+function directBrowser(command) {
+  return commandParts(command).some(part => {
+    const launch = part.replace(/^(?:&\s*|Start-Process\s+(?:-FilePath\s+)?)/i, '');
+    const match = launch.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))\s*(.*)$/);
+    if (!match) return false;
+    const program = match[1] || match[2] || match[3];
+    const args = match[4];
+    if (headlessProgram.test(program)) return !/^--(?:version|help)$/i.test(args);
+    if (['chromium', 'edge'].includes(browserKind(program))) return browserFlags.test(args);
+    return launch !== part && program.startsWith('$') &&
+      (browserFlags.test(args) || (/\b(?:chromium_headless_shell|chrome-headless-shell)\b/i.test(command) && /@\w+/.test(args)));
+  });
+}
+
 /** The hook itself: reads the call, says no on standard error with exit code 2, or lets it run (exit code 0). */
 export function guard(rulesFile, input, home = os.homedir()) {
   let rules = null;
@@ -150,7 +179,7 @@ export function guard(rulesFile, input, home = os.homedir()) {
   }
   const reason = guardVerdict(call, rules, home);
   // A live session's refusal, written down for Chiefmate to show the owner (src/sessions.mjs): never the probe's.
-  if (reason && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
+  if (reason && reason !== BROWSER_REFUSAL && reason !== SIGNIN_REFUSAL && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
     try {
       const given = call.tool_input.command;
       appendFileSync(rules.refusals, `${JSON.stringify({ id: call.tool_use_id ?? null, command: Array.isArray(given) ? given.join(' ') : String(given ?? ''), at: new Date().toISOString() })}\n`);
