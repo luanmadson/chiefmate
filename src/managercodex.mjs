@@ -53,6 +53,7 @@ export async function prepareCodexManager(config, account, disallowed, { summary
       'Your working directory is private scratch space. The installation at ' + ROOT + ' is read-only.',
       'Where the instructions say node src/cli.mjs, use node "' + cli + '" with the same arguments.',
       'Use notes.md in this folder for data/manager/notes.md. Chiefmate saves those notes after the turn.',
+      'Use the CLI for reminders, decisions, project memory and agent lessons. Leave the underlying records to Chiefmate.',
       'Never publish directly, commit, start subagents or read credentials. Report any action the sandbox refuses.',
       windowsToolAdvice(windows),
     ].join('\n');
@@ -71,8 +72,16 @@ export async function prepareCodexManager(config, account, disallowed, { summary
   };
 }
 
+// A normal manager turn may ask its own local server to change records. Every child gets a different
+// random value, never the owner's key. A summary gets no grant, even when resuming the same thread.
+const activeTurns = new Set();
+export const activeManagerTurn = value => typeof value === 'string' && activeTurns.has(value);
+
 export function runCodexManager(prepared, options) {
-  const run = runTool('codex', { ...options, ...prepared });
+  const turn = prepared.readOnly ? null : randomUUID();
+  const env = { ...prepared.env, CHIEFMATE_MANAGER_TURN: turn ?? undefined };
+  const run = runTool('codex', { ...options, ...prepared, env });
+  if (turn) activeTurns.add(turn);
   const promise = run.promise.then(result => {
     // Only tool errors indicate a limit. A successful answer can quote the same words.
     if (!result.ok && !result.interrupted && !result.canceled &&
@@ -87,5 +96,5 @@ export function runCodexManager(prepared, options) {
     }
     return result;
   });
-  return { ...run, promise };
+  return { ...run, promise: promise.finally(() => activeTurns.delete(turn)) };
 }

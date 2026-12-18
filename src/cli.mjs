@@ -45,11 +45,13 @@ const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.dura
 
 // The owner's terminal sends the owner's key (src/owner.mjs); an agent's command, never. timeout: how long a Chiefmate
 // that is stuck may take to answer (ms), else no limit.
-async function api(route, body, { timeout = 0 } = {}) {
+async function api(route, body, { timeout = 0, managerTurn = null } = {}) {
+  const auth = managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
   const r = await fetch(
-    `http://localhost:${port()}${route}`,
+    `http://${managerTurn ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
     {
-      ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...ownerHeaders() }, body: JSON.stringify(body) } : {}),
+      ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...auth }, body: JSON.stringify(body) } : {}),
+      ...(managerTurn ? { redirect: 'error' } : {}),
       ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
     },
   );
@@ -657,9 +659,25 @@ async function apiOr(route, body, local) {
   try {
     return await api(route, body);
   } catch (error) {
+    // A protected turn cannot write to the installation. Never replay a possibly completed write.
+    if (body && process.env.CHIEFMATE_MANAGER_TURN) throw error;
     if (error.cause?.code !== 'ECONNREFUSED' && !/fetch failed/.test(error.message)) throw error;
     return local();
   }
+}
+
+// Codex manager commands use the local server. The owner's terminal, Claude and the manager's
+// final review keep their normal local write path, including when the server is offline.
+async function writeRecord(body, review = null) {
+  const managerTurn = process.env.CHIEFMATE_MANAGER_TURN;
+  if (managerTurn) {
+    if (!process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) {
+      throw new Error('Only a manager conversation may write these records through the server.');
+    }
+    return (await api('/api/manager/record', body, { managerTurn })).result;
+  }
+  const { changeManagerRecord } = await import('./managerrecords.mjs');
+  return changeManagerRecord(body, { by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', review });
 }
 
 /**
@@ -1067,7 +1085,7 @@ async function planCommand() {
     case 'set': {
       if (!args[0]) throw new Error('Which item? node src/cli.mjs plan set <n> --status <s>');
       let item = await change({ action: 'set', id: args[0], ...fields(), by });
-      if (has('--archive') || has('--restore')) item = planning.archiveItem(args[0], has('--archive'));
+      if (has('--archive') || has('--restore')) item = await writeRecord({ action: has('--archive') ? 'archive-item' : 'unarchive-item', id: args[0] });
       show('Changed', item);
       return;
     }
@@ -1427,6 +1445,7 @@ async function agentsCommand() {
   if (action === 'lessons' || action === 'lesson') {
     const positional = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
     const runId = option('--run');
+    if (runId && (!/^[\w.-]+$/.test(runId) || runId.includes('..'))) throw new Error('Invalid run id.');
     const fromRun = runId ? readRun(runId) : null;
     if (runId && !fromRun) throw new Error(`Unknown run: ${runId}`);
     const where = project ?? fromRun?.project ?? null;
@@ -1437,7 +1456,7 @@ async function agentsCommand() {
       // Every crew member of the run, in its project: the owner's words on the whole work.
       const text = positional.slice(1).join(' ').trim();
       if (!text) throw new Error('Use: node src/cli.mjs agents lesson --run <id> "<the lesson>"');
-      const keys = agents.addRunLesson(config, fromRun, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
+      const keys = await writeRecord({ action: 'run-lesson', run: runId, text });
       console.log(keys.length ? `Lesson recorded in ${fromRun.project} for ${keys.join(', ')}.` : 'Nothing recorded: the run has no crew member, the lesson is already there, or the crew\'s memory is off.');
       return;
     }
@@ -1446,7 +1465,7 @@ async function agentsCommand() {
     if (action === 'lessons') {
       if (option('--remove')) {
         if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager or the owner removes a lesson.');
-        const gone = agents.removeAgentLesson(a.key, where, option('--remove'));
+        const gone = await writeRecord({ action: 'remove-lesson', project: where, key: a.key, id: option('--remove') });
         if (!gone) throw new Error(`${a.name} has no lesson #${option('--remove')} in ${where}.`);
         console.log(`Removed: ${gone}`);
         return;
@@ -1457,7 +1476,7 @@ async function agentsCommand() {
     }
     const text = positional.slice(2).join(' ').trim();
     if (!text) throw new Error('Use: node src/cli.mjs agents lesson <key> --project <id> "<the lesson>"');
-    const done = agents.addAgentLesson(a.key, where, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
+    const done = await writeRecord({ action: 'add-lesson', project: where, key: a.key, text });
     console.log(done.added ? `Lesson recorded for ${a.name} in ${where} (${done.chars} characters).` : 'That lesson is already there.');
     return;
   }
@@ -2015,7 +2034,6 @@ async function remindCommand() {
   const r = await import('./reminders.mjs');
   const args = words();
   const first = args[0];
-  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner';
   const writes = !!first && first !== 'list';
   if (writes && (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) {
     crewRefused("Only the manager sets reminders: say it in your report, or write to the manager (chat say).");
@@ -2026,12 +2044,12 @@ async function remindCommand() {
     return;
   }
   if (['done', 'cancel'].includes(first)) {
-    const x = r.closeReminder(args[1], { status: first === 'done' ? 'done' : 'canceled', note: option('--note'), by });
+    const x = await writeRecord({ action: first === 'done' ? 'finish-reminder' : 'cancel-reminder', id: args[1], note: option('--note') });
     console.log(`Reminder #${x.id} ${x.status}.`);
     return;
   }
   if (first === 'move') {
-    const x = r.moveReminder(args[1], args.slice(2).join(' '));
+    const x = await writeRecord({ action: 'move-reminder', id: args[1], when: args.slice(2).join(' ') });
     console.log(`Reminder #${x.id} moved: ${r.reminderLine(x)}`);
     return;
   }
@@ -2042,7 +2060,7 @@ async function remindCommand() {
   if (!text) throw new Error('Use: node src/cli.mjs remind <when> "<what>" [--project <id>] [--plan <n>] [--run <id>] [--quiet]');
   const project = option('--project');
   if (project && !loadConfig().projects?.[project]) throw new Error(`Unknown project: ${project}`);
-  const x = r.addReminder({ when, text, project, plan: option('--plan'), run: option('--run'), by, quiet: has('--quiet') });
+  const x = await writeRecord({ action: 'remind', when, text, project, plan: option('--plan'), run: option('--run'), quiet: has('--quiet') });
   console.log(`Reminder #${x.id} set: ${r.reminderLine(x)}`);
 }
 
@@ -2424,7 +2442,6 @@ async function main() {
       // The memory of a project with no team lead, kept by the manager (src/leads.mjs, addMemoryLine); a lead keeps its
       // project's own. Anyone reads it; the manager and the owner write it.
       const leads = await import('./leads.mjs');
-      const { projectLead } = await import('./config.mjs');
       const config = loadConfig();
       const [first, second, ...more] = words();
       const action = ['add', 'remove', 'show'].includes(first) ? first : 'show';
@@ -2438,15 +2455,14 @@ async function main() {
       // The manager's own final review of a run of the project writes it too, as the manager (leads.reviewKeepsMemory).
       const review = !process.env.CHIEFMATE_MANAGER && leads.reviewKeepsMemory(project, readRun);
       if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER && !review) crewRefused('Only the manager or the owner writes the project memory: say it in your report.');
-      const lead = projectLead(config, project);
-      if (lead) throw new Error(`${project} has a team lead (${lead.name ?? lead.id}), who keeps its memory: send it what to remember.`);
+      const reviewer = review ? process.env.CHIEFMATE_RUN : null;
       if (action === 'remove') {
-        const gone = leads.removeMemoryLine(project, more[0] ?? option('--line'), { by: review ? `manager, run ${process.env.CHIEFMATE_RUN}` : process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+        const gone = await writeRecord({ action: 'remove-memory', project, id: more[0] ?? option('--line') }, reviewer);
         if (!gone) throw new Error(`No line ${more[0] ?? ''} in the memory of ${project}: project-memory ${project} lists them.`);
         console.log(`Removed: ${gone}`);
         return;
       }
-      const r = leads.addMemoryLine(project, more.join(' '), { source: option('--source') ?? (review ? `run ${process.env.CHIEFMATE_RUN}` : process.env.CHIEFMATE_MANAGER ? null : 'owner') });
+      const r = await writeRecord({ action: 'add-memory', project, text: more.join(' '), source: option('--source') }, reviewer);
       console.log(r.added ? `Recorded in the memory of ${project} (${r.chars} characters); every step of it reads it.` : 'That is already in the memory.');
       return;
     }
@@ -2469,16 +2485,15 @@ async function main() {
         return;
       }
       if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) crewRefused('Only the manager or the owner writes the decisions here: a crew member records one in its memory block ("decision:").');
-      const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner';
       if (action === 'remove') {
-        const gone = memory.removeDecision(more[0], { by });
+        const gone = await writeRecord({ action: 'remove-decision', id: more[0] });
         if (!gone) throw new Error(`No decision ${more[0] ?? ''}: decisions lists them.`);
         console.log(`To the archive: ${gone}`);
         return;
       }
       if (!more.join(' ').trim()) throw new Error('Use: node src/cli.mjs decision add "<the decision, with the owner\'s words>" [--project <id>[,<id>...]] [--source "<where from>"]');
       const source = option('--source');
-      const r = memory.addDecision(more.join(' '), { project: projects.length ? projects : 'all', by: source ? `${by}, ${source}` : by });
+      const r = await writeRecord({ action: 'add-decision', projects, text: more.join(' '), source });
       console.log(r.added ? `Recorded for ${projects.join(', ') || 'every project'}: every crew member there reads it.` : 'That decision is already recorded.');
       return;
     }

@@ -40,6 +40,8 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
+import { activeManagerTurn } from './managercodex.mjs';
+import { changeManagerRecord } from './managerrecords.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
 import { linkByHand, markAccepted, matterSent, setWait } from './ongithub.mjs';
@@ -1267,6 +1269,12 @@ export function startServer() {
       if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
       if (url.pathname === '/api/returns/upload') return await uploadReturn(req, res, url, remote);
       let body = await readBody(req, url.pathname === '/api/open-pr' ? 800_000 : 200_000);
+      // The Codex manager's local CLI only. A claimed role, an owner session or a remote request
+      // does not stand in for the short-lived grant held by the running manager process.
+      if (url.pathname === '/api/manager/record') {
+        if (remote || !activeManagerTurn(req.headers['x-chiefmate-manager-turn'])) return reply(res, 403, { error: 'request refused' });
+        return reply(res, 200, { result: changeManagerRecord(body) });
+      }
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.
       if (!remote && ownerOnly(url.pathname, body) && !isOwner(req.headers)) {
         return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true });
