@@ -19,7 +19,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { browserKind } from './defaultbrowser.mjs';
 import { downloadCommand, downloadRequest } from './codexdownload.mjs';
-import { projectRead, readCommand } from './codexreads.mjs';
+import { projectRead, readCommand, remoteRead, remoteReadCommand } from './codexreads.mjs';
 import { allowedIn, commandParts, ruleCovers } from './ghrules.mjs';
 
 // The commands that publish (GROK_DENY's, src/tools.mjs): a program and its subcommand, or a word alone (a host).
@@ -148,8 +148,12 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
     const owner = rules.owner || 'the owner';
     const asks = (Array.isArray(rules.asks) ? rules.asks : []).map(String);
     const allowed = (Array.isArray(rules.allowed) ? rules.allowed : []).map(String);
-    const waiting = commandParts(actions).find(part => {
+    const parts = commandParts(actions);
+    const standalone = platform === 'win32' && remoteRead(given);
+    if (platform === 'win32' && !standalone && parts.some(remoteRead)) return SEPARATE_REMOTE_READ;
+    const waiting = parts.find(part => {
       const rule = askedRule(asks, part);
+      if (standalone && rule === 'Bash(git remote:*)') return false;
       return rule && !allowedIn(allowed, rule);
     });
     if (waiting) {
@@ -181,6 +185,7 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
 
 const BROWSER_REFUSAL = 'Chiefmate stopped a direct browser launch that can open Windows error dialogs. Use Playwright for a local preview if available. Do not retry the executable or change sandbox settings. Report any missing visual checks.';
 const SIGNIN_REFUSAL = 'The temporary GitHub sign-in is private. Use gh auth status without showing the token.';
+const SEPARATE_REMOTE_READ = 'Nothing ran. Use git remote -v or git remote get-url origin alone for a local read. Submit other operations separately under the normal permission rules.';
 const SCRIPT_REFUSAL = 'Chiefmate stopped a script that executes a fragment of another file as code. This pattern was involved in a Windows security alert. Do not run or recreate it. Report the blocked work for review.';
 
 // The PowerShell command in the security alert wrote Python that executed the beginning of
@@ -266,6 +271,8 @@ export function guard(rulesFile, input, home = os.homedir(), { reads = process.e
       : 'Shell commands are paused for this turn. Report what remains. Do not retry or switch shells.' };
   }
   if (!reason && platform === 'win32') {
+    const read = rules.session && remoteReadCommand(call.tool_input.command);
+    if (read) return { code: 0, reason: null, command: read };
     const download = downloadRequest(call.tool_input.command);
     if (download) return { code: 0, reason: null, command: downloadCommand(download) };
   }
@@ -279,7 +286,7 @@ export function guard(rulesFile, input, home = os.homedir(), { reads = process.e
     return { code: 2, reason: 'Chiefmate could not read this project on GitHub. Check its availability with the manager. The working copy was left alone.' };
   }
   // A live session's refusal, written down for Chiefmate to show the owner (src/sessions.mjs): never the probe's.
-  if (reason && reason !== BROWSER_REFUSAL && reason !== SIGNIN_REFUSAL && reason !== SCRIPT_REFUSAL && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
+  if (reason && ![BROWSER_REFUSAL, SIGNIN_REFUSAL, SCRIPT_REFUSAL, SEPARATE_REMOTE_READ].includes(reason) && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
     try {
       const given = call.tool_input.command;
       appendFileSync(rules.refusals, `${JSON.stringify({ id: call.tool_use_id ?? null, command: Array.isArray(given) ? given.join(' ') : String(given ?? ''), at: new Date().toISOString() })}\n`);

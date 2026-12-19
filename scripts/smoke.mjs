@@ -3086,9 +3086,9 @@ try {
     neutral(c, planning.planItem(c.id).run);
     // The autopilot's approval starts the item in such a project too.
     saveRun({ ...readRun(planning.planItem(c.id).run), status: 'done' });
-    planning.triageItem(d.id, { recommend: 'now' });
+    planning.triageItem(d.id, { recommend: 'now', level: 1 });
     const autopilot = await import(pathToFileURL(path.join(root, 'src', 'autopilot.mjs')).href);
-    await autopilot.autopilotApprove(d.id, { config: { ...config, autopilot: { enabled: true } }, usage: {} });
+    await autopilot.autopilotApprove(d.id, { config: { ...config, autopilot: { enabled: true, projects: [projectId] } }, usage: {} });
     expect(planning.planItem(d.id).status === 'queued' && planning.planItem(d.id).run, 'the autopilot approved an item that did not start beside a run that waits');
     expect(readRun(planning.planItem(d.id).run)?.instruction.startsWith(`Item #${d.id}, approved by the autopilot: `), "the autopilot's approval is not in the task");
     neutral(d, planning.planItem(d.id).run);
@@ -3156,13 +3156,13 @@ try {
     && nowOf({ ...base, autopilot: { enabled: true, week_pace: 'all' }, limits: { pause_at_plan_week: 0.9 } }, week(0.92, 3.5)).reason === 'limits', `the autopilot's "Now" line is wrong: ${JSON.stringify(nowOf(base))}`);
   // With the "idle" news off, only the items triaged "now" wait (approved ones start by themselves); the queue's limits
   // count only with a known reset ahead, as the queue reads them.
-  const newsOff = { ...base, manager_updates: false };
-  expect(nowOf(newsOff, {}, [], [{ id: 1, project: 'Auto', status: 'triaged', recommend: 'now', agent: 'someone' }]).reason === 'news_off'
+  const newsOff = { ...base, manager_updates: false, autopilot: { enabled: true, projects: ['Auto'] } };
+  expect(nowOf(newsOff, {}, [], [{ id: 1, project: 'Auto', status: 'triaged', recommend: 'now', agent: 'someone', level: 1, updated: 'a', triaged_at: 'a' }]).reason === 'news_off'
     && nowOf(newsOff, {}, [], [{ id: 2, project: 'Auto', status: 'approved' }]).state === 'ready'
     && nowOf({ ...base, limits: { pause_at_5h_window: 0.5 } }, { five_hour: { used: 0.6 } }).reason === 'nothing', `the autopilot's "Now" line blamed the news or the queue's limits wrongly`);
-  const config = { owner: 'Owner', projects: { Auto: {} }, autopilot: { enabled: true, daily_report: false } };
+  const config = { owner: 'Owner', projects: { Auto: {} }, autopilot: { enabled: true, daily_report: false, projects: ['Auto'] } };
   const item = planning.proposeItem({ project: 'Auto', title: 'Smoke autopilot item', agent: 'someone', by: 'manager' });
-  planning.triageItem(item.id, { recommend: 'now' });
+  planning.triageItem(item.id, { recommend: 'now', level: 1 });
   const idle = await autopilot.checkAutopilot({ config, usage: {}, runs: [] });
   expect(idle.woke.join() === 'Auto', `an empty queue with an item triaged "now" did not wake the manager: ${JSON.stringify(idle)}`);
   expect((await autopilot.checkAutopilot({ config, usage: {}, runs: [] })).woke.length === 0, 'the same empty queue woke the manager twice');
@@ -3172,10 +3172,10 @@ try {
   expect(newsMessage('Owner', [{ kind: 'idle', text: 'Empty', at: new Date().toISOString() }]).includes('plan approve <n> --autopilot'), 'the idle news does not tell the manager how to queue the next item');
   // A run that only waits (--after) is not the project's last one: once it ends, the manager is woken again.
   const { saveRun } = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
-  const waitConfig = { ...config, projects: { AutoWait: {} } };
+  const waitConfig = { ...config, projects: { AutoWait: {} }, autopilot: { ...config.autopilot, projects: ['AutoWait'] } };
   saveRun({ id: 'smoke-ap-awaited', kind: 'task', project: 'Other', title: 'Awaited', status: 'done', created: '2026-01-01T00:00:00.000Z', pullRequest: 'https://example.com/pull/1' });
   const waiting = { id: 'smoke-ap-waits', project: 'AutoWait', status: 'queued', after: ['smoke-ap-awaited'] };
-  planning.triageItem(planning.proposeItem({ project: 'AutoWait', title: 'Smoke autopilot beside a wait', agent: 'someone', by: 'manager' }).id, { recommend: 'now' });
+  planning.triageItem(planning.proposeItem({ project: 'AutoWait', title: 'Smoke autopilot beside a wait', agent: 'someone', by: 'manager' }).id, { recommend: 'now', level: 1 });
   const wake = async run => (await autopilot.checkAutopilot({ config: waitConfig, usage: {}, runs: [run] })).woke.join();
   expect(await wake(waiting) === 'AutoWait' && await wake(waiting) === '', 'a project with only a run that waits did not wake the manager once');
   expect(await wake({ ...waiting, status: 'done' }) === 'AutoWait', 'the manager was not woken again once the run that waited ended');

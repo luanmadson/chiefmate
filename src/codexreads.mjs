@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const NAME = /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i;
@@ -83,6 +83,47 @@ export function projectRead(command, project) {
 }
 
 const quote = value => "'" + value.replaceAll("'", "''") + "'";
+
+// Only literal, standalone local reads in a Windows app session. Run Git inside
+// the original sandbox. The host hook neither reads the checkout nor runs Git.
+export function remoteRead(command) {
+  if (typeof command !== 'string') return null;
+  const line = command.trim().replace(/[ \t]+/g, ' ');
+  if (line === 'git remote -v') return 'list';
+  if (line === 'git remote get-url origin') return 'origin';
+  return null;
+}
+
+export function remoteReadCommand(command) {
+  const kind = remoteRead(command);
+  return kind && 'node ' + quote(fileURLToPath(import.meta.url)) + ' ' + kind;
+}
+
+// Local URLs may contain a user, password, query string or private file path.
+// Return only plain GitHub repository addresses. Never relay Git diagnostics.
+export function remoteSummary(kind, exec = execFileSync) {
+  const args = kind === 'list' ? ['remote', '-v'] : kind === 'origin' ? ['remote', 'get-url', 'origin'] : null;
+  if (!args) throw new Error('Unknown local read.');
+  const raw = exec('git', args, { encoding: 'utf8', windowsHide: true, timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const url = value => /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(value)
+    && !/(?:github_pat_|gh[pousr]_)/i.test(value) ? value : '[address hidden]';
+  if (kind === 'origin') return url(raw.trim());
+  return raw.split(/\r?\n/).filter(Boolean).map(line => {
+    const match = /^(\S+)\s+(.+)\s+(\((?:fetch|push)\))$/.exec(line);
+    if (!match) return '[remote hidden]';
+    const name = ['origin', 'upstream'].includes(match[1]) ? match[1] : '[remote]';
+    return name + '\t' + url(match[2]) + ' ' + match[3];
+  }).join('\n');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  try {
+    console.log(remoteSummary(process.argv[2]));
+  } catch {
+    console.error('Could not read the local Git destination.');
+    process.exitCode = 1;
+  }
+}
 
 export function readCommand(command, rules, rulesFile, exec = execFileSync) {
   const { project, reads } = rules;

@@ -6647,10 +6647,10 @@ function autopilotWait(b) {
 function autopilotNowLine(n) {
   const going = n.running ? ' ' + t('Runs going on: {count}.', { count: n.running }) : '';
   if (n.state === 'working') return t('Now: working ({count} {count:run|runs} going on).', { count: n.running });
-  if (n.state === 'ready') return t('Now: ready; the next item "do now" goes on the queue as soon as a queue empties.');
+  if (n.state === 'ready') return t('Ready to queue eligible or approved tasks.');
   const why = n.reason === 'off' ? t('Now: stopped, because the autopilot is off.')
     : n.reason === 'limits' ? t('Now: stopped, because the queue pauses every run at {limit} of {window} (Limits, above), and it is at {used}.', { limit: percent(n.limit), used: percent(n.used), window: n.which === '5h' ? t('the 5-hour window') : t("the plan's week") })
-    : n.reason === 'nothing' ? t('Now: stopped, because no item is triaged "do now" or approved on the board.')
+    : n.reason === 'nothing' ? t('No eligible or approved tasks are waiting.')
     : n.reason === 'news_off' ? t('Now: stopped, because the "empty queue" news is off in manager_updates.')
     : n.reason === 'quiet' ? t('Now: stopped during the quiet hours ({hours}).', { hours: n.quiet })
     : t('Now: stopped, because {why}', { why: autopilotWait(n).replace(/^[^:]+:\s*/, '') });
@@ -6693,7 +6693,8 @@ function autopilotWho(by) {
 const AUTOPILOT_DEFAULTS = { enabled: false, week_pace: 1, stop_at_5h_window: 0.85, daily_report: '08:00' };
 const autopilotValue = (key, v) => {
   if (v === null || v === undefined) v = AUTOPILOT_DEFAULTS[key] ?? '';
-  if (key === 'enabled') return v ? t('on') : t('off');
+  if (key === 'enabled' || key === 'all_eligible') return v ? t('on') : t('off');
+  if (key === 'projects' || key === 'excluded_projects') return Array.isArray(v) && v.length ? v.map(id => projectName(id)).join(', ') : t('none');
   if (v === '' || v === false) return t('none');
   if (key === 'week_pace') return v === 'all' ? t('Spend all') : v === 0.9 ? t('Save usage') : v === 1 ? t('Normal') : percent(Number(v));
   if (key === 'stop_at_5h_window') return percent(Number(v));
@@ -6707,6 +6708,8 @@ const sessionValue = (key, v) => {
 };
 const changeValue = (key, v) => (['max_parallel', 'pause_at_5h_window', 'session_boost'].includes(key) ? sessionValue(key, v) : autopilotValue(key, v));
 const AUTOPILOT_KEYS = () => ({
+  projects: t('Projects for automatic level 1 tasks'),
+  all_eligible: t('All eligible projects'), excluded_projects: t('Exceptions'),
   enabled: t('switch'), week_pace: t('mode'), stop_at_5h_window: t('5-hour window'), quiet_hours: t('quiet hours'), daily_report: t('daily report'),
   max_parallel: t('runs at a time'), pause_at_5h_window: t('session pause'), session_boost: t('spend all until the renewal'),
 });
@@ -6717,13 +6720,41 @@ function autopilotItemState(status) {
   return planState(status);
 }
 
+function drawDelegationOptions(a, all) {
+  const checked = new Set(a.projects ?? []);
+  $('#autopilot-project-hint').textContent = all
+    ? t('Check only the exceptions. New eligible projects are included automatically.')
+    : t('Check each project to delegate. New projects stay out.');
+  $('#autopilot-projects').innerHTML = (a.eligible ?? []).map(id => {
+    const selected = all ? a.all_eligible && !checked.has(id) : !a.all_eligible && checked.has(id);
+    return `<label class="option"><input type="checkbox" name="delegated" value="${esc(id)}" ${selected ? 'checked' : ''}><span>${esc(projectName(id))}</span></label>`;
+  }).join('');
+}
+
+function delegationChoice(form) {
+  const list = new FormData(form).getAll('delegated');
+  return form.elements.scope.value === 'eligible' ? { all_eligible: true, excluded_projects: list } : { projects: list };
+}
+
+// While off, show exactly what the activation button will save, including edits
+// that have not been submitted. While on, show only the active delegation.
+function drawDelegationScope() {
+  const a = state.autopilot;
+  const choice = a.enabled ? a : delegationChoice($('#autopilot-form'));
+  const exceptions = a.enabled ? (a.eligible ?? []).filter(id => !a.projects.includes(id)) : choice.excluded_projects;
+  const scope = choice.all_eligible
+    ? exceptions.length ? t('All eligible projects except {list}', { list: exceptions.map(id => projectName(id)).join(', ') })
+      : t('All current and future eligible projects')
+    : choice.projects?.length ? t('Delegated projects: {list}', { list: choice.projects.map(id => projectName(id)).join(', ') })
+      : t('No projects delegated. Choose projects and save the list below.');
+  $('#autopilot-scope').textContent = a.enabled ? scope : t('When turned on: {scope}', { scope });
+}
+
 function drawAutopilot() {
   const a = state.autopilot;
   if (!a) return;
   const now = !a.enabled ? [t('Off'), 'neutral'] : a.now?.state === 'stopped' ? [t('On, waiting'), 'warn'] : a.now?.state === 'working' ? [t('On, working'), 'ok'] : [t('On, ready'), 'ok'];
-  const line = !a.enabled
-    ? t('Nothing goes on the queue without you. Approved items still start by themselves, one per project at a time.')
-    : t('When the queue of a project empties, the manager puts its next item triaged "do now" on the queue.');
+  const all = a.all_eligible || (!a.configured && !a.enabled);
   // its pace for the week and the 5-hour stop are set in Spending, above (drawSpending)
   const mode = AUTOPILOT_MODES().find(m => m[0] === a.mode);
   const modeHtml = `<p class="hint">${esc(t('Its pace for the week: {mode} (Spending, above).', { mode: mode ? mode[1] : t('Custom') }))}${a.window_stop > a.stop_at_5h_window ? ` ${esc(t('With the session spending all, it stops at {limit} of the 5-hour window, not {own}.', { limit: percent(a.window_stop), own: percent(a.stop_at_5h_window) }))}` : ''}</p>`;
@@ -6742,10 +6773,11 @@ function drawAutopilot() {
   const html = `<div class="label">${esc(t('Autopilot'))}</div>
     <div class="autopilot-head">
       ${stateHtml(now)}
-      <button type="button" class="button ${a.enabled ? 'secondary' : ''} small" data-autopilot="${a.enabled ? 'off' : 'on'}">${esc(a.enabled ? t('Turn off') : t('Turn on'))}</button>
+      <button type="button" class="button ${a.enabled ? 'secondary' : ''} small" data-autopilot="${a.enabled ? 'off' : 'on'}">${esc(a.enabled ? t('Turn off') : t('Turn on for level 1 tasks'))}</button>
     </div>
     <p class="autopilot-now">${esc(a.now ? autopilotNowLine(a.now) : '')}</p>
-    <p class="hint">${esc(line)}</p>
+    <p class="hint" id="autopilot-scope"></p>
+    <p class="hint">${esc(t('Only low-risk tasks reviewed for immediate work qualify. Sensitive projects and Chiefmate stay out. Approval to start does not grant permission to publish.'))}</p>
     ${a.enabled && !a.idle_news ? `<p class="hint state-warn">${esc(t('The "empty queue" news is off in manager_updates: the manager is never woken, so only the items you approved start.'))}</p>` : ''}
     ${modeHtml}
     <div class="label autopilot-today-label">${esc(t('Today'))}</div>
@@ -6757,7 +6789,7 @@ function drawAutopilot() {
   draw('#autopilot', html, html);
   // the form follows the settings (changed here, on the command line or by hand) unless it is being edited
   const form = $('#autopilot-form');
-  const settings = JSON.stringify([a.stop_at_5h_window, a.quiet_hours, a.daily_report]);
+  const settings = JSON.stringify([a.stop_at_5h_window, a.quiet_hours, a.daily_report, a.eligible, a.projects, all, a.configured]);
   if (!form.contains(document.activeElement) && form.dataset.filled !== settings) {
     const [from = '', to = ''] = a.quiet_hours ? a.quiet_hours.split('-').map(x => x.trim().padStart(5, '0')) : [];
     form.window.value = Math.round(a.stop_at_5h_window * 100);
@@ -6765,10 +6797,17 @@ function drawAutopilot() {
     form.quietFrom.value = from;
     form.quietTo.value = to;
     form.report.value = a.daily_report ? a.daily_report.padStart(5, '0') : '';
+    form.elements.scope.value = all ? 'eligible' : 'selected';
+    drawDelegationOptions(a, all);
     form.dataset.filled = settings;
   }
+  drawDelegationScope();
 }
 
+$('#autopilot-form').elements.scope.addEventListener('change', event => {
+  drawDelegationOptions(state.autopilot, event.target.value === 'eligible');
+});
+$('#autopilot-form').addEventListener('change', drawDelegationScope);
 $('#autopilot-form').window.addEventListener('input', event => (event.target.form.windowOut.value = `${event.target.value}%`));
 $('#autopilot-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -6778,12 +6817,13 @@ $('#autopilot-form').addEventListener('submit', async event => {
   if (!from !== !to) return toast(t('Fill in both quiet hours, or leave both empty.'));
   try {
     await api('/api/autopilot', {
+      ...delegationChoice(form),
       stop_at_5h_window: Number(form.window.value) / 100,
       quiet_hours: from ? `${from}-${to}` : 'off',
       daily_report: form.report.value || 'off',
     });
     delete form.dataset.filled;
-    toast(t("Autopilot's limits saved."));
+    toast(t('Autopilot projects and limits saved.'));
     refresh();
   } catch (error) {
     toast(error.message);
@@ -11040,7 +11080,8 @@ document.addEventListener('click', async event => {
       return;
     } else if (target.dataset.autopilot) {
       const on = target.dataset.autopilot === 'on';
-      doneUndo(await api('/api/autopilot', { enabled: on }), on ? t('Autopilot on') : t('Autopilot off'), on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
+      const choice = on ? delegationChoice($('#autopilot-form')) : {};
+      doneUndo(await api('/api/autopilot', { enabled: on, ...choice }), on ? t('Autopilot on') : t('Autopilot off'), on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
     } else if (target.dataset.autopilotMode) {
       await setAutopilotMode(target.dataset.autopilotMode);
     } else if (target.dataset.accountAssist) {

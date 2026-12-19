@@ -208,7 +208,7 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 per project at a time, the others wait in order), "later" leaves it for
                                                 the future, "discard" sets it aside with a reason (plan restore <n> brings
                                                 it back)
-  node src/cli.mjs plan approve <n> --autopilot for the manager, with the autopilot on: puts an item triaged "now" on
+  node src/cli.mjs plan approve <n> --autopilot for the manager, with the autopilot on: puts a delegated level 1 item triaged "now" on
                                                 the queue of a project whose queue is empty, within the autopilot's limits
   node src/cli.mjs plan order <n> <n> ...       puts these items first in the owner's order, in this order
   node src/cli.mjs radar [list] [--status <s>] [--all]
@@ -645,7 +645,7 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 mid-turn: a step going on, the answer going on and open sessions keep theirs
   node src/cli.mjs autopilot [on|off] [--mode save|normal|all] [--week-pace 1.2|all] [--window-5h 0.85]
                            [--quiet 23:00-07:00|off] [--report 08:00|off] [--session save|normal|all]
-                                                the autopilot: when a project's queue empties, the manager puts its next
+                                                the autopilot: in delegated projects only, the manager queues the next level 1
                                                 item triaged "now" on the queue, within these limits (mode: the week's
                                                 pace, ending it at 90%, 100% or with no pace; --week-pace: any share,
                                                 above 1 too); --session: the session's mode (1 run at a time with no

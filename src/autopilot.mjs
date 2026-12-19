@@ -11,7 +11,7 @@ import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, formatPercent, t } from './i18n.mjs';
 import { newsSettings, reportEvent } from './news.mjs';
 import { availableResets, current, weekPace } from './plan.mjs';
-import { byRank, CLOSED, decideItem, planItem, planItems, startApproved } from './planning.mjs';
+import { automaticItem, byRank, CLOSED, decideItem, delegableProject, planItem, planItems, projectDelegated, startApproved } from './planning.mjs';
 import { accountLabel, manyAccounts, projectAccount } from './accounts.mjs';
 import { creditHold } from './credit.mjs';
 import { listRuns, readState, readUsage, saveState } from './store.mjs';
@@ -138,6 +138,24 @@ export function blockReason(settings, usage = readUsage(), at = new Date()) {
 export function changeAutopilot(body, { config = loadConfig(), dryRun = false, by = 'owner', save = saveConfig } = {}) {
   const before = config.autopilot ?? {};
   const changes = { ...before };
+  if (body.projects !== undefined || body.all_eligible !== undefined || body.excluded_projects !== undefined) {
+    const general = body.all_eligible === true;
+    const list = general ? body.excluded_projects : body.projects;
+    if ((body.all_eligible !== undefined && typeof body.all_eligible !== 'boolean') ||
+        (general ? body.projects !== undefined : body.excluded_projects !== undefined) ||
+        !Array.isArray(list) || list.some(id => !delegableProject(config, id))) {
+      throw new Error(t('Choose only eligible projects for automatic level 1 tasks.'));
+    }
+    if (general) {
+      delete changes.projects;
+      changes.all_eligible = true;
+      changes.excluded_projects = [...new Set(list)].sort();
+    } else {
+      delete changes.all_eligible;
+      delete changes.excluded_projects;
+      changes.projects = [...new Set(list)].sort();
+    }
+  }
   if (body.enabled !== undefined) changes.enabled = body.enabled === true;
   if (body.mode !== undefined) {
     if (!Object.hasOwn(MODES, body.mode)) throw new Error(t('The spending mode is save, normal or all.'));
@@ -212,7 +230,7 @@ export function autopilotNow(settings, { config = loadConfig(), usage = readUsag
   const projects = Object.keys(config.projects ?? {});
   // approved items start by themselves; the ones triaged "now" need the manager, woken by the "idle" news
   const approved = items.some(i => open(i) && i.status === 'approved' && projects.includes(i.project));
-  if (!approved && !projects.some(p => candidates(p, items).length)) return { state: 'stopped', running, reason: 'nothing' };
+  if (!approved && !projects.some(p => candidates(p, items, config).length)) return { state: 'stopped', running, reason: 'nothing' };
   const news = newsSettings(config);
   if (!approved && !(news.enabled && news.events.has('idle'))) return { state: 'stopped', running, reason: 'news_off' };
   return { state: 'ready', running };
@@ -241,6 +259,10 @@ export function autopilotStatus(config = loadConfig(), usage = readUsage(), at =
   const reset = availableResets(config)[0];
   return {
     enabled: s.enabled,
+    eligible: Object.keys(config.projects ?? {}).filter(id => delegableProject(config, id)),
+    configured: ['all_eligible', 'excluded_projects', 'projects'].some(k => Object.hasOwn(config.autopilot ?? {}, k)),
+    all_eligible: config.autopilot?.all_eligible === true && Array.isArray(config.autopilot.excluded_projects),
+    projects: Object.keys(config.projects ?? {}).filter(id => projectDelegated(config, id)),
     mode: s.mode,
     week_pace: s.week_pace,
     stop_at_5h_window: s.stop_at_5h_window,
@@ -277,7 +299,8 @@ export function idleProjects(config = loadConfig(), runs = listRuns()) {
 
 const open = i => !i.archived && !CLOSED.includes(i.status);
 /** A project's items the autopilot may start: triaged "now" by the manager, with an agent, in the owner's order. */
-export const candidates = (project, items = planItems()) => items.filter(i => open(i) && i.project === project && i.status === 'triaged' && i.recommend === 'now' && i.agent).sort(byRank);
+export const candidates = (project, items = planItems(), config = loadConfig()) =>
+  items.filter(i => i.project === project && automaticItem(i, config)).sort(byRank);
 
 const short = i => `#${i.id} "${clip(i.title, 90)}" (for ${i.agent})`;
 
@@ -318,7 +341,7 @@ export async function checkAutopilot({ config = loadConfig(), usage = undefined,
         const account = projectAccount(config, project);
         const own = usage ?? readUsage(account);
         if (creditHold(account) || blockReason(manyAccounts(config) ? autopilotSettings(config, account) : settings, own, at)) continue;
-        const next = candidates(project, items);
+        const next = candidates(project, items, config);
         if (!next.length) continue;
         // a run that only waits (--after) is not the last one: its end must change the key and wake again
         const last = lastRunOf(runs, project);
@@ -369,7 +392,7 @@ export function autopilotAhead({ config = loadConfig(), at = new Date(), runs = 
   const busy = busyIn(runs);
   const ahead = [];
   for (const project of Object.keys(config.projects ?? {})) {
-    const next = busy.has(project) ? [] : candidates(project, items);
+    const next = busy.has(project) ? [] : candidates(project, items, config);
     if (!next.length || woken[project] === wakeKey(next, lastRunOf(runs, project))) continue;
     const account = projectAccount(config, project);
     const credit = creditHold(account);
@@ -438,18 +461,23 @@ function dailyReport(settings, a, at, config) {
  * The manager's approval through the autopilot ("plan approve <n> --autopilot"): only an item triaged "now", of a
  * project whose queue is empty, within the limits. The item is marked as decided by the autopilot.
  */
-export async function autopilotApprove(id, { config = loadConfig(), usage = undefined } = {}) {
+export async function autopilotApprove(id, { config: supplied, usage = undefined } = {}) {
+  const config = supplied ?? loadConfig();
   const item = planItem(id);
   // within the usage and the session of the item's project's own account (src/accounts.mjs)
   const account = projectAccount(config, item.project);
   const blocked = creditHold(account)?.note ?? blockReason(autopilotSettings(config, account), usage ?? readUsage(account));
   if (blocked) throw new Error(`The autopilot can't put an item on the queue now: ${blocked}.`);
   if (item.archived || item.status !== 'triaged' || item.recommend !== 'now') throw new Error(`Item #${item.id} is not triaged "now": the autopilot only starts those, the rest waits for the owner.`);
+  if (!automaticItem(item, config)) throw new Error(t('This task needs the owner or a fresh level 1 review.'));
   const hold = holdReason(item.project);
   if (['hibernated', 'retired'].includes(hold)) throw new Error(`${item.project} is ${hold}: the autopilot starts nothing there until it is reactivated.`);
   if (hold) throw new Error(`${item.project} is held by the owner's focus (paused, or out of the focus): the autopilot starts nothing there until it is free.`);
   if (!idleProjects(config).has(item.project)) throw new Error(`${item.project} has work queued or going on: the autopilot waits for its queue to empty.`);
-  const approved = await decideItem(item.id, 'approve', { by: 'autopilot', via: 'cli' });
+  const approved = await decideItem(item.id, 'approve', { by: 'autopilot', via: 'cli', autopilotConfig: supplied });
+  if (approved.decided_by !== 'autopilot' || !['approved', 'queued', 'in_progress'].includes(approved.status)) {
+    throw new Error(t('This task needs the owner or a fresh level 1 review.'));
+  }
   const state = readState();
   const a = (state.autopilot ??= { woken: {}, log: [], wakes: [] });
   a.log = [...(a.log ?? []), { at: now(), item: item.id, project: item.project, title: item.title, agent: item.agent }].slice(-MAX_LOG);
@@ -465,7 +493,7 @@ export function autopilotLine(config = loadConfig(), usage = readUsage()) {
   const blocked = blockReason(s, usage);
   const day = (readState().autopilot?.log ?? []).filter(e => Date.now() - Date.parse(e.at) < DAY);
   return [
-    `Autopilot: on. When a project's queue empties, you are woken ("idle") to put its next item triaged "now" on the queue (plan approve <n> --autopilot), while the 5-hour window is under ${formatPercent(s.window_stop)}${s.window_stop > s.stop_at_5h_window ? ` (its own ${formatPercent(s.stop_at_5h_window)} raised to the session's pause while the session spends all)` : ''} and ${s.week_pace == null ? 'the plan\'s week is not used up (mode "all": no week\'s pace)' : `the plan's week within the pace that ends it at ${formatPercent(s.week_pace)} (mode "${s.mode}")`}${s.quiet_hours ? `, outside the quiet hours ${s.quiet_hours.text}` : ''}${s.daily_report ? `; daily report at ${s.daily_report}` : ''}.`,
+    `Autopilot: on. Use the owner’s existing delegation for unchanged level 1 tasks. Respect exceptions and summarize what you handled without asking per project. When an eligible project's queue empties, you are woken ("idle") to put its next item triaged "now" on the queue (plan approve <n> --autopilot), while the 5-hour window is under ${formatPercent(s.window_stop)}${s.window_stop > s.stop_at_5h_window ? ` (its own ${formatPercent(s.stop_at_5h_window)} raised to the session's pause while the session spends all)` : ''} and ${s.week_pace == null ? 'the plan\'s week is not used up (mode "all": no week\'s pace)' : `the plan's week within the pace that ends it at ${formatPercent(s.week_pace)} (mode "${s.mode}")`}${s.quiet_hours ? `, outside the quiet hours ${s.quiet_hours.text}` : ''}${s.daily_report ? `; daily report at ${s.daily_report}` : ''}.`,
     news.enabled && news.events.has('idle') ? '' : 'The "idle" news is off in manager_updates, so it never wakes you.',
     blocked ? `Now it waits: ${blocked}.` : 'Now it may act.',
     `In the last day it queued: ${day.map(e => `#${e.item} ${e.project}: ${clip(e.title, 60)}`).join('; ') || 'nothing'}.`,

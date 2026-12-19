@@ -12,7 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
-import { archivedProjects } from './standing.mjs';
+import { archivedProjects, archivedState } from './standing.mjs';
 import { afterWaits, parseAfter } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
@@ -581,6 +581,8 @@ export function updateItem(id, fields, { by = null } = {}) {
   const item = findIn(board, id);
   applyFields(item, fields, by, board.items);
   item.updated = now();
+  // Even edits in the same millisecond invalidate an earlier automatic decision.
+  if (item.status === 'triaged' || (item.status === 'approved' && item.decided_by === 'autopilot')) item.triage_changed = true;
   saveBoard(board);
   if (item.status === 'approved') startApproved().catch(error => console.error('Planning:', error.message));
   return item;
@@ -698,7 +700,9 @@ export function triageItem(id, { priority, agent, recommend, note, risk, order, 
   if (recommend == null || recommend === '') throw new Error(`Recommend something: --recommend ${RECOMMENDATIONS.join('|')}.`);
   applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined, matter: matter ?? undefined, after: after ?? undefined }, null, board.items);
   if (!item.agent) throw new Error(`Say which agent would do item #${item.id}: --agent <member>.`);
-  Object.assign(item, { recommend: parseRecommendation(recommend), recommend_note: clip(note, 200) || item.recommend_note || '', recommend_risk: clip(risk, 200) || item.recommend_risk || '', triaged_at: now(), status: 'triaged', updated: now() });
+  const stamp = now();
+  delete item.triage_changed;
+  Object.assign(item, { recommend: parseRecommendation(recommend), recommend_note: clip(note, 200) || item.recommend_note || '', recommend_risk: clip(risk, 200) || item.recommend_risk || '', triaged_at: stamp, status: 'triaged', updated: stamp });
   placeAt(board, item, order != null && order !== '' ? order : item.rank ?? Number.MAX_SAFE_INTEGER);
   saveBoard(board);
   return item;
@@ -709,13 +713,14 @@ export function triageItem(id, { priority, agent, recommend, note, risk, order, 
  * "later" (future) or "discard" (with a reason; "restore" brings it back). by: who decided, the owner, the manager
  * (which discards proposals that make no sense or repeat another) or the autopilot (src/autopilot.mjs).
  */
-export async function decideItem(id, decision, { reason, by = 'owner', tool, model, effort, via = 'app', news = null, undoable = true, grace = 0 } = {}) {
+export async function decideItem(id, decision, { reason, by = 'owner', tool, model, effort, via = 'app', news = null, undoable = true, grace = 0, autopilotConfig } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
   if (item.archived) throw new Error(`Item #${item.id} is archived: restore it first.`);
   const stamp = now();
   const before = Object.fromEntries(UNDONE_FIELDS.map(k => [k, item[k] ?? null]));
   if (decision === 'approve') {
+    if (by === 'autopilot' && !automaticItem(item, autopilotConfig ?? loadConfig())) throw new Error(t('This task needs the owner or a fresh level 1 review.'));
     if (!TRIAGE_FROM.includes(item.status)) throw new Error(`Item #${item.id} is ${item.status}: there is nothing to approve.`);
     if (!item.agent) throw new Error(`Item #${item.id} has no agent to do it: the manager's triage sets one (plan triage ${item.id} --agent <member>).`);
     if (!loadConfig().projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings: its task can't be queued.`);
@@ -742,7 +747,7 @@ export async function decideItem(id, decision, { reason, by = 'owner', tool, mod
     answer: decision === 'discard' ? item.discard_reason : null, by, via, undo: undoable ? { item: item.id, before } : null, news,
   });
   if (decision === 'approve' && grace > 0) setTimeout(() => startApproved().catch(error => console.error('Planning:', error.message)), grace + 250).unref?.();
-  else if (decision === 'approve') await startApproved();
+  else if (decision === 'approve') await startApproved(by === 'autopilot' && autopilotConfig ? { id: item.id, config: autopilotConfig } : null);
   return { ...planItem(item.id), logged: logged.final ? null : logged.id };
 }
 
@@ -825,15 +830,44 @@ export function taskInstruction(item) {
   ].filter(Boolean).join('\n\n');
 }
 
+// Neither form of delegation includes sensitive projects or Chiefmate itself.
+export function delegableProject(config, project) {
+  return typeof project === 'string' && !!project && project.toLowerCase() !== 'chiefmate' &&
+    Object.hasOwn(config.projects ?? {}, project) && !!config.projects[project] && !config.projects[project].sensitive;
+}
+
+// Delegating all eligible projects is a separate, explicit owner choice. An
+// absent scope, conflicting settings or invalid exclusions never widen access.
+export function projectDelegated(config, project) {
+  const policy = config.autopilot;
+  if (!policy || !delegableProject(config, project)) return false;
+  if (policy.all_eligible === true) {
+    return policy.projects === undefined && Array.isArray(policy.excluded_projects) &&
+      policy.excluded_projects.every(id => typeof id === 'string' && id.trim()) &&
+      !policy.excluded_projects.includes(project);
+  }
+  return !policy.all_eligible && policy.excluded_projects === undefined &&
+    Array.isArray(policy.projects) && policy.projects.includes(project);
+}
+
+export function automaticItem(item, config, approved = false) {
+  const policy = config.autopilot;
+  const stamp = approved ? item.approved_at : item.triaged_at;
+  return policy?.enabled === true && projectDelegated(config, item.project) && !archivedState(config, item.project) &&
+    !item.archived && !item.run && !item.pr && !!item.agent && item.level === 1 &&
+    item.status === (approved ? 'approved' : 'triaged') && item.recommend === 'now' &&
+    !!stamp && item.updated === stamp && !item.triage_changed && (!approved || item.decided_by === 'autopilot');
+}
+
 let startChain = Promise.resolve();
 /**
  * Starts the approved items' tasks: in each project with no approved item queued or going on, the first approved one
  * in the owner's order becomes a task for its agent (with the manager's review), linked to the item. The rest wait.
  * An item whose run only waits for another's work (--after) doesn't hold the project's turn.
  */
-export function startApproved() {
+export function startApproved(scope = null) {
   // One at a time: two calls close together would otherwise start the same item twice.
-  const next = startChain.then(startNext);
+  const next = startChain.then(() => startNext(scope));
   startChain = next.catch(() => {});
   return next;
 }
@@ -844,7 +878,7 @@ export function startApproved() {
  */
 export const approvedBusy = (items, find = readRun) => new Set(items.filter(i => i.approved_at && ACTIVE.includes(i.status) && !(i.run && afterWaits(find(i.run), find).length)).map(i => i.project));
 
-async function startNext() {
+async function startNext(scope) {
   const config = loadConfig();
   const open = readBoard().items.filter(i => !i.archived);
   const busy = approvedBusy(open);
@@ -861,6 +895,19 @@ async function startNext() {
   const started = [];
   for (const item of next.values()) {
     try {
+      if (item.decided_by === 'autopilot') {
+        // The dynamic imports above can yield. Recheck the actual item and the
+        // owner's delegation just before creating work, including delayed starts.
+        const board = readBoard();
+        const current = findIn(board, item.id);
+        if (current.status !== 'approved' || current.decided_by !== 'autopilot' || current.run) continue;
+        if (!automaticItem(current, scope?.id === current.id ? scope.config : loadConfig(), true)) {
+          Object.assign(current, { status: 'triaged', updated: now(), approved_at: null, decided_by: null });
+          saveBoard(board);
+          continue;
+        }
+        if (current.approved_at !== item.approved_at || current.project !== item.project) continue;
+      }
       if (!config.projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings`);
       started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), title: item.title, review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null, area: item.area ?? null, after: item.after ?? null }));
     } catch (error) {

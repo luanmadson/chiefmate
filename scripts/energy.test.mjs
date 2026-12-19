@@ -216,10 +216,10 @@ test('energy saving: a run that waits for another run is not the next work', asy
   const dep = { id: 'energy-dep', project: 'site', title: 'Dep', status: 'done', pullRequest: 'u', steps: [] };
   const next = { id: 'energy-next', project: 'site', title: 'Next', status: 'queued', after: [dep.id], created: new Date(NIGHT).toISOString(), steps: [] };
   saveRun(dep);
-  const config = { projects: { site: { name: 'Site' } }, autopilot: { enabled: true, week_pace: 'all', quiet_hours: '' } };
+  const config = { projects: { site: { name: 'Site' } }, autopilot: { enabled: true, projects: ['site'], week_pace: 'all', quiet_hours: '' } };
   const q = queueAhead(config, [next]);
   assert.deepEqual([q.startable, q.later], [0, []]);
-  const item = { id: 8, project: 'site', status: 'triaged', recommend: 'now', agent: 'writer', title: 'Another item' };
+  const item = { id: 8, project: 'site', status: 'triaged', recommend: 'now', agent: 'writer', title: 'Another item', level: 1, triaged_at: 'a', updated: 'a' };
   const at = new Date(NIGHT);
   assert.deepEqual(autopilotAhead({ config, at, runs: [next], items: [item] }), [{ project: 'site', at: NIGHT }], 'a queue with only waiting runs is empty');
   const { autopilot: before } = readState();
@@ -251,8 +251,8 @@ test('energy saving: what counts as using the app from another device', () => {
 
 test("energy saving: the autopilot's next moves", () => {
   const at = new Date(clockAt(2));
-  const item = { id: 7, project: 'site', status: 'triaged', recommend: 'now', agent: 'writer', title: 'An item' };
-  const config = { projects: { site: { name: 'Site' } }, autopilot: { enabled: true, week_pace: 'all', quiet_hours: '23:00-07:00' } };
+  const item = { id: 7, project: 'site', status: 'triaged', recommend: 'now', agent: 'writer', title: 'An item', level: 1, triaged_at: 'a', updated: 'a' };
+  const config = { projects: { site: { name: 'Site' } }, autopilot: { enabled: true, projects: ['site'], week_pace: 'all', quiet_hours: '23:00-07:00' } };
   const ahead = (more = {}) => autopilotAhead({ config, at, runs: [], items: [item], ...more });
   assert.deepEqual(ahead(), [{ project: 'site', at: clockAt(7) }], 'the end of its quiet hours');
   assert.deepEqual(ahead({ config: { ...config, autopilot: { ...config.autopilot, quiet_hours: '' } } }), [{ project: 'site', at: at.getTime() }], 'it would wake the manager now');

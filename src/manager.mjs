@@ -1015,7 +1015,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo(),
     ? `\n\nFor the plan_proposed events: triage those proposals first (plan triage with --level 1|2|3, the approval level its card shows, or plan discard with a one-line reason for duplicates and what makes no sense). Their cards then show in "${t('Needs you')}" by themselves${summaries.length ? `, and ${owner} hears of them in the next summary` : `: tell ${owner} so in one line`}. Never approve for ${owner}, except through the autopilot.`
     : '';
   const idle = events.some(e => e.kind === 'idle')
-    ? `\n\nFor the idle events (the autopilot, which ${owner} turned on): for each project named, put on the queue the first item listed that still makes sense now (check the latest runs and what it depends on) with node src/cli.mjs plan approve <n> --autopilot. At most one per project; Chiefmate refuses it outside the autopilot's limits. Then say in one line what you queued and why, or why nothing.`
+    ? `\n\nFor the idle events (the autopilot, which ${owner} turned on): for each project named, queue only the first still eligible level 1 task in the delegated project (check its current scope, the latest runs and dependencies) with node src/cli.mjs plan approve <n> --autopilot. At most one per project; Chiefmate refuses it outside the autopilot's limits. Then say in one line what you queued and why, or why nothing.`
     : '';
   // An owner's merge that failed: Chiefmate queues the fix of a conflict itself; anything else is the owner's to do.
   const mergeFailed = events.some(e => e.kind === 'merge_failed')
