@@ -510,7 +510,7 @@ const MEMORY_RULES = [
 export function leadLines({ run, step, agents, memory, base, project = {}, owner = 'the owner', lang = 'en', inbox = [] }) {
   const lines = ['', '## Project memory (you keep it)', memoryText(memory)];
   const crew = Object.values(taskTakers(agents)).map(a => `- \`${a.id}\` (${a.name}${a.base && a.base !== a.id ? `, based on ${a.base}` : ''}; ${a.model ?? 'default model'}, effort ${a.effort ?? 'default'}): ${a.role ?? ''}`.trim());
-  const goal = run.instruction && run.kind === 'ask' ? 'the request' : "the run's goal";
+  const goal = run.instruction ? 'the request' : "the run's goal";
   if (step.role === 'review' && step.final) {
     const left = Math.max(0, MAX_ROUNDS - returnsUsed(run));
     const checks = (project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows';
@@ -539,7 +539,6 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       'The crew of this project:',
       ...(crew.length ? crew : ['- (nobody: escalate instead of sending the work back)']),
     );
-    if (run.kind === 'ask' && run.instruction) lines.push('', '## The request', run.instruction);
     // A mission's own final review (its settings' "review"): the lead reviewing in the manager's place follows it too.
     if (run.kind === 'mission' && run.review?.part) {
       lines.push(
@@ -573,7 +572,6 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       `You do the first review of the crew's work in this run; the manager does the final review, talks with the owner and reads your opinion. See what changed (\`git log --oneline origin/${base}..HEAD\` and the diffs), check each task against ${goal}, the reports and the project's rules, and run the project's checks if they are quick. ${SCRATCH_NOT_WORK} Don't fix anything yourself.`,
       'Your report is your opinion for the manager: each task, done or not and how well; the problems found, with the file and line; what the manager should check or fix; and your recommendation (approve, approve with caveats, or do not approve).',
     );
-    if (run.kind === 'ask' && run.instruction) lines.push('', '## The request', run.instruction);
   }
   lines.push(...inboxLines(inbox), '', ...MEMORY_RULES);
   return lines;
@@ -635,7 +633,6 @@ export function finalReviewLines(run, lead) {
   const plan = run.lead.plan;
   if (plan) {
     lines.push('', `## The team lead's plan (${lead?.name ?? LEAD})`);
-    if (run.instruction && run.kind === 'ask') lines.push(`Request: ${run.instruction}`);
     for (const [i, x] of plan.tasks.entries()) lines.push(`${i + 1}. ${x.agent}: ${x.part}`);
     if (plan.note) lines.push(`Note: ${plan.note}`);
     if (plan.dropped?.length) lines.push(`Dropped: ${plan.dropped.join('; ')}`);

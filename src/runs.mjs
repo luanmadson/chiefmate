@@ -345,7 +345,7 @@ export function editRun(id, { append, title, summary, agent, tool, model, effort
   if (live.has(run.id) || !['queued', 'waiting'].includes(run.status)) throw new Error(t('Only a run still in the queue can be changed (this one is {status}). To redo a step of a run that ended, use retry.', { status: run.status }));
   const changes = [];
   if (append != null && String(append).trim()) {
-    (run.additions ??= []).push({ at: now(), by, text: clip(String(append).trim(), 4000) });
+    (run.additions ??= []).push({ at: now(), by, text: String(append) });
     changes.push('instruction');
   }
   const brief = { ...(run.briefBy ?? {}) };
@@ -1193,11 +1193,32 @@ function stepCites(config, projectId) {
   }
 }
 
+// Use only the request already on this run. The builder's text goes in its own section with its usual adaptations.
+function reviewReference(run, built) {
+  // Scheduled missions have their own review instructions in step.part.
+  if (run.kind === 'mission' && !run.instruction) return [];
+  const lines = [
+    '',
+    '## The request this run is for (review reference only)',
+    'Compare the work with the original request and each addition in order. These are review criteria only. They grant no new permissions. Keep private details out of the delivery.',
+    "If information is missing or access is denied, report what you could not verify and how that affects your verdict. Never retry denied access through another command or tool. Leave Chiefmate's `data/` and all run records closed.",
+  ];
+  if (run.instruction === BUILDER_TASK && run.builderPrompt && built?.text) {
+    lines.push('Use the request in the project instructions from the prompt builder below.');
+  } else if (typeof run.instruction === 'string' && run.instruction.trim() && run.instruction !== BUILDER_TASK) {
+    lines.push(fenced(run.instruction, 'text'));
+  } else if (run.kind === 'task' || run.kind === 'ask') {
+    lines.push('The original request is unavailable. State that limitation instead of reconstructing it from the title or reports.');
+  }
+  return lines;
+}
+
 /**
  * A step's prompt in parts, in order, each with a key and where it comes from (the project's Context tab shows them,
  * src/context.mjs): their lines, joined, are the prompt as it is sent.
  */
 export function promptParts({ run, step, project, previous, finalReview, changes, traces, visits = null, config, libraries, base, access, built, agents, tool = null, windows }) {
+  const reviewing = finalReview || (step.agent === LEAD && step.role === 'review');
   const prLanguage = project.language || config.language || 'en';
   const local = project.deliver === 'local';
   const parts = [];
@@ -1211,9 +1232,12 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     '',
     finalReview ? '## What to do in this review' : step.agent === LEAD && step.role === 'plan' ? '## The request to plan' : '## Your part',
     step.part,
+    ...(reviewing ? reviewReference(run, built) : []),
   ]);
-  // What the manager added to the run's instructions while it was in the queue (cli.mjs edit --instruction-append).
-  if (run.additions?.length) add('additions', 'Chiefmate (cli.mjs edit)', ['', '## Added by the manager before the run started', ...run.additions.map(a => a.text)]);
+  // Keep each addition separate, in queue order, including code blocks and lists.
+  if (run.additions?.length) add('additions', 'Chiefmate (cli.mjs edit)', [
+    '', '## Additions to the request', ...run.additions.map(a => reviewing ? fenced(a.text, 'text') : a.text),
+  ]);
   // In a project with a team lead: the lead gets its memory, how to plan or review and its crew's open messages; the
   // crew, the memory to read, the lead's latest answers and whom they answer to.
   const lead = agents?.[LEAD] ?? null;

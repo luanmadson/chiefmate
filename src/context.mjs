@@ -119,7 +119,7 @@ function memberContext({ config, id, project, team, memberId, builder, libraries
   const step = kind === 'lead' ? leadReviewStep() : { agent: memberId, part: finalReview ? REVIEW_TASK : TASK, status: 'running' };
   // The lead's review as in a level 1 run: the final one when the project delegates it (src/leads.mjs).
   if (kind === 'lead') markReview({ project: id, level: 1, review: { status: 'pending' } }, step, config);
-  const run = { id: '(run id)', kind: 'task', project: id, title: RUN_TITLE, branch: runBranch(project, '(run id)', 'title'), instruction: null, steps: [step], lead: null };
+  const run = { id: '(run id)', kind: 'task', project: id, title: RUN_TITLE, branch: runBranch(project, '(run id)', 'title'), instruction: TASK, steps: [step], lead: null };
   const access = stepAccess({ config, projectId: id, project, libraries, manager: finalReview });
   const mcp = stepMcp(config, project, agent);
   const { tools, disallowed } = stepTools(agent, mcp, { denied: [] });
@@ -267,13 +267,24 @@ export function lineDiff(before, after) {
 }
 
 // The prompt's sections that belong to one run (its task, the reports before): never compared.
-const RUN_SECTIONS = /^(Your part|Resuming this step|What to do in this review|The request to plan|The request|The request this task is part of|What the previous steps did|Crew reports|Changed files|The team lead's plan|The team lead's opinion|The team lead's final reviews|The team lead's last review|The team lead sent the work back|The request this run is for|Open messages from your crew|The team lead's answers)\b/;
+const RUN_SECTIONS = /^(Your part|Resuming this step|What to do in this review|The request|Additions to the request|Added by the manager before the run started|What the previous steps did|Crew reports|Changed files|The team lead's plan|The team lead's opinion|The team lead's final reviews|The team lead's last review|The team lead sent the work back|Open messages from your crew|The team lead's answers)\b/;
 
 /** A prompt by its "## " sections, without the header (the run's title, date and branch) and the run's own sections. */
 function promptSections(prompt) {
   const sections = new Map();
   let current = null;
+  let reference = null;
   for (const line of String(prompt ?? '').split('\n')) {
+    // A heading quoted in the request or an addition belongs to that run, never to the project's instructions.
+    if (reference) {
+      if (line === reference) reference = null;
+      continue;
+    }
+    const fence = !current && line.match(/^(`{3,})text$/);
+    if (fence) {
+      reference = fence[1];
+      continue;
+    }
     const h = line.match(/^## (.+)$/);
     if (h) {
       let name = h[1].trim();

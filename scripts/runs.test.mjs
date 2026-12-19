@@ -25,7 +25,7 @@ after(() => {
   if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true, maxRetries: 5 });
 });
 
-test('scheduled Claude steps on a Codex project check the Claude limit and run with the right local tools', async t => {
+async function localCrew(t) {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-mission-tools-'));
   const repo = path.join(folder, 'repo');
   const home = path.join(folder, 'plan');
@@ -76,13 +76,18 @@ test('scheduled Claude steps on a Codex project check the Claude limit and run w
   const config = {
     quick_model: false, manager_account: 'cx', default_account: 'plan', limits: { pause_at_plan_week: 0.9 },
     accounts: [{ id: 'plan', config_dir: home }, { id: 'cx', kind: 'codex', config_dir: env.CODEX_HOME }],
-    projects: { private: { ...project, sensitive: true }, public: project },
+    projects: { private: { ...project, sensitive: true }, public: project, basic: { ...project, account: 'plan' } },
     missions: {
       report: { project: 'private', name: 'Report', description: 'Daily report', steps: [required] },
       collect: { project: 'public', name: 'Collect', description: 'Daily feed', steps: [required, { agent: 'writer', part: 'Summarize.' }], review: { agent: 'manager', part: 'Review.' } },
     },
   };
   saveConfig(config);
+  return { load, config, env };
+}
+
+test('scheduled Claude steps on a Codex project check the Claude limit and run with the right local tools', async t => {
+  const { load, config, env } = await localCrew(t);
   const { createRun, execute } = await load('runs');
   const { keepUsage, readRun } = await load('store');
   const { findAccount } = await load('accounts');
@@ -116,6 +121,67 @@ test('scheduled Claude steps on a Codex project check the Claude limit and run w
     assert.ok(!context.includes(env.SAMPLE_FEED));
     assert.match(context, /Tool: Claude Code/);
   }
+});
+
+test('a final review gets only its own full task and additions on both crew tools, with the data folder still denied', async t => {
+  const { load, config, env } = await localCrew(t);
+  const { createRun, editRun, execute } = await load('runs');
+  const { projectContext, readRecorded } = await load('context');
+  const { denyRules } = await load('access');
+  const foreign = 'Unrelated request kept in another run';
+  createRun({ kind: 'task', projectId: 'basic', agent: 'generalist', instruction: foreign, title: 'Other', summary: 'Other' });
+  for (const [projectId, tool] of [['basic', 'claude'], ['public', 'codex']]) {
+    const instruction = ['Review scope ' + projectId, 'x'.repeat(5000), '```md', '## Embedded heading', '```', 'Last requirement'].join('\n');
+    const first = 'Keep each line.\n  - Include the footer.\n' + 'y'.repeat(4100) + '\nLast addition line.';
+    const second = '## Another heading\nKeep the navigation.';
+    const run = createRun({ kind: 'task', projectId, agent: 'generalist', instruction, review: true, title: 'Generic', summary: 'Short' });
+    editRun(run.id, { append: first });
+    const queued = editRun(run.id, { append: second });
+    await execute(queued);
+    assert.equal(queued.status, 'done', queued.result);
+    assert.deepEqual([queued.steps[0].tool, queued.review.tool], [tool, 'claude']);
+    const recorded = name => readRecorded(readFileSync(path.join(env.CHIEFMATE_DATA, 'runs', run.id, name + '.context.md'), 'utf8'));
+    const review = recorded('02-manager');
+    for (const { prompt } of [recorded('01-generalist'), review]) {
+      for (const text of [instruction, first, second]) assert.equal(prompt.split(text).length, 2, 'missing, shortened or repeated text');
+      assert.ok(prompt.indexOf(instruction) < prompt.indexOf(first) && prompt.indexOf(first) < prompt.indexOf(second));
+      assert.ok(!prompt.includes(foreign));
+    }
+    assert.match(review.prompt, /## The request this run is for/);
+    assert.ok(review.prompt.includes('````text\n' + instruction + '\n````'));
+    assert.match(review.prompt, /another command or tool/);
+    assert.match(review.prompt, /report what you could not verify/);
+    for (const denied of denyRules(env.CHIEFMATE_DATA)) assert.ok(review.denied.includes(denied));
+    assert.deepEqual(review.addDirs, []);
+    const member = projectContext(config, projectId, { member: 'manager' }).members[0];
+    assert.equal(member.diff.run, run.id);
+    assert.doesNotMatch(JSON.stringify(member.diff), /Embedded heading|Another heading|Last addition line|Last requirement/);
+  }
+});
+
+test('review references distinguish the original request from plans, reports and missing information', async () => {
+  const { promptParts } = await import('../src/runs.mjs');
+  const lead = { agent: 'lead', role: 'review', part: 'Evaluate the task.', final: true };
+  const manager = { agent: 'manager', part: 'Review the result.' };
+  const review = (fields, step = manager, built = null) => promptParts({
+    run: { id: 'r', project: 'demo', kind: 'task', title: 'Title only', branch: 'feature', steps: [], ...fields },
+    step, finalReview: step === manager, project: { name: 'Demo' }, previous: [], changes: '', config: { projects: { demo: {} } },
+    libraries: [], base: 'main', access: {}, agents: { lead: { name: 'Lead' } }, built,
+  }).flatMap(p => p.lines).join('\n');
+  for (const step of [manager, lead, { ...lead, final: false }]) {
+    for (const kind of ['task', 'ask']) {
+      const text = review({ kind, instruction: 'Original scope', lead: { plan: { tasks: [] } } }, step);
+      assert.equal(text.split('Original scope').length, 2);
+      assert.match(text, /reference only/i);
+    }
+  }
+  assert.match(review({ instruction: null }), /original request is unavailable/);
+  assert.doesNotMatch(review({ kind: 'mission', instruction: null }), /original request is unavailable/);
+  const { writtenInstructions } = await import('../src/prompts.mjs');
+  const builder = review({ instruction: 'Do what the project instructions below (written in the prompt builder) ask.', builderPrompt: 'Written request' },
+    manager, writtenInstructions('Written request'));
+  assert.equal(builder.split('Written request').length, 2);
+  assert.doesNotMatch(builder, /Do what the project instructions below/);
 });
 
 const at = Date.parse('2026-12-08T03:00:00Z');

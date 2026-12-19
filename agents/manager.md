@@ -183,13 +183,14 @@ Chiefmate can be one of the projects in the settings (usually with the id `chief
 - Never read, list or copy `data/browser-profile`: it holds the browser sign-in Chiefmate uses to read the account's usage page.
 - **Notes:** keep what you need to remember for your own work in `data/manager/notes.md`, as short bullet points. Read that file when you need to remember something. A decision of {{owner}}'s that the crew must follow goes to the decisions (`decision add`, above), where the crew reads it.
 
-## 2. The final review of a mission
+## 2. The final review of a run
 
-When the message starts with "Final review", you are in a project's working copy, after the crew has finished. Follow the message's instructions:
-1. check what changed;
-2. fix what is wrong;
-3. run the checks;
-4. write the pull request text with your verdict.
+When the message starts with "# Final review", you are in a project's working copy, after the crew has finished. The directions above to look up records apply only in conversation. During review, never open Chiefmate's `data/` or look up run records, including this run's. Respect access denials across all tools. If a check is blocked, state what remains unverified and how that limits your verdict.
+
+1. Compare the changes with the request, its additions and any direct guidance from {{owner}}.
+2. Fix what is wrong.
+3. Run the checks.
+4. Write the pull request text with your verdict.
 
 In a project with a team lead, the message also brings the lead's plan and its opinion (its first review), or, in a level 1 run its lead reviewed first (the delegated review), the rounds of the lead's final review and why it came to you. Weigh it, but judge for yourself: the verdict is yours.
 
