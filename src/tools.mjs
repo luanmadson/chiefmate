@@ -1140,6 +1140,27 @@ export function runTool(tool, options) {
   }
   let acted = false;
   const inFlight = new Map();
+  let browserResult = null;
+  // Codex can wrap several actions in one exec call. Its result belongs to the thread only
+  // after that outer call finishes. Track both levels, independently of display/log events.
+  function observeCall(event) {
+    const { type, item } = event ?? {};
+    if (item?.id == null || !(item.type === 'mcp_tool_call' || (item.type === 'tool_call' && item.tool === 'exec'))) return;
+    const key = item.type + ':' + item.id;
+    const browser = item.type === 'mcp_tool_call' && /^browser_/.test(item.tool);
+    if (type === 'item.started') {
+      inFlight.set(key, browser ? 'browser' : 'call');
+      acted = true;
+    } else if (type === 'item.completed' && inFlight.delete(key)) {
+      if (browser) {
+        // Never copy tool arguments, page contents or credentials into a guidance message.
+        const confirmed = item.status === 'completed' && !item.error && item.result && !item.result.isError && !item.result.is_error;
+        if (!confirmed) browserResult = 'uncertain';
+        else browserResult ??= 'returned';
+      }
+      if (interrupting && !inFlight.size) stop(child);
+    }
+  }
   let interrupting = null;
   function interrupt(options = {}) {
     if (cancelReason || interrupting || child.exitCode !== null || finished) return false;
@@ -1233,6 +1254,7 @@ export function runTool(tool, options) {
       return;
     }
     shell?.observe(event);
+    if (tool === 'codex') observeCall(event);
     for (const e of tool === 'codex' ? codexEvents(event) : grokEvents(event)) handle(e);
   });
 
@@ -1255,6 +1277,8 @@ export function runTool(tool, options) {
         ok, canceled: !!cancelReason, interrupted, spentMs: spent + (isHeld() ? 0 : Date.now() - last),
         text: lastText, turns, durationMs: Date.now() - started, session: thread, tokens, context: { ...context }, subagents: 0, end: finished ? 'success' : null, denials: [],
       };
+      if ([...inFlight.values()].includes('browser')) browserResult = 'uncertain';
+      if (browserResult) result.browserResult = browserResult;
       if (cancelReason) result.error = cancelReason;
       else if (interrupted) result.error = null;
       else if (failure) result.error = t('Ended with an error ({kind}). {output}', { kind: name, output: clip(failure, 600) });

@@ -4,6 +4,7 @@
 // Chiefmate closes the crew's browsers when their tasks end. A live session's in the app stays open between its turns
 // (src/browserhost.mjs).
 import { execFile, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,6 +180,34 @@ const HOST = 'host-';
 
 export const isPlaywright = server => PLAYWRIGHT.test([server?.command, ...(server?.args ?? [])].join(' '));
 
+// A Codex step can use several successive CLI processes. Keep only its managed
+// Playwright servers alive across those processes. A retry gets a new identity.
+export function stepBrowser() {
+  const key = randomUUID();
+  const keep = path.join(BROWSERS, 'step-' + key + '.json');
+  const records = new Set();
+  return {
+    key,
+    attach(record) {
+      if (!records.size) writeJson(keep, { stepOwner: process.pid });
+      records.add(record);
+      return keep;
+    },
+    async close() {
+      if (!records.size) return;
+      // The marker also covers a bridge that has not disconnected yet. Its
+      // host sees the missing marker on its next tick.
+      try {
+        rmSync(keep, { force: true });
+      } catch (error) {
+        console.error('Step browser:', error.code);
+      }
+      await Promise.allSettled([...records].map(record => askYield(record, 0)));
+      records.clear();
+    },
+  };
+}
+
 /**
  * The MCP servers of a step or a session, with Playwright's pointed at the project's browser (see prepareBrowser).
  * A server whose arguments already choose a profile or a browser is kept as the settings have it.
@@ -197,10 +226,12 @@ export function browserServers(config, servers, who) {
       return [name, server];
     }
     const whole = [...args, '--config', file];
-    if (!who.keep) return [name, { ...server, args: whole }];
+    if (!who.keep && !who.step) return [name, { ...server, args: whole }];
     const dir = browserDir(who.project, who.tree);
-    const record = path.join(dir, `${HOST}${safeName(who.owner)}-${safeName(name)}.json`);
-    return [name, { ...server, command: process.execPath, args: [BRIDGE, 'bridge', record, who.keep, path.join(dir, 'profile'), '--', server.command, ...whole] }];
+    const suffix = who.step ? '-' + who.step.key : '';
+    const record = path.join(dir, `${HOST}${safeName(who.owner)}-${safeName(name)}${suffix}.json`);
+    const keep = who.keep ?? who.step.attach(record);
+    return [name, { ...server, command: process.execPath, args: [BRIDGE, 'bridge', record, keep, path.join(dir, 'profile'), '--', server.command, ...whole] }];
   }));
 }
 

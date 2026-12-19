@@ -10,7 +10,7 @@ import { accountHome, codexAccount, codexEnv, knownHomes, managerClaudeAccount, 
 import { refreshCodexUsage } from './codexaccount.mjs';
 import { deniedCommands, deniedPaths, PUBLISHING } from './codexguard.mjs';
 import { documentedRevisions, readProject } from './codexreads.mjs';
-import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
+import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, stepBrowser, takeBrowser } from './browsers.mjs';
 import { addAgentLesson, agentKey, memoryOn } from './agents.mjs';
 import { applyMemory, memoryChangeWords, ownMemoryLines, readDecisions, takeMemoryBlock } from './memory.mjs';
 import { compactEnv, compactWindow, contextWindow, NETWORK_ERROR, runClaude, signInBeforeStep } from './claude.mjs';
@@ -1718,7 +1718,15 @@ async function refreshBase(run, step, dir, project, base, log, signal) {
   }
 }
 
-async function runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview = false }) {
+// Only a delivery status crosses the turn boundary. A completed tool call alone
+// cannot tell us whether the site applied a change.
+export function browserResumeLine(result) {
+  if (!result) return '';
+  const status = result === 'returned' ? 'The browser tool returned a result.' : 'A browser action has an uncertain result.';
+  return status + ' Check browser_tabs and the saved state on the site before continuing. Never repeat a submission on a blank tab or an uncertain result. If you cannot verify it, report the uncertainty and stop that action.';
+}
+
+async function runStep({ l, run, step, index, dir, project, config, agents, libraries, base, browser, finalReview = false }) {
   if (!agents[step.agent]) throw new Error(t('Unknown agent: {id}', { id: step.agent }));
   // The model and effort chosen for the task (--model, --effort, the team lead's plan), else the member's own. Its effort
   // is read again at each step: a change made from the app or the command line counts from the next step.
@@ -1777,7 +1785,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // the context's folders stay comparable.
   const browserFiles = browserOutput(run.id);
   if (!step.paused && !cutIn) dropBrowserOutput(run.id, { olderThan: 2 * 86_400_000 });
-  const mcpServers = browserServers(config, mcp.servers, { project: run.project, owner: `run:${run.id}`, task: run.title || run.id, output: browserFiles });
+  const mcpServers = browserServers(config, mcp.servers, { project: run.project, owner: `run:${run.id}`, task: run.title || run.id, output: browserFiles,
+    step: tool === 'codex' ? browser : null });
   let built = null;
   try {
     built = run.builderPrompt ? writtenInstructions(run.builderPrompt) : projectInstructions(config, project, run.modules ?? []);
@@ -2032,8 +2041,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   }
   let r;
   let pausedNow = false;
+  let previousBrowser = paused?.browserResult;
   l.talking = true;
   for (;;) {
+    if (previousBrowser) turn = browserResumeLine(previousBrowser) + '\n\n' + turn;
     const costStarted = now();
     // This attempt runs now: a later one knows it ran (src/resume.mjs) and, cut off, goes on in its session (cutIn).
     delete step.attempt.stopped;
@@ -2059,6 +2070,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // Canceled while the step was being prepared (or between two turns): stop the agent that just started.
     if (l.cancelRequest) proc.cancel(l.cancelRequest);
     r = await proc.promise;
+    previousBrowser = r.browserResult ?? previousBrowser;
     l.process = null;
     l.pid = null;
     // what the step took of the Codex account's plan, as Codex reported it in its session (src/codexaccount.mjs)
@@ -2144,6 +2156,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const stoppedPrograms = await stopPrograms();
     Object.assign(step, { status: 'pending', paused: {
       session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: l.pauseRequest, ...(l.pauseRequest === 'park' ? { request: run.parked?.request ?? null } : {}),
+      ...(previousBrowser ? { browserResult: previousBrowser } : {}),
       ...(stoppedPrograms ? { stoppedPrograms } : {}),
     } });
     stopped(l.pauseRequest);
@@ -2870,7 +2883,8 @@ export async function execute(run, { front = false } = {}) {
       current = false;
       // What the final review commits tells whether it had to correct the crew's work (the tools' quality, src/tools.mjs).
       const reviewFrom = finalReview ? await headCommit(dir).catch(() => null) : null;
-      const { waitUntil, paused } = await runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview });
+      const browser = stepBrowser();
+      const { waitUntil, paused } = await runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview, browser }).finally(browser.close);
       // the step a pass past the limits let run is over, whatever its end: the next one checks the limits
       endPass(run);
       if (reviewFrom && step.status === 'done') step.commits = await commitSubjects(dir, reviewFrom).catch(() => []);
