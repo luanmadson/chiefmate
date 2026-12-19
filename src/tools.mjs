@@ -4,14 +4,15 @@
 // ("tool" in its settings) or the one chosen for a task (--tool), or Codex for the crew of a project on the Codex account
 // (src/accounts.mjs), its team lead's steps too. Only the conversation can move with the manager to Codex. Final reviews stay on Claude Code.
 import { exec, execFile, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { codexAccount, codexEnv } from './accounts.mjs';
-import { GUARD_PROBE } from './codexguard.mjs';
+import { GUARD_PROBE, shellPauseFile } from './codexguard.mjs';
 import { spawnBackground } from './background.mjs';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
 import { loadConfig } from './config.mjs';
@@ -380,7 +381,8 @@ export function windowsToolAdvice(mode) {
     ? 'The Windows sandbox uses a dedicated account. Run the normal tests. For a local test page you can use installed Playwright headless with a fresh offline context and a short timeout.'
     : 'The restricted Windows token blocks child process pipes. Skip shell launches of Playwright and Chromium, which can open error dialogs on the owner’s desktop.';
   const downloads = 'For public HTTPS downloads run curl.exe -fsSL -o .tmp/file https://example.org/file by itself, with a new relative filename. Chiefmate uses Node HTTPS inside the sandbox for simple downloads (64 MiB maximum). For other requests use Node or Python with certificate verification on.';
-  return `${local} If a Node test runner fails with EPERM, run one test file at a time with node --test --test-isolation=none where supported. Do not change the project to work around a sandbox error. ${browser} ${downloads}`;
+  const shell = 'Never generate scripts that execute fragments of other files as code. If Windows refuses to start PowerShell (SpawnChild, CreateProcessAsUserW failed: 5), check once with Get-Location alone. If it fails, report the interruption. Do not switch shells, weaken protection or replay earlier actions. Check what already completed before continuing.';
+  return `${local} ${shell} If a Node test runner fails with EPERM, run one test file at a time with node --test --test-isolation=none where supported. Do not change the project to work around a sandbox error. ${browser} ${downloads}`;
 }
 
 /** The end of a text file, at most "bytes" of it, from its first whole line. */
@@ -916,6 +918,55 @@ export const bareCommand = command => String(command ?? '')
   .replace(/^"?[^"\s]*?(pwsh|powershell|cmd|bash|sh)(\.exe)?"?\s+(-NoProfile\s+|-NoLogo\s+)*(-Command|-lc|-c|\/d \/c|\/c)\s+/i, '')
   .replace(/^(["'])([\s\S]*)\1$/, '$2');
 
+// Match the outer executable and the runner's own failure before launch. A program inside
+// PowerShell can also report access denied, even after part of its work has succeeded.
+function powerShellCommand(item) {
+  const launch = /^("[^"]+"|\S+)\s+(?:-No(?:Profile|Logo)\s+)*-Command\s+([\s\S]+)$/i.exec(item.command ?? '');
+  if (!launch || !/(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(launch[1].replaceAll('"', ''))) return null;
+  return launch[2].trim().replace(/^(["'])([\s\S]*)\1$/, '$2');
+}
+
+export function powerShellDenied(item) {
+  return item.status === 'failed' && item.exit_code === -1 && powerShellCommand(item) !== null &&
+    /^Failed to create unified exec process: runner failed during SpawnChild: CreateProcessAsUserW failed: 5\b/.test(item.aggregated_output);
+}
+
+export const powerShellNotice = () => t('Windows blocked PowerShell before this command started. Check earlier results before continuing. If the block persists, check Windows security notifications.');
+
+// Only a failed launch creates a file. Never run a command from the event or interrupt other
+// work in flight. A new Codex process has a fresh turn id, including on resume after a crash.
+export function watchPowerShell(guardFile, env) {
+  const turn = randomUUID();
+  const pause = shellPauseFile(guardFile, turn);
+  if (!pause) return null;
+  env.CHIEFMATE_SHELL_TURN = turn;
+  let paused = false;
+  let probe = null;
+  return {
+    observe({ type, item }) {
+      if (item?.type !== 'command_execution') return;
+      try {
+        if (!paused && type === 'item.completed' && powerShellDenied(item)) {
+          writeFileSync(pause, '', { flag: 'wx' });
+          paused = true;
+        } else if (paused && item.id && /^Get-Location$/i.test(powerShellCommand(item))) {
+          if (type === 'item.started') probe = item.id;
+          if (type === 'item.completed' && probe === item.id && item.exit_code === 0 && item.status === 'completed') {
+            unlinkSync(pause + '.checking');
+            paused = false;
+            probe = null;
+          }
+        }
+      } catch (error) {
+        console.error('PowerShell pause:', error.code);
+      }
+    },
+    close() {
+      if (paused) for (const file of [pause, pause + '.checking']) rm(file, { force: true }).catch(error => console.error('PowerShell cleanup:', error.code));
+    },
+  };
+}
+
 /**
  * One event of Codex as what a step does: [{ kind: 'start' | 'say' | 'call' | 'done' | 'action' | 'end' | 'fail' |
  * 'usage', ... }]. call/done: an action that starts and ends (an interruption waits for it); action: one already over.
@@ -942,6 +993,7 @@ export function codexEvents(event) {
       const command = bareCommand(item.command);
       if (started) return [{ kind: 'call', id: item.id, tool: 'Bash', input: { command } }];
       if (!done) return [];
+      if (powerShellDenied(item)) return [{ kind: 'done', id: item.id, failed: true, text: powerShellNotice() }];
       const failed = item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0);
       return [{ kind: 'done', id: item.id, failed, text: failed ? t('Failed: {command} ({output})', { command: clip(command, 100), output: clip(String(item.aggregated_output ?? '').trim() || `exit ${item.exit_code}`, 160) }) : null }];
     }
@@ -1043,6 +1095,7 @@ export function runTool(tool, options) {
   }
   const reads = tool === 'codex' && options.reads && options.guardFile ? mkdtempSync(path.join(os.tmpdir(), 'chiefmate-read-')) : null;
   if (reads) childEnv.CHIEFMATE_READS = reads;
+  const shell = tool === 'codex' && process.platform === 'win32' ? watchPowerShell(options.guardFile, childEnv) : null;
   const cleanup = () => reads && rm(reads, { recursive: true, force: true, maxRetries: 3 }).catch(error => console.error('Temporary GitHub read:', error.code));
   let child;
   try {
@@ -1174,6 +1227,7 @@ export function runTool(tool, options) {
     } catch {
       return;
     }
+    shell?.observe(event);
     for (const e of tool === 'codex' ? codexEvents(event) : grokEvents(event)) handle(e);
   });
 
@@ -1184,6 +1238,7 @@ export function runTool(tool, options) {
       resolve({ ok: false, error: t("Couldn't start {tool}: {error}", { tool: name, error: error.message }), tokens, turns: 0 });
     });
     child.on('close', code => {
+      shell?.close();
       clearInterval(timer);
       clearTimeout(interrupting);
       flush();

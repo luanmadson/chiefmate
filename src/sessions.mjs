@@ -39,7 +39,7 @@ import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs'
 import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
-import { codexEnvironment, codexNotice, codexServers, codexStepArgs, codexWindowsSandbox, guardWorks, signedIn, spawnable, toolCommand, where, windowsToolAdvice } from './tools.mjs';
+import { codexEnvironment, codexNotice, codexServers, codexStepArgs, codexWindowsSandbox, guardWorks, powerShellDenied, powerShellNotice, signedIn, spawnable, toolCommand, watchPowerShell, where, windowsToolAdvice } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
@@ -1728,7 +1728,7 @@ async function codexTurn(config, session, { prompt, images = [], mcp, log, onEve
     const env = { ...own, ...codexGitEnvironment(signin.file, own) };
     const before = sizeOf(refusalsFile(session.id));
     const args = codexArgs(session, images, appInstructions(config, session, mcp, { standing: false }), { servers, guardFile: rules, writable: codexWritable(config, session), windows, ...codexTurnLevels(config, session) });
-    const run = runCodex({ session, args, env, prompt, log, onEvent });
+    const run = runCodex({ session, args, env, prompt, log, onEvent, guardFile: rules });
     Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
     const result = await run.promise;
     return { ...result, denials: refusalsSince(session.id, before) };
@@ -1761,6 +1761,7 @@ export function codexItem(event, dir) {
       return done && String(item.text ?? '').trim() ? { type: 'say', text: item.text } : null;
     case 'command_execution':
       if (!done) return { type: 'action', text: t('Ran: {command}', { command: clip(bareCommand(item.command), 140) }) };
+      if (powerShellDenied(item)) return { type: 'action', failed: true, text: powerShellNotice() };
       if (gitWriteDenied(item)) {
         return { type: 'action', failed: true, text: t('Git could not write to this repository. Check which changes were saved before continuing. A separate working copy can help.') };
       }
@@ -1788,8 +1789,9 @@ export function codexItem(event, dir) {
  * aliases on the PATH, which Codex's sandbox can't start). Returns { promise, cancel, pid }, as runClaude does; the result
  * has "session" (the thread).
  */
-function runCodex({ session, args, env, prompt, log, onEvent }) {
+function runCodex({ session, args, env, prompt, log, onEvent, guardFile }) {
   const tool = spawnable('codex');
+  const shell = process.platform === 'win32' ? watchPowerShell(guardFile, env) : null;
   const child = spawnBackground(tool.command, [...tool.prefix, ...args], { cwd: session.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
@@ -1825,6 +1827,7 @@ function runCodex({ session, args, env, prompt, log, onEvent }) {
     else if (event.type === 'turn.failed') failure = event.error?.message ?? 'turn failed';
     else if (event.type === 'error') failure = event.message ?? 'error';
     else {
+      shell?.observe(event);
       const item = codexItem(event, session.cwd);
       if (item) onEvent(item);
     }
@@ -1835,6 +1838,7 @@ function runCodex({ session, args, env, prompt, log, onEvent }) {
       resolve({ ok: false, error: t("Couldn't start {tool}: {error}", { tool: 'Codex', error: error.message }) });
     });
     child.on('close', code => {
+      shell?.close();
       clearTimeout(timer);
       out.end();
       const ok = finished && !failure && !canceled;

@@ -85,6 +85,97 @@ test('a dedicated Windows sandbox only with a setup marker in the chosen home, o
   }
 });
 
+test('the Windows guard stops a script that would execute a source fragment before PowerShell opens', () => {
+  const code = "exec(open('source.py', encoding='utf-8').read().split('marker')[0])";
+  const command = "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n@'\n" + code + "\n'@ | Set-Content -Encoding utf8 .tmp/work.py";
+  const live = { session: true, paths: [], asks: ASK_FIRST, allowed: ASK_FIRST };
+  for (const policy of [rules, live]) {
+    for (const text of [command, command.replaceAll('\n', '\r\n').replace('Set-Content', 'Out-File')]) {
+      assert.match(guardVerdict(call(text), policy, HOME, 'win32'), /security alert/);
+      assert.equal(guardVerdict(call(text), policy, HOME, 'linux'), null);
+    }
+    for (const text of [command.replace(code, "print('ok')"), command.replace('work.py', 'note.md'),
+      command.replace(code, '# ' + code), 'rg -F "exec(open" src', 'python -m unittest']) {
+      assert.equal(guardVerdict(call(text), policy, HOME, 'win32'), null);
+    }
+  }
+  const dir = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'warning-'));
+  const file = path.join(dir, 'rules.json');
+  const refusals = path.join(dir, 'cards');
+  writeFileSync(file, JSON.stringify({ ...live, refusals }));
+  assert.equal(guard(file, JSON.stringify(call(command)), HOME, { platform: 'win32' }).code, 2);
+  assert.equal(existsSync(refusals), false);
+});
+
+const launchError = 'Failed to create unified exec process: runner failed during SpawnChild: CreateProcessAsUserW failed: 5 (Access is denied.) | cwd=C:\\private | cmd=private';
+const shellEvent = (id, command, exit = -1) => ({
+  type: exit === null ? 'item.started' : 'item.completed',
+  item: {
+    type: 'command_execution', id, command: '"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command ' + JSON.stringify(command),
+    status: exit === null ? 'in_progress' : exit === 0 ? 'completed' : 'failed', exit_code: exit, aggregated_output: exit === -1 ? launchError : '',
+  },
+});
+
+test('only access denied before PowerShell starts gets the same private diagnostic in steps, manager and live sessions', async () => {
+  const { codexEvents, powerShellDenied } = await import('../src/tools.mjs');
+  const { codexItem } = await import('../src/sessions.mjs');
+  const event = shellEvent('denied', 'git status');
+  const [step] = codexEvents(event);
+  const live = codexItem(event, COPY);
+  assert.ok(step.failed && live.failed);
+  assert.match(step.text, /Windows blocked PowerShell/);
+  assert.equal(step.text, live.text);
+  assert.doesNotMatch(step.text, /private|cmd=|cwd=/);
+  assert.ok(powerShellDenied({ ...event.item, command: '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "dir"' }));
+  for (const change of [
+    { command: 'cmd.exe /c powershell.exe -Command whoami' }, { command: 'otherpowershell.exe -Command ls' },
+    { exit_code: 1 }, { exit_code: 0 }, { status: 'completed' }, { aggregated_output: 'Access is denied.' },
+    { aggregated_output: launchError.replace('5 (', '50 (') }, { aggregated_output: 'nested process: ' + launchError },
+  ]) assert.equal(powerShellDenied({ ...event.item, ...change }), false);
+});
+
+test('a turn can check PowerShell once, without retrying work, granting permission or stopping another turn', async () => {
+  const { watchPowerShell } = await import('../src/tools.mjs');
+  const dir = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'paused-'));
+  const file = path.join(dir, 'rules.json');
+  const refusals = path.join(dir, 'cards');
+  writeFileSync(file, JSON.stringify({ session: true, paths: [], asks: ASK_FIRST, allowed: [], refusals }));
+  const first = {}, second = {};
+  const a = watchPowerShell(file, first);
+  const b = watchPowerShell(file, second);
+  const check = (command, env = first) => guard(file, JSON.stringify(call(command)), HOME, { platform: 'win32', turn: env.CHIEFMATE_SHELL_TURN });
+  try {
+    a.observe(shellEvent('started', 'Get-Location', null));
+    a.observe(shellEvent('ordinary', 'git status', 1));
+    assert.equal(check('git status').code, 0);
+    a.observe(shellEvent('failure', 'git status'));
+    assert.equal(check('git status', second).code, 0);
+    for (const command of ['git status', 'Get-Location; git status', 'Get-Location | Out-File test', 'git push', 'cmd.exe /c dir']) {
+      assert.equal(check(command).code, 2);
+    }
+    assert.equal(existsSync(refusals), false);
+    assert.equal(check('Get-Location').code, 0);
+    assert.equal(check('Get-Location').code, 2);
+    a.observe(shellEvent('started', 'Get-Location', 0));
+    assert.equal(check('git status').code, 2, 'a check already in flight released the pause');
+    a.observe(shellEvent('probe', 'Get-Location', null));
+    a.observe(shellEvent('probe', 'Get-Location', 0));
+    assert.equal(check('git status').code, 0);
+    assert.equal(check('git push').code, 2);
+    assert.ok(existsSync(refusals));
+    b.observe(shellEvent('failure', 'dir'));
+    assert.equal(check('Get-Location', second).code, 0);
+    b.observe(shellEvent('probe', 'Get-Location', null));
+    b.observe(shellEvent('probe', 'Get-Location'));
+    assert.equal(check('Get-Location', second).code, 2);
+    assert.equal(check('git status', second).code, 2);
+    assert.equal(check('git status').code, 0);
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
 test('the deny rules of a step, as the paths its guard keeps it from reading', () => {
   assert.deepEqual(rules.paths, [`${CHIEFMATE}/data`, `${CHIEFMATE}/workspaces/blog`, `${CHIEFMATE}/secret.txt`]);
   assert.deepEqual(deniedPaths(['Edit(//c/x/**)', 'Bash(git push:*)']), [], 'a rule that is not a read taken as a path');

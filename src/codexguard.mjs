@@ -13,7 +13,7 @@
 // asks the owner for there ("asks", ASK_FIRST: a push, a pull request's or a repository's change, a remote) is refused
 // until the owner allows it in the app ("allowed"), and each refusal is written down ("refusals") for Chiefmate to show
 // the owner its card.
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -142,6 +142,7 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
   if (platform === 'win32' && directBrowser(command)) {
     return BROWSER_REFUSAL;
   }
+  if (platform === 'win32' && writesDynamicPython(command)) return SCRIPT_REFUSAL;
   const actions = commandText(command);
   if (rules.session) {
     const owner = rules.owner || 'the owner';
@@ -180,6 +181,27 @@ export function guardVerdict(call, rules, home = os.homedir(), platform = proces
 
 const BROWSER_REFUSAL = 'Chiefmate stopped a direct browser launch that can open Windows error dialogs. Use Playwright for a local preview if available. Do not retry the executable or change sandbox settings. Report any missing visual checks.';
 const SIGNIN_REFUSAL = 'The temporary GitHub sign-in is private. Use gh auth status without showing the token.';
+const SCRIPT_REFUSAL = 'Chiefmate stopped a script that executes a fragment of another file as code. This pattern was involved in a Windows security alert. Do not run or recreate it. Report the blocked work for review.';
+
+// The PowerShell command in the security alert wrote Python that executed the beginning of
+// another source file. Check the literal script being saved, leaving searches and prose alone.
+function writesDynamicPython(command) {
+  let delimiter = null;
+  let fragment = false;
+  for (const line of command.split(/\r?\n/)) {
+    if (!delimiter) {
+      const start = /(?:^|[;\s])@(['"])\s*$/.exec(line);
+      if (start) delimiter = start[1] + '@';
+    } else if (line.startsWith(delimiter)) {
+      if (fragment && /^\s*\|\s*(?:Set-Content|Out-File)\b[^;|]*\.py(?:["'\s;]|$)/i.test(line.slice(2))) return true;
+      delimiter = null;
+      fragment = false;
+    } else if (/^\s*exec\s*\(\s*open\s*\([^)]*\)\s*\.read\(\)\s*\.split\(/.test(line)) {
+      fragment = true;
+    }
+  }
+  return false;
+}
 const showToken = commandRule(['gh', 'auth', 'token']);
 const authStatus = commandRule(['gh', 'auth', 'status']);
 const headlessProgram = /(?:^|[\\/])(?:chrome-headless-shell|headless_shell)(?:\.exe)?$/i;
@@ -198,8 +220,14 @@ function directBrowser(command) {
   });
 }
 
+// A separate marker for each Codex process, even when two turns use the same rules. Only the
+// parent creates the marker. A hook can claim one read-only check by renaming it atomically.
+export function shellPauseFile(rulesFile, turn) {
+  return rulesFile && /^[a-f0-9-]{36}$/.test(turn) ? rulesFile + '.' + turn + '.paused' : null;
+}
+
 /** The hook itself: reads the call, says no on standard error with exit code 2, or lets it run (exit code 0). */
-export function guard(rulesFile, input, home = os.homedir(), { reads = process.env.CHIEFMATE_READS, platform = process.platform, exec } = {}) {
+export function guard(rulesFile, input, home = os.homedir(), { reads = process.env.CHIEFMATE_READS, platform = process.platform, exec, turn = process.env.CHIEFMATE_SHELL_TURN } = {}) {
   let rules = null;
   try {
     rules = JSON.parse(readFileSync(rulesFile, 'utf8'));
@@ -211,6 +239,19 @@ export function guard(rulesFile, input, home = os.homedir(), { reads = process.e
     return { code: 2, reason: "Chiefmate's guard couldn't read this call, so it refuses it." };
   }
   const reason = guardVerdict(call, rules, home, platform);
+  const pause = shellPauseFile(rulesFile, turn);
+  if (pause && (existsSync(pause) || existsSync(pause + '.checking'))) {
+    // No permission card or GitHub request while paused. The probe still needs the usual permissions.
+    if (!reason && typeof call.tool_input.command === 'string' && /^Get-Location$/i.test(call.tool_input.command.trim())) {
+      try {
+        renameSync(pause, pause + '.checking');
+        return { code: 0, reason: null };
+      } catch {}
+    }
+    return { code: 2, reason: existsSync(pause)
+      ? 'Windows refused to start PowerShell. Run only Get-Location once to check recovery. Verify earlier results before continuing. Never replay a batch or switch shells.'
+      : 'Shell commands are paused for this turn. Report what remains. Do not retry or switch shells.' };
+  }
   if (!reason && platform === 'win32') {
     const download = downloadRequest(call.tool_input.command);
     if (download) return { code: 0, reason: null, command: downloadCommand(download) };
@@ -225,7 +266,7 @@ export function guard(rulesFile, input, home = os.homedir(), { reads = process.e
     return { code: 2, reason: 'Chiefmate could not read this project on GitHub. Check its availability with the manager. The working copy was left alone.' };
   }
   // A live session's refusal, written down for Chiefmate to show the owner (src/sessions.mjs): never the probe's.
-  if (reason && reason !== BROWSER_REFUSAL && reason !== SIGNIN_REFUSAL && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
+  if (reason && reason !== BROWSER_REFUSAL && reason !== SIGNIN_REFUSAL && reason !== SCRIPT_REFUSAL && rules?.session && rules.refusals && call?.tool_input?.command !== GUARD_PROBE) {
     try {
       const given = call.tool_input.command;
       appendFileSync(rules.refusals, `${JSON.stringify({ id: call.tool_use_id ?? null, command: Array.isArray(given) ? given.join(' ') : String(given ?? ''), at: new Date().toISOString() })}\n`);
