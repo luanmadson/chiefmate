@@ -1,0 +1,423 @@
+// The desktop sidebar reads the same state as the rest of the app. A project can be
+// running, waiting for the owner and blocked on an earlier delivery at the same time.
+import { sectionBlocks } from './tabs.js';
+import { icon } from './marks.js';
+
+export function sidebarProjects(state) {
+  const pulse = new Map(state.pulse.projects.map(p => [p.id, p]));
+  // The pulse arrives newest first. Start with the configured order even outside a section.
+  const ordered = state.projects.map(project => pulse.get(project.id)).filter(p => p && !p.standing);
+  return sectionBlocks(ordered, { within: 'setting' });
+}
+
+function sessionKind(s) {
+  if (s.status === 'login' || s.phase === 'login') return 'login';
+  if (s.status === 'starting') return 'opening';
+  if (s.mode !== 'app') return 'window';
+  if (s.phase === 'paused') return 'paused';
+  if (s.phase === 'permission' || (s.request?.kind === 'permission' && s.request.status === 'open')) return 'permission';
+  if (s.turn?.waiting) return 'waiting';
+  if (s.phase === 'working' || (s.phase === 'waiting' && s.consulting)) return 'active';
+  return s.phase === 'waiting' ? 'owner' : 'open';
+}
+
+function runKind(r) {
+  if (r.status === 'paused') return 'paused';
+  if (r.needsYou) return 'owner';
+  if (r.status === 'waiting' || r.onHold) return 'waiting';
+  return r.agent || r.steps?.some(step => step.status === 'running') ? 'active' : 'opening';
+}
+
+export function projectActivity(state, p) {
+  const runs = state.running.filter(r => r.project === p.id).map(run => ({ run, kind: runKind(run) }));
+  const sessions = state.sessions.open.filter(s => s.project === p.id && s.status !== 'ended')
+    .map(session => ({ session, kind: sessionKind(session) }));
+  const queue = state.queue.filter(q => q.project === p.id);
+  const counts = {};
+  for (const { kind } of [...runs, ...sessions]) counts[kind] = (counts[kind] ?? 0) + 1;
+  const held = queue.filter(q => q.hold || q.accountHold || q.waitsAfter?.length || q.waitsForCopy || p.hold).length;
+  return { runs, sessions, queue, counts, held };
+}
+
+// Only identifiers, result kinds and times persist here, never conversation text or filenames.
+const KEY = 'chiefmate.sidebar.v1';
+const eventKey = e => JSON.stringify([e.type, e.id, e.at]);
+
+export function completions(state) {
+  const result = [];
+  for (const r of state.history ?? []) {
+    if (!r.project || !r.ended || !['done', 'failed', 'canceled'].includes(r.status)) continue;
+    const delivery = r.status === 'done' && !!(r.pullRequest || state.decisions?.some(c => c.kind === 'merge' && c.run === r.id));
+    result.push({ type: 'run', project: r.project, id: r.id, at: r.ended, kind: delivery ? 'delivery' : r.status });
+  }
+  for (const s of [...state.sessions.open, ...(state.sessions.recent ?? [])]) {
+    // An update pause or stop en route to the next turn is not an answer. A false
+    // result can also be an interruption, so it must not be labelled a failure.
+    if (!s.project || s.mode !== 'app' || !s.lastTurn?.at || s.phase === 'paused') continue;
+    if (!s.lastTurn.ok && s.phase !== 'waiting') continue;
+    result.push({ type: 'session', project: s.project, id: s.id, at: s.lastTurn.at, kind: s.lastTurn.ok ? 'reply' : 'check' });
+  }
+  return result;
+}
+
+// The first snapshot establishes a baseline. The latest unread turn leads to the
+// whole conversation, so several turns in that conversation need just one link.
+export function advance(previous, state) {
+  const now = Date.parse(state.now);
+  if (!Number.isFinite(now) || previous?.until >= now) return { value: previous, arrived: [] };
+  const projects = new Set(state.pulse.projects.filter(p => !p.standing).map(p => p.id));
+  const pending = (previous?.pending ?? []).filter(e => projects.has(e.project));
+  const arrived = [];
+  const updates = completions(state);
+  if (previous) {
+    for (const e of updates) {
+      if (!projects.has(e.project) || !(Date.parse(e.at) > previous.until) || previous.keys.includes(eventKey(e))) continue;
+      const index = pending.findIndex(x => x.type === e.type && x.id === e.id);
+      if (index >= 0) {
+        if (Date.parse(pending[index].at) >= Date.parse(e.at)) continue;
+        pending.splice(index, 1);
+      }
+      pending.unshift(e);
+      arrived.push(e);
+    }
+  }
+  pending.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return { value: { until: now, keys: updates.map(eventKey), pending }, arrived };
+}
+
+export function readUpdates(value, keys) {
+  return { ...value, pending: value.pending.filter(e => !keys.has(eventKey(e))) };
+}
+
+function load() {
+  try {
+    const value = JSON.parse(localStorage.getItem(KEY));
+    if (Number.isFinite(value?.until) && Array.isArray(value.keys) && Array.isArray(value.pending)
+      && value.pending.every(e => e && typeof e.project === 'string' && typeof e.id === 'string' && typeof e.at === 'string')) return value;
+  } catch { /* Storage disabled or unreadable. */ }
+  return null;
+}
+
+function save(value) {
+  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* Keep it in memory for this visit. */ }
+}
+
+function stateWords(kind, t) {
+  switch (kind) {
+    case 'active': return t('Working');
+    case 'owner': return t('Waiting for you');
+    case 'login': return t('Waiting for you to sign in');
+    case 'permission': return t('Asks your permission');
+    case 'paused': return t('Paused');
+    case 'opening': return t('Preparing…');
+    case 'waiting': return t('Waiting');
+    case 'window': return t('In a separate window');
+    default: return t('Live conversation open');
+  }
+}
+
+function resultWords(kind, t) {
+  switch (kind) {
+    case 'reply': return t('New reply');
+    case 'check': return t('Check the conversation');
+    case 'delivery': return t('Delivery recorded');
+    case 'failed': return t('Failed');
+    case 'canceled': return t('Canceled');
+    default: return t('Run ended');
+  }
+}
+
+function shortActivity(p, { counts: c, queue, held }, t) {
+  const action = (c.permission ?? 0) + (c.login ?? 0);
+  const readings = [
+    c.active && ['active', t('{count} active', { count: c.active })],
+    action && ['permission', c.permission && !c.login ? t('Permission') : c.login && !c.permission ? t('Sign in') : t('Action needed')],
+    c.owner && ['owner', t('{count} waiting for you', { count: c.owner })],
+    queue.length && ['queued', held === queue.length ? t('{count} blocked', { count: held }) : t('{count} in the queue', { count: queue.length })],
+    c.paused && ['other', t('Paused')],
+    c.waiting && ['other', t('Waiting')],
+    c.opening && ['other', t('Preparing…')],
+    (c.window || c.open) && ['other', t('Session open')],
+    p.hold && !queue.length && ['other', t('Paused')],
+  ].filter(Boolean);
+  return readings;
+}
+
+const sessionTitle = (s, t) => s.subject || s.name || t('Live conversation open');
+const runUrl = id => '#log/' + encodeURIComponent(id);
+
+function detailHtml(p, a, news, state, ui) {
+  const { t, esc, projectTile, sessionHash, shortDate, agentName, toolName } = ui;
+  const row = (href, tone, label, title, detail, key = '') =>
+    `<a class="watch-entry" href="${esc(href)}"${key ? ` data-update="${esc(key)}"` : ''}>
+      <span class="watch-${tone}">${esc(label)}</span><strong>${esc(title)}</strong>
+      ${detail ? `<small>${esc(detail)}</small>` : ''}</a>`;
+  const join = words => words.filter(Boolean).join(' · ');
+  const changes = news.map(e => {
+    const record = e.type === 'session' ? [...state.sessions.open, ...(state.sessions.recent ?? [])].find(s => s.id === e.id)
+      : state.history.find(r => r.id === e.id);
+    const href = e.type === 'session' ? sessionHash(record ?? e) : runUrl(e.id);
+    const title = e.type === 'session' ? sessionTitle(record ?? {}, t) : record?.title || t('See the run');
+    return row(href, e.kind, resultWords(e.kind, t), title, shortDate(e.at), eventKey(e));
+  });
+  const tasks = a.runs.map(({ run: r, kind }) => {
+    const step = r.steps?.find(x => x.status === 'running');
+    const who = agentName(r.agent || step?.agent, p.id);
+    return row(runUrl(r.id), kind, join([stateWords(kind, t), who, step?.tool && toolName(step.tool)]), r.title,
+      join([r.step && r.steps?.length && t('Step {n} of {total}', { n: r.step, total: r.steps.length }),
+        r.doing || r.actions?.at(-1)?.text, r.started && t('started {when}', { when: shortDate(r.started) })]));
+  });
+  const turns = a.sessions.map(({ session: s, kind }) => {
+    const agent = s.consulting?.name ?? s.memberName;
+    const since = s.turn?.last?.at ?? s.turn?.since ?? s.lastTurn?.at ?? s.started;
+    return row(sessionHash(s), kind, join([stateWords(kind, t), agent && t(agent), toolName(s.tool)]), sessionTitle(s, t),
+      join([s.turn?.last?.text, since && shortDate(since)]));
+  });
+  const waits = a.queue.map(q => {
+    const why = q.waitsAfter?.map(w => w.title || w.run).join(', ');
+    return row(runUrl(q.id), 'queued', t('In the queue'), q.title, why ? t('Waiting for {work}', { work: why })
+      : q.hold || q.accountHold || q.waitsForCopy || p.hold ? t('On hold') : '');
+  });
+  const block = (title, list) => list.length ? `<div class="watch-heading">${esc(title)}</div>${list.join('')}` : '';
+  const actions = news.length ? `<button class="button secondary small" type="button" data-watch-read>${esc(t('Mark updates as read'))}</button>` : '';
+  const pending = p.needs.items.length ? t('{count} pending for you', { count: p.needs.items.length }) : '';
+  return `<div class="watch-top">${projectTile(p.id)}<b>${esc(p.name)}</b>${pending ? `<span>${esc(pending)}</span>` : ''}</div>
+    ${block(t('New since your last visit'), changes)}${actions}
+    ${block(t('Tasks'), tasks)}${block(t('Live sessions'), turns)}${block(t('Queue'), waits)}
+    ${!changes.length && !tasks.length && !turns.length && !waits.length ? `<p class="watch-empty">${esc(t('Nothing running'))}</p>` : ''}
+    <a class="watch-open" href="${esc(ui.projectHash(p.id))}">${esc(t("Open the project's page"))} →</a>`;
+}
+
+export class Sidebar {
+  constructor(ui) {
+    this.ui = ui;
+    this.list = document.getElementById('nav-projects');
+    this.panel = document.getElementById('sidebar-detail');
+    this.desktop = matchMedia('(min-width: 901px)');
+    this.snapshot = load();
+    this.rows = new Map();
+    this.desktop.addEventListener('change', () => this.draw(this.data, this.current));
+    window.addEventListener('storage', event => {
+      if (event.key !== KEY) return;
+      this.snapshot = load();
+      this.paint();
+    });
+    const rowOf = node => node?.closest?.('[data-watch]');
+    const hideLater = () => {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        if (!this.panel.matches(':hover, :focus-within') && !this.anchor?.matches(':focus-within')) this.hide();
+      }, 200);
+    };
+    this.list.addEventListener('pointerover', e => {
+      const row = rowOf(e.target);
+      if (!row || row.contains(e.relatedTarget) || e.pointerType === 'touch' || this.panel.matches(':focus-within')) return;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.open(row), 270);
+    });
+    this.list.addEventListener('pointerout', e => {
+      const row = rowOf(e.target);
+      if (row && !row.contains(e.relatedTarget)) hideLater();
+    });
+    this.panel.addEventListener('pointerenter', () => clearTimeout(this.timer));
+    this.panel.addEventListener('pointerleave', hideLater);
+    this.list.addEventListener('focusin', e => {
+      const row = rowOf(e.target);
+      if (row && e.target.matches(':focus-visible') && !this.returning) this.open(row);
+    });
+    this.list.addEventListener('click', e => {
+      const trigger = e.target.closest('[data-watch-open]');
+      if (trigger) this.open(rowOf(trigger), true);
+      else this.hide();
+    });
+    this.panel.addEventListener('click', e => {
+      const link = e.target.closest('a');
+      if (link) {
+        if (link.dataset.update) this.mark(new Set([link.dataset.update]));
+        this.hide();
+      } else if (e.target.closest('[data-watch-read]')) {
+        this.mark(new Set([...this.panel.querySelectorAll('[data-update]')].map(x => x.dataset.update)));
+        this.back();
+      }
+    });
+    document.addEventListener('focusin', e => {
+      if (!this.panel.contains(e.target) && !this.list.contains(e.target)) this.hide();
+    });
+    document.addEventListener('pointerdown', e => {
+      if (!this.panel.contains(e.target) && !this.anchor?.contains(e.target)) this.hide();
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' && rowOf(e.target)) {
+        e.preventDefault();
+        this.open(rowOf(e.target), true);
+      } else if (e.key === 'Escape' && this.anchor) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (this.panel.contains(document.activeElement)) this.back();
+        else this.hide();
+      }
+    }, true);
+    window.addEventListener('hashchange', () => {
+      this.hide();
+      // Opening the exact report or conversation elsewhere counts too. Hovering
+      // over the project or opening its overview leaves the updates intact.
+      if (!this.desktop.matches || !this.snapshot?.pending.length || !this.data) return;
+      const opened = this.snapshot.pending.filter(e => location.hash ===
+        (e.type === 'session' ? this.ui.sessionHash(e) : runUrl(e.id)));
+      if (opened.length) this.mark(new Set(opened.map(eventKey)));
+    });
+    window.addEventListener('resize', () => this.position());
+    this.list.closest('nav').addEventListener('scroll', () => this.position());
+  }
+
+  hide() {
+    clearTimeout(this.timer);
+    this.anchor?.querySelector('button').setAttribute('aria-expanded', 'false');
+    this.anchor = null;
+    this.panel.hidden = true;
+  }
+
+  back() {
+    const link = this.anchor?.querySelector('a');
+    this.hide();
+    this.returning = true;
+    link?.focus({ preventScroll: true });
+    this.returning = false;
+  }
+
+  open(row, focus = false) {
+    this.hide();
+    if (!row?.isConnected || !this.desktop.matches || !this.data || !row.offsetHeight) return;
+    this.anchor = row;
+    row.querySelector('button').setAttribute('aria-expanded', 'true');
+    this.detail();
+    if (focus) this.panel.querySelector('a')?.focus({ preventScroll: true });
+  }
+
+  position() {
+    if (!this.anchor) return;
+    const box = this.anchor.getBoundingClientRect();
+    const menu = this.list.closest('nav').getBoundingClientRect();
+    if (!box.height || box.bottom <= menu.top || box.top >= menu.bottom) return this.hide();
+    this.panel.style.left = `${menu.right - 1}px`;
+    this.panel.style.top = `${Math.max(8, Math.min(box.top - 8, innerHeight - this.panel.offsetHeight - 8))}px`;
+  }
+
+  detail() {
+    const id = this.anchor?.dataset.watch;
+    const item = this.rows.get(id);
+    if (!item) return this.hide();
+    const { panel } = this;
+    const html = detailHtml(item.p, item.activity, item.news, this.data, this.ui);
+    if (html !== this.detailKey) {
+      const field = document.activeElement;
+      const ref = panel.contains(field) && (field.dataset.update || field.getAttribute('href') || 'read');
+      this.detailKey = html;
+      panel.innerHTML = html;
+      panel.setAttribute('aria-label', item.p.name);
+      if (ref) {
+        const next = [...panel.querySelectorAll('a, button')].find(x => (x.dataset.update || x.getAttribute('href') || 'read') === ref);
+        (next ?? panel.querySelector('a')).focus({ preventScroll: true });
+      }
+    }
+    if (panel.hidden) panel.scrollTop = 0;
+    panel.hidden = false;
+    this.position();
+  }
+
+  mark(keys) {
+    this.snapshot = readUpdates(this.snapshot, keys);
+    save(this.snapshot);
+    this.paint();
+  }
+
+  draw(data, current) {
+    this.data = data;
+    this.current = current;
+    if (!data || !this.desktop.matches) {
+      this.hide();
+      this.list.replaceChildren();
+      this.structure = null;
+      this.rows.clear();
+      return;
+    }
+    if (this.last !== data) {
+      const { value, arrived } = advance(this.snapshot, data);
+      this.last = data;
+      if (value && value !== this.snapshot) {
+        const changed = !this.snapshot || arrived.length || this.snapshot.pending.length !== value.pending.length
+          || value.keys.join() !== this.snapshot.keys.join();
+        this.snapshot = value;
+        if (changed) save(value);
+      }
+    }
+    this.paint();
+  }
+
+  paint() {
+    const { data: s, list, ui } = this;
+    if (!s || !this.desktop.matches) return;
+    const { esc, t, projectTile, projectHash } = ui;
+    const blocks = sidebarProjects(s);
+    const shell = blocks.map(b => (b.section ? `<div class="nav-section">${esc(b.section.name)}</div>` : '')
+      + b.projects.map(p => `<div class="watch-row" data-watch="${esc(p.id)}">
+        <a class="nav-project" href="${esc(projectHash(p.id))}" data-project="${esc(p.id)}">
+          ${projectTile(p.id)}<span class="nav-name">${esc(p.name)}</span><span class="watch-status"></span>
+        </a>
+        <button class="watch-more" type="button" data-watch-open aria-controls="sidebar-detail" aria-expanded="false"></button>
+      </div>`).join('')).join('');
+    if (this.structure !== shell) {
+      this.hide();
+      this.structure = shell;
+      list.innerHTML = shell;
+      this.rows = new Map([...list.querySelectorAll('[data-watch]')].map(row => [row.dataset.watch, { row }]));
+    }
+    for (const p of blocks.flatMap(b => b.projects)) {
+      const item = this.rows.get(p.id);
+      const { row } = item;
+      const link = row.querySelector('a');
+      const button = row.querySelector('button');
+      const status = row.querySelector('.watch-status');
+      const a = projectActivity(s, p);
+      const news = this.snapshot?.pending.filter(e => e.project === p.id) ?? [];
+      Object.assign(item, { p, activity: a, news });
+      const words = shortActivity(p, a, t);
+      // Keep both kinds of turn in sight even when a queue or a hold is present too.
+      const compact = words.slice(0, 2);
+      if (words.length > 2) {
+        if (compact[1][0] === 'owner') compact[1] = ['owner', t('{count} waiting', { count: a.counts.owner })];
+        compact.push(['extra', `+${words.length - 2}`]);
+      }
+      const lines = compact.map(([kind, word]) => `<span class="watch-${kind}">${kind === 'active' ? icon('run', 'spin') : ''}${esc(word)}</span>`).join('');
+      const count = p.needs.items.length;
+      const pending = count ? t('{count} pending for you', { count }) : '';
+      const failed = news.some(e => e.kind === 'failed');
+      const single = news.length === 1 ? news[0].kind : null;
+      const tone = failed ? 'failed' : single === 'check' ? 'check' : ['done', 'canceled'].includes(single) ? 'neutral' : 'new';
+      const fresh = !news.length ? '' : failed ? t('Failed') : single === 'check' ? t('Check conversation')
+        : single === 'done' ? t('Ended') : single === 'canceled' ? t('Canceled') : t('{count} new', { count: news.length });
+      const marks = (news.length ? `<span class="watch-fresh watch-${tone}">${esc(fresh)}</span>` : '')
+        + (count ? `<span class="attn-mark" data-level="${p.needs.urgent ? 'urgent' : 'important'}">${count}</span>` : '')
+        || icon('eye');
+      if (item.lines !== lines) {
+        status.innerHTML = lines;
+        item.lines = lines;
+      }
+      if (item.marks !== marks) {
+        button.innerHTML = marks;
+        item.marks = marks;
+      }
+      const info = [p.name, ...words.map(([, word]) => word), pending, fresh].filter(Boolean).join(' · ');
+      link.setAttribute('aria-label', info);
+      button.setAttribute('aria-label', t('Activity of {name}', { name: info }));
+      row.classList.toggle('has-state', !!lines);
+      row.classList.toggle('has-marks', !!(count || news.length));
+      row.classList.toggle('has-news', !!news.length);
+      row.classList.toggle('is-working', !!a.counts.active);
+      row.classList.toggle('has-failure', failed);
+      if (this.current === p.id) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    if (this.anchor) this.detail();
+  }
+}

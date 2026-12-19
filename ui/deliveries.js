@@ -190,6 +190,8 @@ export class Deliveries {
     this.ui.draw('#counter-deliveries', label, label);
     const counter = document.querySelector('#counter-deliveries');
     if (counter) counter.dataset.count = fresh ? String(fresh) : '';
+    const sidebar = document.querySelector('#sidebar-deliveries');
+    if (sidebar) sidebar.textContent = fresh ? t('{count} new', { count: fresh }) : '';
   }
 
   /**

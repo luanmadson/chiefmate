@@ -16,6 +16,7 @@ import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './t
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
+import { Sidebar } from './sidebar.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
@@ -2085,6 +2086,8 @@ function drawCounters() {
   const link = $('#counter-operations').parentElement;
   link.classList.toggle('running', !!runs);
   link.title = [runs ? t('{count} running', { count: runs }) : '', waiting].filter(Boolean).join(' · ');
+  const speaking = online && state.manager.responding ? t('Replying') : '';
+  draw('#sidebar-reply', speaking, esc(speaking));
   if (!online) return;
   draw('#counter-manager', String(state.manager.responding), state.manager.responding ? '…' : '');
 }
@@ -2604,23 +2607,9 @@ const SYSTEM_VIEWS = ['operations', 'planning', 'deliveries', 'missions', 'crew'
 const navHome = view => (SYSTEM_VIEWS.includes(view) || view === 'log' || view === 'session' ? 'system'
   : { project: 'projects', matter: 'projects', 'manager-page': 'manager', channel: 'manager' }[view] ?? view);
 
-/**
- * The projects in the menu, under Projects, by section (the setting project_sections); the archived ones are on the
- * Projects page. Each one's name, lit while the crew or a live session works on it, and the mark of what of it waits
- * for you; the one on screen (its page or one of its matters') is the current one.
- */
+// Only the desktop sidebar. The project page and the phone navigation keep their own layout.
 function drawNavProjects() {
-  const pulse = online ? state?.pulse : null;
-  const here = pageProject() ?? pageMatter()?.project ?? null;
-  const row = p => {
-    const [mark, , sentence] = tabLook(p);
-    const busy = mark === 'working';
-    const live = busy ? `<span class="nav-live">${icon('run', 'spin')}</span>` : '';
-    return `<a href="${esc(projectHash(p.id))}" class="nav-project${busy ? ' running' : ''}" data-project="${esc(p.id)}" title="${esc(sentence)}"${projectStyle(p.id)}${p.id === here ? ' aria-current="page"' : ''}>${projectTile(p.id)}<span class="nav-name">${esc(p.name)}</span>${live}${attnMark(p.needs.items, p.name)}</a>`;
-  };
-  const blocks = sectionBlocks((pulse?.projects ?? []).filter(p => !archived(p.id)), { within: 'setting' });
-  const html = blocks.map(b => (b.section ? `<div class="nav-section">${esc(b.section.name)}</div>` : '') + b.projects.map(row).join('')).join('');
-  draw('#nav-projects', JSON.stringify([html, state?.projects?.map(p => [p.id, p.code, p.color])]), html);
+  sidebar.draw(online && state?.pulse ? state : null, pageProject() ?? pageMatter()?.project ?? null);
 }
 
 /**
@@ -2655,6 +2644,9 @@ function needsItems() {
 function drawNavAttention() {
   for (const { a, mark: all, level, items } of navSections()) {
     const tasks = a.dataset.view === 'operations';
+    const count = unseen(items).length;
+    const reading = a.querySelector('.sidebar-notices');
+    if (reading) reading.textContent = count ? t('{count} {count:notice|notices}', { count }) : '';
     const notices = level && (a.closest('.system-places') || (tasks && level !== 'info'));
     const label = notices ? t('{count} {count:notice|notices}', { count: unseen(items).length }) : '';
     const mark = a.matches('.nav a[data-view="system"]') ? '' : notices
@@ -9881,6 +9873,7 @@ function drawOffline() {
   drawFocus();
   drawAlerts();
   drawNavAttention();
+  drawNavProjects();
   drawStatusbar();
   drawTitle();
   if (state) {
@@ -10241,6 +10234,8 @@ async function refresh() {
   online = true;
   if (fresh && state.now) skew = new Date(state.now).getTime() - Date.now();
   $('#version').textContent = `Chiefmate ${state.version}`;
+  $('.nav-system').dataset.version = state.version;
+  $('.nav-projects-head').dataset.needsLabel = t('Needs you');
   drawPresence();
   drawFlower();
   drawPower();
@@ -11634,6 +11629,10 @@ for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-colum
   });
 }
 
+const sidebar = new Sidebar({
+  t, esc, projectTile, projectHash, sessionHash, shortDate, agentName,
+  toolName: tool => tool === 'grok' ? 'Grok' : toolName(tool),
+});
 pairOwner();
 showView();
 drawClock();
