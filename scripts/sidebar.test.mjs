@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { BROWSERS, launch, newPage, sleep } from './phone-keyboard/cdp.mjs';
-import { activeCount, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects } from '../ui/sidebar.js';
+import { activeCount, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects, turnGroups } from '../ui/sidebar.js';
 
 const time = i => new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
 const project = { id: 'shop', name: 'Shop', needs: { items: [] } };
@@ -70,6 +70,23 @@ test('Now, a project and its sidebar count working turns and running steps toget
   assert.equal(sessionKind(s.sessions.open[4]), 'waiting');
   s.sessions.open[0].phase = 'waiting';
   assert.equal(activeCount([], s.sessions.open), 0);
+});
+
+test('Today keeps a paused or interrupted step out of the working group, even with an agent attached', () => {
+  const runs = [
+    { id: 'working', steps: [{ status: 'running' }] }, { id: 'warmup' },
+    { id: 'paused', status: 'paused', agent: 'writer' }, { id: 'owner', needsYou: 1, agent: 'writer' },
+  ];
+  const sessions = [
+    session('owner', 'waiting'), session('active', 'working'), session('permission', 'permission'),
+    { ...session('closed', 'working'), status: 'ended' }, { ...session('starting', 'working'), status: 'starting' },
+  ];
+  const { working, opening, waiting } = turnGroups(runs, sessions);
+  const ids = list => list.map(x => (x.run ?? x.session).id);
+  assert.deepEqual(ids(working), ['working', 'active']);
+  assert.deepEqual(ids(opening), ['warmup', 'starting']);
+  assert.deepEqual(waiting.map(x => x.kind), ['paused', 'owner', 'owner', 'permission']);
+  assert.equal(working.length, activeCount(runs, sessions));
 });
 
 test('the first snapshot is quiet, a new result persists through reloads, a read result stays read', () => {

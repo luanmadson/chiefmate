@@ -143,10 +143,23 @@ export function shortActivity(p, { counts: c, queue, held }, t) {
   return readings;
 }
 
-// Count turns doing work, not all open windows, sessions or jobs waiting in the queue.
+// Keep all turns visible, including two conversations in different states on one project.
+// Opening a session is distinct from a turn already doing work.
+export function turnGroups(runs, sessions) {
+  const working = [], opening = [], waiting = [];
+  const add = entry => {
+    const group = entry.kind === 'active' ? working : entry.kind === 'opening' ? opening : waiting;
+    group.push(entry);
+  };
+  for (const run of runs) add({ run, kind: runKind(run) });
+  for (const session of sessions) {
+    if (session.status !== 'ended') add({ session, kind: sessionKind(session) });
+  }
+  return { working, opening, waiting };
+}
+
 export function activeCount(runs, sessions) {
-  return runs.filter(r => runKind(r) === 'active').length
-    + sessions.filter(s => s.status !== 'ended' && sessionKind(s) === 'active').length;
+  return turnGroups(runs, sessions).working.length;
 }
 
 export function activityTitle(activity, t) {

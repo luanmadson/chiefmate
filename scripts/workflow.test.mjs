@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agenda, dependencies, needsTotal, resultLine, resultOf, searchWords, windowReading } from '../ui/workflow.js';
+import { agenda, dependencies, needsTotal, queueOverview, resultLine, resultOf, searchWords, windowReading } from '../ui/workflow.js';
 
 test('search matches a reference or words across fields, without accents or case', () => {
   const item = ['EX-203', 'Revisão do catálogo', 'Edição', null];
@@ -45,6 +45,24 @@ test('only a current delivery or a reported wait establishes a dependency', () =
   assert.deepEqual(dependencies([{ run: 'a', state: 'delivery' }, { run: 'c', state: 'failed', title: 'Fix' }], cards),
     [link, { id: 'c', state: 'failed', title: 'Fix' }]);
   assert.deepEqual(dependencies(null, cards), []);
+});
+
+test('Today counts tasks, keeps queue order and links every outstanding prerequisite once per task', () => {
+  const cards = ['first', 'second', 'held', 'manager', 'external'].map(run => ({ kind: 'merge', run, title: run }));
+  const queue = Object.freeze([
+    { id: 'one', waitsAfter: ['first', 'second'], hold: 'paused' }, { id: 'two' },
+    { id: 'three', waitsAfter: ['held', 'manager', 'external'] }, { id: 'four', hold: 'account' },
+    { id: 'five', waitsAfter: [{ run: 'prior', state: 'failed' }] },
+  ]);
+  const read = items => queueOverview(items, cards, c => ['first', 'second'].includes(c.run), r => r.hold ?? '');
+  const { counts, rows } = read(queue);
+  assert.deepEqual(counts, { ready: 1, decision: 1, blocked: 3 });
+  assert.deepEqual(rows.map(row => row.run), queue);
+  assert.deepEqual(rows.map(row => row.kind), ['decision', 'ready', 'blocked', 'blocked', 'blocked']);
+  assert.deepEqual(rows[0].waits.map(w => w.card.run), ['first', 'second']);
+  assert.equal(rows[0].reason, 'paused');
+  assert.equal(rows.at(-1).waits[0].state, 'failed');
+  assert.deepEqual(read([]).counts, { ready: 0, decision: 0, blocked: 0 });
 });
 
 const result = (run, card) => resultOf({ id: 'a', status: 'done', ...run },
