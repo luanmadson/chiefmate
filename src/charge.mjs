@@ -23,6 +23,7 @@ import { planItems } from './planning.mjs';
 import { powerInfo } from './power.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
 import { citeContext, nowNote } from './prcites.mjs';
+import { managerSettlesDelivery, managerSettlesItem } from './pulse.mjs';
 import { awaitsSend, othersReview, repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
 import { holdReason, readSteer } from './steer.mjs';
@@ -285,7 +286,7 @@ export function requestsLine(config = loadConfig()) {
 
 // ---------- The project's open matters ----------
 // What the agent in charge (and the project's page) knows of the work still open, beyond the clone's main branch:
-// the board's open items, the latest runs' final summaries, the deliveries waiting for the owner and the live
+// the board's open items, the latest runs' final summaries, pending deliveries and the live
 // sessions. Only this project's, each list with a ceiling, so a long history never floods the conversation.
 
 const RECENT_FOR = 7 * 24 * 3600_000;
@@ -304,10 +305,10 @@ export const NEXT_STEP = {
  * An open item's status and next step, in words: one waiting on a pull request someone else reviews ("waitsReview",
  * src/pushes.mjs othersReview) waits for that review, not for the owner.
  */
-const stateOf = i => (i.waitsReview ? 'waiting for review' : i.status.replace('_', ' '));
+const stateOf = i => (i.waitsReview ? 'waiting for review' : i.withManager ? 'waiting for the manager' : i.status.replace('_', ' '));
 const nextOf = i => (i.waitsReview
   ? `waits for ${i.waitsReview.reviewer ? `${i.waitsReview.reviewer}'s` : "someone else's"} review of its pull request (merge_by_owner false), not for the owner: nothing for the owner to approve, and it closes by itself once merged`
-  : NEXT_STEP[i.status] ?? i.status);
+  : i.withManager ? 'the manager settles this, no owner approval needed' : NEXT_STEP[i.status] ?? i.status);
 
 /** Whether a record's "project" is projectId: its id, or its name. */
 function ofProject(config, projectId) {
@@ -331,7 +332,7 @@ function staleReason(i, byId, merged, closed = () => null) {
   if (!['in_progress', 'queued'].includes(i.status)) return null;
   if (!run) return i.run ? `its run [${i.run}] is not in Chiefmate's records` : 'no run of the crew is linked to it';
   if (GOING.includes(run.status)) return null;
-  if (run.status === 'done') return `its run [${run.id}] already ended${run.discarded ? ', its delivery discarded' : run.pullRequest || run.delivered ? ', its delivery waiting for the owner' : ''}`;
+  if (run.status === 'done') return `its run [${run.id}] already ended${run.discarded ? ', its delivery discarded' : run.pullRequest || run.delivered ? ', its delivery still pending' : ''}`;
   return `its run [${run.id}] ${run.status === 'failed' ? 'already failed' : 'was canceled'}`;
 }
 
@@ -394,8 +395,10 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
   const open = openItems(items, ours);
   const plan = open.slice(0, MAX.plan)
     .map(i => {
-      const review = othersReview(config, i, i.run ? byId.get(i.run) ?? null : null);
-      return { id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged, closed), ...(review ? { waitsReview: review } : {}) };
+      const run = byId.get(i.run);
+      const review = othersReview(config, i, run);
+      const withManager = managerSettlesItem(config, i, run);
+      return { id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged, closed), withManager, ...(review ? { waitsReview: review } : {}) };
     });
   const order = ['running', 'paused', 'waiting', 'queued'];
   const goingAll = [...byId.values()].filter(r => GOING.includes(r.status));
@@ -405,6 +408,7 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
   const deliveries = waiting.slice(0, MAX.deliveries).map(({ run: r, waited, stale }) => ({
     run: r.id, title: r.title, summary: clip(r.summary || r.outcome?.change || r.result, 300), pullRequest: r.pullRequest ?? null, branch: r.branch ?? null,
     place: deliveryPlace(r), ended: r.ended, waited, stale,
+    withManager: managerSettlesDelivery(config, r, items.find(i => ours(i.project) && i.run === r.id)),
     // Someone else reviews and merges it ("merge_by_owner": false): once sent, it waits for that person, not for the
     // owner; a local branch not sent yet waits for the owner's OK to send it (awaitsSend, src/pushes.mjs).
     byOther: config.projects?.[r.project]?.merge_by_owner === false && !awaitsSend(config, r),
@@ -427,6 +431,16 @@ const withMore = (lines, n, what) => (n > 0 ? [...lines, `- ... and ${n} more ${
 
 /** A run still going, in one line. */
 const goingLine = r => `- ${r.title} [run ${r.run}]: ${r.status}${r.step ? `, ${r.step}` : ''}${r.hold ? `, ${r.hold}` : ''}.${r.note ? ` ${r.note}` : ''}`;
+
+// Keep the assignment separate from the text so a resumed session also learns when it changes.
+const deliveryParty = d => d.byOther ? 'reviewer' : d.toSend ? 'send' : d.withManager ? 'manager' : 'owner';
+
+function deliveryLine(d, owner) {
+  const who = d.byOther ? "for someone else's review (nothing for the owner to approve)"
+    : d.toSend ? `not sent yet: someone else reviews this project's work, and it reaches them only once ${owner} allows the send on its card (Send pushes the branch and opens the pull request)`
+      : d.withManager ? 'the manager settles this, no owner approval needed' : `waiting for ${owner}'s approval`;
+  return `${d.title} [run ${d.run}]: ${d.place}, waiting for ${Math.floor(d.waited / 3600_000)} h, ${who}${d.stale && !d.byOther && !d.toSend ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`;
+}
 
 /** A board item, in one line: its next step, or why the board may be stale. */
 const planLine = i => `- #${i.id} ${i.title} (${stateOf(i)}, ${i.priority} priority): ${i.stale ? `WARNING, ${i.stale}: ${STALE_BOARD}` : `next, ${nextOf(i)}`}.${i.note ? ` ${i.note}` : ''}`;
@@ -456,7 +470,6 @@ function githubSection(github, owner) {
  */
 export function mattersText(m, owner = 'the owner', { when = 'now', at = now(), later = null } = {}) {
   const none = 'None.';
-  const hours = ms => `${Math.floor(ms / 3600_000)} h`;
   const sections = [
     ['### Planning board: open items', withMore(m.plan.map(planLine), m.more?.plan, 'open items (the planning board has them all)')],
     ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', [
@@ -464,13 +477,13 @@ export function mattersText(m, owner = 'the owner', { when = 'now', at = now(), 
       ...withMore((m.going ?? []).map(goingLine), m.more?.going, 'runs going on or queued'),
     ]],
     githubSection(m.github, owner),
-    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, withMore(m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.toSend ? `, not sent yet: someone else reviews this project's work, and it reaches them only once ${owner} allows the send on its card (Send pushes the branch and opens the pull request)` : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`), m.more?.deliveries, 'deliveries waiting')],
+    ['### Deliveries still pending (not merged, not discarded)', withMore(m.deliveries.map(d => `- ${deliveryLine(d, owner)}`), m.more?.deliveries, 'deliveries waiting')],
     ['### Runs of the last 7 days, newest first, with their final summary', withMore(m.recent.map(r => `- ${formatDateTime(r.ended)}, ${r.title} [run ${r.run}]: ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`), m.more?.recent, 'runs of the last 7 days')],
     [`### Live sessions open on this project (${owner} working with an agent)`, withMore(m.sessions.map(s => `- ${s.name} (${s.tool === 'codex' ? 'Codex' : 'Claude Code'}, ${s.mode === 'app' ? 'in the app' : 'in a window'}), open since ${formatDateTime(s.started)}.`), m.more?.sessions, 'live sessions')],
   ].filter(Boolean);
   const text = `## The project's open matters, ${when} (read at ${formatDateTime(at)})
 
-Work already done or under way may not be on the main branch of the current folder yet: a delivery waiting for ${owner} lives on its own branch or pull request. The board can lag behind the work: an item marked WARNING may already be done. When ${owner} asks to carry on with a subject, look for it here first, and say where it stands.${later ? ` ${later}` : ''}
+Work already done or under way may not be on the main branch of the current folder yet: a pending delivery lives on its own branch or pull request. Follow the assignment below even if an earlier report asks for approval. An open pull request alone does not mean ${owner} needs to act. The board can lag behind the work: an item marked WARNING may already be done. When ${owner} asks to carry on with a subject, look for it here first, and say where it stands.${later ? ` ${later}` : ''}
 
 ${sections.map(([title, lines]) => `${title}\n${lines.length ? lines.join('\n') : none}`).join('\n\n')}`;
   return text;
@@ -539,7 +552,7 @@ ${owner} talks to you directly from the project's page in the Chiefmate app. You
 ~~~
   Size: S for minutes and a few lines, M for about an hour and a few files, L for hours or many files. Risk: what could break, or reach people, if it goes wrong. "urgency": "now" only when ${owner} said it can be done right away.
 - You reach the manager only with these requests: this holds for the whole conversation. Claude Code's ListAgents/SendMessage do not reach the manager (they see only this conversation's own agents, and are refused here); it never appears in Claude Code's session list either. When you notice an error or failure of Chiefmate itself (a request not understood, outdated information here, a notice that never came), tell ${owner} in one line, without waiting to be asked.
-- An authorized request becomes work for the crew, which ends in a pull request (or a local branch) that ${owner} approves. Nothing goes live without ${owner}.
+- An authorized request becomes work for the crew. Check who handles its delivery in the current project state. Never merge or publish anything yourself.
 - The project's state below is as this conversation started. Each later message of ${owner} starts with what changed since your previous turn, when something did (your requests and the manager's answers, deliveries, runs, the board, the memory, Chiefmate's notices): it is the latest state, and replaces what you read before. Don't send the same request twice; when ${owner} asks how one is going, answer from the latest state.
 - Be short and plain: the essentials first, no jargon.`;
   const facts = [
@@ -600,6 +613,8 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
   const next = {
     requests: Object.fromEntries(requests.map(r => [r.id, requestState(r)])),
     deliveries: m.deliveries.map(d => d.run), recent: m.recent.map(r => r.run),
+    deliveryParties: Object.fromEntries(m.deliveries.map(d => [d.run, deliveryParty(d)])),
+    managerItems: m.plan.filter(i => i.withManager).map(i => i.id),
     // Every open item, not only the list's first ones: an item that only moves past its ceiling is neither closed nor new.
     plan: Object.fromEntries(openItems(items, ofProject(config, projectId)).map(i => [i.id, i.status])), memory: fingerprint(memory),
     going: Object.fromEntries(m.going.map(r => [r.run, goingLine(r)])), stale: m.plan.filter(i => i.stale).map(i => i.id),
@@ -617,10 +632,16 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
   for (const r of requests.filter(x => next.requests[x.id] !== seen.requests?.[x.id] && (x.id in (seen.requests ?? {}) || x.status !== 'pending')).reverse()) {
     lines.push(requestLine(r, owner).replace(/^- /, '- Request '));
   }
-  for (const d of m.deliveries.filter(x => !seen.deliveries?.includes(x.run) && !told.has(x.run))) lines.push(`- New delivery waiting for ${owner}: ${d.title} [run ${d.run}], ${d.place}.${d.summary ? ` ${d.summary}` : ''}`);
+  for (const d of m.deliveries) {
+    const fresh = !seen.deliveries?.includes(d.run);
+    const previous = seen.deliveryParties?.[d.run] ?? 'owner';
+    if (fresh ? !told.has(d.run) : previous !== deliveryParty(d)) {
+      lines.push(`- ${fresh ? 'New delivery' : 'Delivery update'}: ${deliveryLine(d, owner)}`);
+    }
+  }
   for (const id of (seen.deliveries ?? []).filter(x => !next.deliveries.includes(x) && !told.has(x))) {
     const r = runs.find(x => x.id === id);
-    lines.push(`- No longer waiting for ${owner}: ${r?.title ?? id} [run ${id}]${r ? `, ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}` : ''}.`);
+    lines.push(`- Delivery no longer pending: ${r?.title ?? id} [run ${id}]${r ? `, ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}` : ''}.`);
   }
   for (const r of m.recent.filter(x => !seen.recent?.includes(x.run) && !next.deliveries.includes(x.run) && !told.has(x.run)).reverse()) {
     lines.push(`- Run ended: ${r.title} [run ${r.run}], ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`);
@@ -629,7 +650,8 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
   for (const r of m.going.filter(x => seen.going?.[x.run] !== next.going[x.run] && !told.has(x.run))) {
     lines.push(`${seen.going?.[r.run] ? '- Run now: ' : '- Run in the queue or going on: '}${goingLine(r).slice(2)}`);
   }
-  for (const i of m.plan.filter(x => seen.plan?.[x.id] !== x.status || (x.stale && !seen.stale?.includes(x.id)))) {
+  for (const i of m.plan.filter(x => seen.plan?.[x.id] !== x.status || (x.stale && !seen.stale?.includes(x.id))
+    || x.withManager !== !!seen.managerItems?.includes(x.id))) {
     const what = seen.plan?.[i.id] === i.status ? stateOf(i) : seen.plan?.[i.id] ? `now ${stateOf(i)}` : `new, ${stateOf(i)}`;
     lines.push(`- Board #${i.id} ${i.title}: ${what}; ${i.stale ? `WARNING, ${i.stale}: ${STALE_BOARD}` : `next, ${nextOf(i)}`}.`);
   }
