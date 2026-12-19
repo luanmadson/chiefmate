@@ -46,7 +46,7 @@ import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
 import { memoryChangeWords } from './memory.mjs';
-import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
+import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, releaseWorkTree, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -139,7 +139,7 @@ export function sessionMcp(config, session) {
 }
 
 /** Whose a session's browser is (src/browsers.mjs): its project, or its own name for a folder outside the projects. */
-const sessionBrowser = session => ({ project: session.project ?? null, owner: `session:${session.id}`, task: session.name, name: session.name });
+const sessionBrowser = session => ({ project: session.project ?? null, owner: `session:${session.id}`, task: session.work?.subject || session.name, name: session.name, tree: session.work?.tree?.key });
 
 /** Your own copy of a repository on this computer: the folder itself, or ~/Documents/GitHub/<repository name>. */
 function ownCopy(repository) {
@@ -467,7 +467,7 @@ export function accountToOpen(config, profile, chosen = null) {
 
 /**
  * Opens a session from a profile: writes its first message and record, and starts it, in the app (the default) or,
- * with "window", in a window of its own. A profile has one session open in the app at a time: opening it again gives
+ * with "window", in a window of its own. A profile has one app session per checkout: opening it again gives
  * that one ("existing"). When Codex is not signed in, asks the owner to sign in (as a step's "needs-you" does) and
  * starts the session once that is done. message: the owner's, sent with the first message, in the app (a "Work now"
  * conversation started again clean, src/worknow.mjs; "from": the one before, where its images were uploaded).
@@ -480,12 +480,14 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   if (found?.terminal && (!terminal || written)) throw new Error(t('The free terminal opens only from its button, its desktop shortcut or its command, run by the owner.'));
   // A project's session opens with its real state: its pull requests read on GitHub now, at most a few seconds
   // (src/prcheck.mjs); one already open in the app is given back at once.
-  const already = !window && !terminal && listSessions().some(s => s.profile === found?.id && s.mode === 'app' && OPEN.includes(s.status));
+  // Worktree conversations share the tool profile, never the tool session or the approvals.
+  const matches = s => s.profile === found?.id && s.mode === 'app' && OPEN.includes(s.status) && s.work?.tree?.key === work?.tree?.key;
+  const already = !window && !terminal && listSessions().some(matches);
   if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project, { member: found.work ? found.member : null });
   const { profile, folder, prompt } = terminal ? planTerminal(config, profileId, terminal) : work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
   if (profile.charge && (window || written)) throw new Error(t('The conversation with the agent in charge happens only here in the app.'));
   const mode = window || terminal ? 'window' : 'app';
-  const open = mode === 'app' ? listSessions().find(s => s.profile === profile.id && s.mode === 'app' && OPEN.includes(s.status)) : null;
+  const open = mode === 'app' ? listSessions().find(matches) : null;
   if (open && written) throw new Error(t('"{name}" already has a session open in the app. Write to it, or end it before opening another one with this prompt.', { name: profile.name }));
   if (open) return { ...open, existing: true };
   // Resolved here and kept in the record: the window (Windows Terminal) doesn't get Chiefmate's environment.
@@ -507,7 +509,9 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // In a window, the first message always goes: it carries the manager's line (in the app, it goes with the owner's first message).
     firstMessage: prompt.blocksGiven || (mode === 'window' && !profile.charge),
     origin, created: now(), status: 'starting', requests: [], mode, ...(account ? { account: account.id } : {}), ...(profile.charge ? { charge: true, member: profile.member } : {}),
-    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { ...(work.subject ? { subject: work.subject } : {}), copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
+    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: {
+      ...(work.tree ? { tree: work.tree } : {}), ...(work.previous ? { previous: work.previous } : {}), ...(work.requestKey ? { requestKey: work.requestKey } : {}),
+      ...(work.subject ? { subject: work.subject } : {}), copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
@@ -639,6 +643,11 @@ export async function endSession(id, { fresh = false, switched = null } = {}) {
     if (session.work && OPEN.includes(session.status)) {
       const closing = closeWork(id, { fresh }).catch(error => console.error('Work now:', error.message));
       if (fresh || switched) await closing;
+      // A running tool may still be closing its files. In that case keep the folder for review.
+      if (session.work.tree && !fresh && !switched && !turn) {
+        const released = await releaseWorkTree(id).catch(() => false);
+        return { ...ended, released };
+      }
     }
     return ended;
   }
@@ -913,6 +922,11 @@ export function resumeSession(id) {
   const session = appSession(id);
   if (session.status !== 'ended') return session;
   if (!session.toolSession) throw new Error(t('This session never got to start, so there is nothing to resume: open a new one.'));
+  if (session.work?.continuedBy) throw new Error(t('This conversation was renewed. Open its newer conversation.'));
+  if (session.work?.tree?.released || (session.work?.tree && !existsSync(session.cwd))) throw new Error(t('The separate folder could not be verified. Your files were left in place.'));
+  if (session.work && session.cwd && listSessions().some(s => s.id !== id && s.cwd && !s.charge && OPEN.includes(s.status) && path.relative(session.cwd, s.cwd) === '')) {
+    throw new Error(t('Another conversation is using that folder. End it before resuming this one.'));
+  }
   note(id, t('Session resumed. The next message carries on in the same conversation.'));
   return saveSession({ ...session, status: 'open', ended: null, endedBy: null, resumed: now() });
 }
@@ -1960,13 +1974,15 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       // for a day, the owner's next message starts a new conversation (src/worknow.mjs).
       ...(s.work ? { work: true, member: s.member ?? null, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
       ...conversationLabel(config, s),
+      ...(s.work?.tree ? { separateTree: true, released: !!s.work.tree.released, base: s.work.tree.base.slice(0, 10) } : {}),
+      ...(s.work?.continuedBy ? { continuedBy: s.work.continuedBy } : {}),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,
       blocks: s.blocks ?? [], missing: s.missing ?? [], request: (s.requests ?? []).find(r => r.status === 'open') ?? null,
       ...(app ? {
         phase: appPhase(s), turn: turnOf(s.id), queued: (s.queue ?? []).length, turns: s.turns ?? 0, lastTurn: s.lastTurn ?? null,
-        said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession, asked: waitsForManager(s),
+        said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession && !s.work?.continuedBy, asked: waitsForManager(s),
         // a crew member answering a consultation of this session (src/consult.mjs)
         consulting: s.consulting ? { name: s.consulting.name, agent: s.consulting.agent, since: s.consulting.at, by: s.consulting.by } : null,
       } : {}),
@@ -1975,7 +1991,8 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
   return {
     profiles: sessionProfiles(config).map(p => ({ id: p.id, name: p.name, tool: p.tool, project: p.project, folder: p.library_folder, blocks: p.prompt_blocks, model: p.model, auto: p.auto })),
     open: records.filter(s => OPEN.includes(s.status)).map(brief),
-    recent: records.filter(s => !OPEN.includes(s.status)).slice(0, 8).map(brief),
+    // A retained checkout must remain reachable even after eight other sessions have ended.
+    recent: records.filter(s => !OPEN.includes(s.status)).filter((s, i) => i < 8 || (s.work?.tree && !s.work.tree.released && !s.work.continuedBy)).map(brief),
   };
 }
 

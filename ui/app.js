@@ -3680,6 +3680,7 @@ async function addImages(which, files) {
   const conversation = a.conversation();
   if (!conversation) return;
   for (const file of files) {
+    if (conversation !== a.conversation()) break;
     if (a.list.length >= MAX_IMAGES) {
       toast(t('At most {count} images per message.', { count: MAX_IMAGES }));
       break;
@@ -3720,7 +3721,7 @@ async function addReturn(which, file, conversation) {
     toast(error.message);
   }
   if (a.list.includes(chip) && a.conversation() === conversation) drawImageChips(which);
-  else if (chip.id) api('/api/returns', { remove: chip.id }).catch(() => {}); // taken out meanwhile
+  else if (chip.id && ![...liveDrafts.values()].some(d => d.list.includes(chip))) api('/api/returns', { remove: chip.id }).catch(() => {}); // taken out meanwhile
 }
 
 /** The attach buttons, once there are files that may be returned: their name, and the files the picker shows. */
@@ -3756,7 +3757,11 @@ async function sendReturned(which) {
   drawImageChips(which);
   try {
     const { results } = await api('/api/returns', { ids: chips.map(c => c.id) });
-    a.list = a.list.filter(c => !chips.includes(c));
+    // The live field may have switched conversations while this request was in flight.
+    for (const chip of chips) {
+      const list = [a.list, ...[...liveDrafts.values()].map(d => d.list)].find(items => items.includes(chip));
+      if (list) list.splice(list.indexOf(chip), 1);
+    }
     return results.map(r => r.text);
   } catch (error) {
     for (const c of chips) c.status = 'ready';
@@ -4663,7 +4668,29 @@ function placeLive(home) {
   follow.keep($('#live-feed'));
 }
 
+// Unsent text and attachments stay on this device, in their own conversation, until sent or the tab closes.
+const liveDrafts = new Map();
+function saveLiveDraft() {
+  if (!liveChat.id) return;
+  const field = $('#live-text');
+  stopDictation(field);
+  if (field.value || attachments.live.list.length) liveDrafts.set(liveChat.id, { text: field.value, list: attachments.live.list });
+  else liveDrafts.delete(liveChat.id);
+  attachments.live.list = [];
+  field.value = '';
+}
+
+function restoreLiveDraft(id) {
+  const draft = liveDrafts.get(id);
+  liveDrafts.delete(id);
+  $('#live-text').value = draft?.text ?? '';
+  attachments.live.list = draft?.list ?? [];
+  fitField($('#live-text'));
+  drawImageChips('live');
+}
+
 function stopLive() {
+  saveLiveDraft();
   clearInterval(liveChat.timer);
   Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, firstOpen: false, opened: new Set() });
   closeMention();
@@ -4673,13 +4700,13 @@ function stopLive() {
 /** Shows a session's conversation and follows it every 1.5 seconds. */
 function openLive(id) {
   if (liveChat.id !== id) {
+    saveLiveDraft();
     clearInterval(liveChat.timer);
     Object.assign(liveChat, { id, items: [], next: 0, data: null, firstOpen: false, opened: new Set() });
     follow.toEnd($('#live-feed')); // another conversation opens at its end
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
-    $('#live-text').value = '';
+    restoreLiveDraft(id);
     closeMention();
-    clearImages('live'); // they were for the other session's conversation
     liveChat.timer = setInterval(pollLive, 1500);
     pollLive();
   }
@@ -5031,6 +5058,8 @@ function drawLive() {
   const system = openSystem(state?.projects?.find(p => p.id === x.project)?.devUrl);
   const actions = [
     system,
+    x.separateTree && !x.released && !x.continuedBy ? `<button type="button" class="button secondary small" data-live-review="${esc(x.id)}">${esc(t('Review changes'))}</button>` : '',
+    x.separateTree && ended && !x.released && !x.continuedBy ? `<button type="button" class="button secondary small" data-clean-copy="${esc(x.id)}">${esc(t('Release clean copy'))}</button>` : '',
     assistant() && x.work ? `<button type="button" class="button secondary small" data-rename-session="${esc(x.id)}">${esc(t('Rename conversation'))}</button>` : '',
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
     x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt convo-interrupt" data-live-interrupt title="${esc(INTERRUPT_HINT())}">${esc(t('Interrupt'))}</button>` : '',
@@ -5038,7 +5067,7 @@ function drawLive() {
     // Wide, the conversation is a room over the project's page (ui/style.css): this goes back to the page; so does Esc.
     `<button type="button" class="button secondary small live-room-close" data-live-close title="Esc">${esc(t('Back to the project'))}</button>`,
   ].join('');
-  const work = x.work ? ` <span class="tag">${esc(assistant() ? t('Live') : t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
+  const work = x.work ? ` <span class="tag">${esc(assistant() ? t('Live') : t('Work now'))}</span>${x.separateTree ? ` <span class="hint">${esc(x.released ? t('Copy released') : t('Separate copy from {base}', { base: x.base }))}</span>` : x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
   const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end, or after 30 minutes with no activity.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>`
     // Quiet for a day: the next message starts a new conversation. Gone quiet: the crew went back to work in the project.
@@ -5047,7 +5076,7 @@ function drawLive() {
   const head = `<div class="live-title"><span class="primary">${sessionChip(x, 28, true)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} {count:turn|turns}', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.name, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
+  draw('#live-head', JSON.stringify([x.id, x.name, x.status, x.phase, x.released, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
 
   draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x));
 
@@ -5094,7 +5123,7 @@ function drawProjectLive(id) {
   }
   const sessions = liveSessionsOf(id);
   const open = sessions.filter(x => x.status !== 'ended');
-  const earlier = sessions.filter(x => x.status === 'ended').slice(0, 4);
+  const earlier = sessions.filter(x => x.status === 'ended').filter((x, i) => i < 4 || (x.separateTree && !x.released && !x.continuedBy));
   const chosen = (lead && pageLiveSession() === lead.id ? lead : null) ?? sessions.find(x => x.id === pageLiveSession()) ?? open[0] ?? null;
   const profiles = (state.sessions?.profiles ?? []).filter(p => p.project === id && !open.some(x => x.profile === p.id));
   // the sessions in a window of their own (and your free terminal): no conversation here, but End
@@ -5103,7 +5132,7 @@ function drawProjectLive(id) {
   // A "Work now" session says whose it is: the agent's face and name.
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
       <span class="primary">${x.work ? `${sessionChip(x)}${esc(`${assistant() ? workerName(x) : t('Work now with {name}', { name: workerName(x) })} · ${toolName(x.tool)}`)}` : esc(toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
-      <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
+      <span class="hint">${esc([x.separateTree && !x.continuedBy ? (x.released ? t('Copy released') : t('Separate copy')) : '', x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   const windowCard = x => `<div class="live-card live-window">
       <span class="primary">${sessionChip(x)}${esc(x.name ?? toolName(x.tool))}</span>${stateHtml(sessionState(x))}
       <span class="hint">${esc([toolName(x.tool), x.terminal ? t('free: you approve each action') : t('in a window'), t('open since {time}', { time: clockTime(x.started) })].join(' · '))}</span>
@@ -5138,13 +5167,13 @@ function drawProjectLive(id) {
   const items = profileItems(profiles, { t, esc, toolName, shortModel }).map(x => (here ? { ...x, ways: [{ attrs: x.attrs, name: t('In the app') }, { attrs: `${x.attrs} data-window="1"`, name: t('In a window') }] } : x));
   const off = noClone ? t('No clone of yours on this computer: set "local_clone" in its settings.') : '';
   const html = `${line}${requests}<div class="live-list">
-      ${assistant() && c && !workSession(id) ? newChatButton(noClone) : ''}${pinned}${open.map(card).join('')}${windows.map(windowCard).join('')}
+      ${assistant() && c ? newChatButton(noClone) : ''}${pinned}${open.map(card).join('')}${windows.map(windowCard).join('')}
       ${choiceHtml({ label: assistant() ? t('Other session options') : t('New session'), one: profiles.length ? t('New session: {tool}', { tool: toolName(profiles[0].tool) }) : '', items, key: `new-session:${id}`, off }, { esc })}
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length || lead ? '' : hintHelp(t('Claude Code or Codex here in the app, in your clone of the project.'), t("You see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."), { key: 'live-intro' })}`;
   const who = c ? member(c.agent, id) : null;
-  const signature = [id, sessions.map(x => [x.id, x.name, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), lead && [lead.id, lead.status, lead.phase, lead.queued, waitKey(lead)],
+  const signature = [id, sessions.map(x => [x.id, x.name, x.status, x.phase, x.released, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), lead && [lead.id, lead.status, lead.phase, lead.queued, waitKey(lead)],
     windows.map(x => [x.id, x.status, x.phase, x.released]), c?.requests, who && [faceState(who), who.name], chosen?.id, profiles.map(p => [p.id, p.name, p.model]), here, !!noClone, language(), line];
   // An open menu stays as it is under the pointer or the keyboard; the list is drawn again once it closes.
   if (!$('#project-live-list details.menu[open]') && draw('#project-live-list', JSON.stringify(signature), html) && line) applyFolds();
@@ -5178,7 +5207,14 @@ async function sendLive() {
     const returned = await sendReturned('live');
     if (!returned || liveChat.id !== id) return;
     const m = await api('/api/session/say', { id, text: returned.length ? [text.trim(), ...returned].filter(Boolean).join('\n\n') : text, ...(images.length ? { images } : {}), ...replyPayload(quotes.get(`live:${id}`)) });
-    $('#live-text').value = '';
+    if (liveChat.id !== id) {
+      const draft = liveDrafts.get(id);
+      if (draft?.text === text) draft.text = '';
+      if (draft) draft.list = draft.list.filter(c => !images.includes(c.id));
+      if (!m.consult) quotes.delete(`live:${id}`);
+      return;
+    }
+    if ($('#live-text').value === text) $('#live-text').value = '';
     fitField($('#live-text'));
     clearImages('live');
     // The reply went with it; a question to a member of the crew ("@Name") keeps it for the message to the agent.
@@ -6748,7 +6784,8 @@ function drawProjectActions(id, info) {
       : other?.fallback === 'lead' ? t("The task is at its team lead's step, which only reads: this session is separate from it")
         : tasks.queued.length ? t('A task of this project is in the queue, not started yet: this session is separate from it') : '';
   const workNow = !c ? ''
-    : assistant() ? (work ? big(`data-work-open="${esc(work.id)}"`, t('Continue conversation'), work.name, ' primary') : newChatButton(noClone))
+    : assistant() ? [newChatButton(noClone), ...liveSessionsOf(id).filter(s => s.work && s.status !== 'ended')
+      .map(s => big(`data-work-open="${esc(s.id)}"`, `${workerName(s)} · ${toolName(s.tool)}`, t('Continue conversation')))].join('')
     : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session with {name}', { name: worker }), `${worker} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary', sessionChip(work))
       : ready.length ? big(`data-work-now="${tool}" data-separate="1"${noClone}`, tool === 'codex' ? t('Open a separate session on Codex') : t('Open a separate session'), apart)
         : big(`data-work-now="${tool}"${noClone}`, tool === 'codex' ? t('Work now on Codex') : t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
@@ -7984,12 +8021,34 @@ function startBuilder(start) {
   builder.off = (start.off ?? []).filter(n => hasName(names, n));
 }
 
+/** A local comparison. A file in common is a reason to check, not proof of a merge conflict. */
+async function showWorkChanges(session) {
+  const report = await api('/api/session/changes', { id: session.id });
+  const dialog = $('#live-review');
+  $('#review-name').textContent = session.name;
+  const unique = report.files.filter(file => !report.overlap.includes(file));
+  const info = [
+    t('{count} changed {count:file|files} since {base}', { count: report.count, base: session.base }),
+    report.pending ? t('This copy has local files or edits. It will be kept.') : '',
+    report.conflict ? t('Git found a conflict between committed versions. Resolve it before combining the work.') : '',
+    report.incomplete ? t('Some folders could not be compared. Check them before combining changes.') : '',
+    report.overlap.length ? t('Check these files in common before combining changes') + '\n' + report.overlap.join('\n')
+      : !report.incomplete && !report.conflict ? t('No files in common found. Test the combined result before publishing.') : '',
+    unique.length ? unique.join('\n') : '',
+    report.count > report.files.length ? t('Only the first {count} files are listed.', { count: report.files.length }) : '',
+    t('This check does not merge or publish anything.'),
+  ];
+  $('#review-result').textContent = info.filter(Boolean).join('\n\n');
+  if (!dialog.open) dialog.showModal();
+}
+
+const openingChats = new Set();
 const newChatButton = unavailable => `<button type="button" class="button small" data-new-work${unavailable}>${esc(t('New conversation'))}</button>`;
 
 /** The subject belongs to this conversation only. Opening and resuming are distinct actions. */
 async function conversationDialog(project, button) {
   const dialog = $('#conversation-dialog');
-  if (dialog.open || !assistant() || !project) return;
+  if (dialog.open || !assistant() || !project || openingChats.has(project)) return;
   const id = button.dataset.renameSession;
   const current = id && allSessions().find(s => s.id === id && s.project === project);
   if (id && !current) return;
@@ -7999,6 +8058,8 @@ async function conversationDialog(project, button) {
   form.elements.subject.value = current?.customSubject || '';
   form.elements.tool.value = workToolOf(project);
   form.querySelector('fieldset').hidden = !!id;
+  $('#conversation-copy').hidden = !!id || !allSessions().some(s => s.project === project && s.status !== 'ended' && !s.charge);
+  $('#conversation-help').textContent = $('#conversation-copy').hidden ? t('Choose a subject or leave it blank to use the date.') : t('Give this copy a subject or use the suggested number.');
   $('#conversation-submit').textContent = id ? t('Save') : t('Open');
   dialog.returnValue = '';
   dialog.showModal();
@@ -8010,7 +8071,12 @@ async function conversationDialog(project, button) {
     await refresh();
     return;
   }
-  await workNow(project, form.elements.tool.value, button, { separate: true, subject });
+  openingChats.add(project);
+  try {
+    await workNow(project, form.elements.tool.value, button, { separate: true, subject, requestKey: crypto.randomUUID() });
+  } finally {
+    openingChats.delete(project);
+  }
 }
 
 /**
@@ -10261,7 +10327,7 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', menuKey, true); // Escape and the arrows in an open menu (ui/choose.js)
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-needs-refuse],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-new-work],[data-rename-session],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-needs-refuse],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-new-work],[data-live-review],[data-clean-copy],[data-rename-session],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -10275,6 +10341,16 @@ document.addEventListener('click', async event => {
       return;
     } else if (target.hasAttribute('data-project-live')) {
       await workLive(pageProject());
+      return;
+    } else if (target.dataset.liveReview || target.dataset.cleanCopy) {
+      const x = allSessions().find(s => s.id === (target.dataset.liveReview || target.dataset.cleanCopy));
+      if (!x) return;
+      if (target.dataset.liveReview) await showWorkChanges(x);
+      else if (await confirmDialog(t('Release clean copy'), t('Only a verified clean folder with no outstanding commits can be released. Its conversation stays available.'), t('Release clean copy'))) {
+        const result = await api('/api/session/release-tree', { id: x.id });
+        toast(result.released ? t('Copy released') : t('The separate folder was kept. Review its files and commits.'));
+        await refresh();
+      }
       return;
     } else if (target.hasAttribute('data-new-work') || target.dataset.renameSession) {
       await conversationDialog(pageProject(), target);
@@ -10515,15 +10591,17 @@ document.addEventListener('click', async event => {
       if (!window) location.hash = sessionHash(session);
     } else if (target.dataset.sessionEnd) {
       const x = allSessions().find(o => o.id === target.dataset.sessionEnd);
-      const text = x?.work
+      const text = x?.separateTree
+        ? t('End "{name}" and save its summary? The separate folder stays if it has pending work. Nothing is merged or published.', { name: x.name })
+        : x?.work
         ? t('"{name}" ends, and anything the agent is doing stops. A summary of what was done and what is left open is kept for the next conversation, the manager is told, and a crew task you paused goes back to the queue.', { name: x?.name ?? '' })
         : x?.mode === 'app'
         ? t('"{name}" ends, and anything the agent is doing stops. Its history stays here, and Resume carries on in the same conversation.', { name: x?.name ?? '' })
         : t('The window of "{name}" closes, and anything the agent is doing stops. The conversation itself stays in the history of the tool.', { name: x?.name ?? '' });
       const ok = await confirmDialog(t('End session'), text, t('End'));
       if (!ok) return;
-      await api('/api/session/end', { id: target.dataset.sessionEnd });
-      toast(t('Session ended.'));
+      const result = await api('/api/session/end', { id: target.dataset.sessionEnd });
+      toast(x?.separateTree ? (result.released ? t('Copy released') : t('The separate folder was kept. Review its files and commits.')) : t('Session ended.'));
       if (liveChat.id === target.dataset.sessionEnd) pollLive();
     } else if (target.dataset.context) {
       const { text } = await api(`/api/run/${encodeURIComponent(target.dataset.context)}/context/${target.dataset.step}`);

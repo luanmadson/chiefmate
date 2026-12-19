@@ -136,7 +136,9 @@ export function dropBrowserOutput(runId, { olderThan = null, root = OUTPUTS } = 
   }
 }
 
-const browserDir = project => path.join(BROWSERS, safeName(project ?? 'other'));
+// A parallel live conversation uses its own browser profile and bridge. It cannot yield a sibling's tabs.
+const browserDir = (project, tree = null) => tree && /^[a-f0-9]{24}$/.test(tree)
+  ? path.join(BROWSERS, '.live', tree) : path.join(BROWSERS, safeName(project ?? 'other'));
 
 /**
  * Prepares a project's browser for a step or a session: its profile, its theme and the configuration Playwright's MCP
@@ -145,7 +147,7 @@ const browserDir = project => path.join(BROWSERS, safeName(project ?? 'other'));
  */
 export function prepareBrowser(config, who) {
   const look = projectLook(config, who.project, who.name);
-  const dir = browserDir(who.project);
+  const dir = browserDir(who.project, who.tree);
   const profile = path.join(dir, 'profile');
   const theme = path.join(dir, 'theme');
   ensureDir(profile);
@@ -196,7 +198,7 @@ export function browserServers(config, servers, who) {
     }
     const whole = [...args, '--config', file];
     if (!who.keep) return [name, { ...server, args: whole }];
-    const dir = browserDir(who.project);
+    const dir = browserDir(who.project, who.tree);
     const record = path.join(dir, `${HOST}${safeName(who.owner)}-${safeName(name)}.json`);
     return [name, { ...server, command: process.execPath, args: [BRIDGE, 'bridge', record, who.keep, path.join(dir, 'profile'), '--', server.command, ...whole] }];
   }));
@@ -211,11 +213,11 @@ const yielding = new Set();
  * src/browserhost.mjs), so the profile is free. Playwright tries the profile for about 5 seconds, so it finds it free.
  * Never throws. Returns the ids of the sessions whose browser closed.
  */
-export async function takeBrowser(event, { project, owner }) {
+export async function takeBrowser(event, { project, owner, tree }) {
   if (!usesBrowser(event)) return [];
   const closed = [];
   try {
-    const dir = browserDir(project);
+    const dir = browserDir(project, tree);
     if (!existsSync(dir)) return [];
     for (const f of readdirSync(dir).filter(x => x.startsWith(HOST) && x.endsWith('.json') && !x.startsWith(`${HOST}${safeName(owner)}-`))) {
       const record = path.join(dir, f);

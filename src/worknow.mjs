@@ -24,6 +24,7 @@ import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
 import { consultable, liveText, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
+import { createLiveTree, releaseLiveTree, restoreLiveTree, reviewLiveTree, verifyLiveTree } from './livework.mjs';
 import { LEAD, readMemory } from './leads.mjs';
 import { projectCodes } from './matters.mjs';
 import { applyMemory, drawerLines, memoryDrawers, memoryRule, readCraft, readDecisions, readNow, takeMemoryBlock } from './memory.mjs';
@@ -294,11 +295,14 @@ ${owner}'s "Work now" conversation before this one had been quiet since ${format
   const crew = where.crew ?? [];
   parts.push(`## Where you work
 ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends, or after ${IDLE_MINUTES} minutes with no activity, and pauses again when ${owner} writes)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
+  if (where.tree) parts.push(`## Parallel conversation
+This conversation owns only ${where.dir}, a Git worktree at ${where.tree.base}. Work inside it, not in the owner's original folder or any sibling worktree. Uncommitted changes in those folders are absent. Use a distinct branch before committing. Do not remove a worktree, reset another branch, merge or publish without the owner's approval. Check changes against the current base and report conflicts and test results before integration. The project memory is shared. Keep unfinished work and its summary specific to this subject. Use the separate browser and an unused port for local previews.`);
   if (!apart) {
     parts.push(`## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`);
     parts.push(...memberSections(config, projectId, profile));
   }
   parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions, apart, drawers: !!profile.member && !!workMemoryKey(config, { project: projectId, member: profile.member }) }));
+  if (where.tree) parts.push('For this conversation, follow the separate checkout rule above even if older project notes name another folder. Never switch to a branch already in use elsewhere. If the common base is behind, report it and plan updates in your own worktree.');
   parts.push(where.about
     ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and ${openingAnswer(owner, '', apart)}`
     : fresh?.message ? `## Now\nRead the documentation's index (${apart ? 'your standing instructions say where, ' : ''}when there is one) and what you need of the above, then answer the message from ${owner} that comes right after this one.`
@@ -612,7 +616,7 @@ export function workLine(sessions, config = loadConfig()) {
   const open = sessions.filter(s => s.work && s.mode === 'app' && s.status === 'open');
   if (!open.length) return '';
   const owner = config.owner || 'the owner';
-  const what = s => `${config.projects?.[s.project]?.name ?? s.project} with ${s.memberName ?? 'its agent'} since ${formatDateTime(s.started ?? s.created)}${s.work?.copy ? ', in a separate copy' : ''}`;
+  const what = s => `${config.projects?.[s.project]?.name ?? s.project}${s.work?.subject ? `, subject ${JSON.stringify(s.work.subject)} [${s.id}]` : ''} with ${s.memberName ?? 'its agent'} since ${formatDateTime(s.started ?? s.created)}${s.work?.copy ? ', in a separate copy' : ''}`;
   const working = open.filter(s => !s.work.quiet);
   const quiet = open.filter(s => s.work.quiet);
   return [
@@ -681,6 +685,70 @@ export function staleWork(session, at = Date.now()) {
 const opening = new Map();
 const restarting = new Map();
 
+function serialized(project, fn) {
+  const next = (opening.get(project) ?? Promise.resolve()).then(fn);
+  const done = next.catch(() => {});
+  opening.set(project, done);
+  done.then(() => { if (opening.get(project) === done) opening.delete(project); });
+  return next;
+}
+
+const active = session => session && ['open', 'login', 'starting'].includes(session.status);
+const sameDir = (a, b) => !!a && !!b && path.relative(a, b) === '';
+
+/** On a second click, retry only the request that opened this particular conversation. */
+function previousOpening(list, key) {
+  if (!key) return null;
+  const same = list.find(s => s.work?.requestKey === key);
+  if (same && !active(same)) throw new Error(t('This conversation already ended. Start a new one.'));
+  return same;
+}
+
+/** The copy belongs to the conversation even after a day of inactivity. */
+export async function resumeWork(id, config = loadConfig()) {
+  const sessions = await import('./sessions.mjs');
+  const saved = sessions.readSession(id);
+  if (!saved?.work) return sessions.resumeSession(id);
+  return serialized(saved.project, async () => {
+    const session = sessions.readSession(id);
+    if (session.status !== 'ended' || !session.toolSession) return sessions.resumeSession(id);
+    if (session.work.continuedBy) throw new Error(t('This conversation was renewed. Open its newer conversation.'));
+    if (sessions.turnOf(id)) throw new Error(t('The previous turn is still stopping. Try again in a moment.'));
+    if (sessions.listSessions().some(s => s.id !== id && active(s) && !s.charge && sameDir(session.cwd, s.cwd))) {
+      throw new Error(t('Another conversation is using that folder. End it before resuming this one.'));
+    }
+    if (session.work.tree) {
+      await restoreLiveTree(session, sessions.projectClone(config.projects?.[session.project]));
+      sessions.updateWork(id, { tree: { ...session.work.tree, released: null } });
+    }
+    return sessions.resumeSession(id);
+  });
+}
+
+/** Closing never removes another conversation's working copy. Resume waits for this check. */
+export async function releaseWorkTree(id, config = loadConfig()) {
+  const sessions = await import('./sessions.mjs');
+  const saved = sessions.readSession(id);
+  if (!saved?.work?.tree) return false;
+  return serialized(saved.project, async () => {
+    const session = sessions.readSession(id);
+    if (!session?.work?.tree || session.status !== 'ended' || session.work.continuedBy || sessions.turnOf(id)) return false;
+    if (session.work.tree.released) return true;
+    if (sessions.listSessions().some(s => s.id !== id && active(s) && sameDir(session.cwd, s.cwd))) return false;
+    const head = await releaseLiveTree(session, sessions.projectClone(config.projects?.[session.project]));
+    if (head) sessions.updateWork(id, { tree: { ...session.work.tree, released: head } });
+    return !!head;
+  });
+}
+
+export async function workChanges(id, config = loadConfig()) {
+  const sessions = await import('./sessions.mjs');
+  const session = sessions.readSession(id);
+  if (!session?.work?.tree || session.work.tree.released || session.work.continuedBy) throw new Error(t('Session not found.'));
+  return reviewLiveTree(session, sessions.listSessions(), sessions.projectClone(config.projects?.[session.project]));
+}
+
+
 /**
  * "Work now", the owner's click on a project's page: opens (or brings back) the project's session at once. When a run
  * of the crew is going on in the project, "choice" or else "work_now_mode" decides: "pause" (the run pauses at a safe
@@ -691,19 +759,17 @@ const restarting = new Map();
  * context, or its next message when the session was open. A session open but quiet for FRESH_HOURS is not brought
  * back: it ends with its summary and the new one opens from it ("fresh": the old one's id), with "message" (the owner's,
  * from sayToWork) in its first turn.
- * member: the agent the owner chose (workMember: its key or its id in the crew), else the agent in charge. One "Work now"
- * session per project at a time (they share the owner's clone): with another member's open, nothing opens and
+ * requestKey: an explicit New conversation in assistant view. An additional one uses its own Git worktree.
+ * member: the agent the owner chose, else the agent in charge. For the original Work now action with another member's open,
  * { switch: { id, member, memberName, to, toName } } asks the owner first; "replace" (their yes) ends that one with its
  * summary and opens the new one. A member at work on a task of the project goes to that task's live conversation
  * (taskConversation), as the agent of a task does with no member.
  */
 export function openWork(projectId, options = {}) {
-  const next = (opening.get(projectId) ?? Promise.resolve()).then(() => openNow(projectId, options)).finally(() => restarting.delete(projectId));
-  opening.set(projectId, next.catch(() => {}));
-  return next;
+  return serialized(projectId, () => openNow(projectId, options).finally(() => restarting.delete(projectId)));
 }
 
-async function openNow(projectId, { tool = 'claude', subject = '', choice = null, dryRun = false, about = null, message = null, separate = false, run = null, member = null, replace = false, config = loadConfig() }) {
+async function openNow(projectId, { tool = 'claude', subject = '', requestKey = null, choice = null, dryRun = false, about = null, message = null, separate = false, run = null, member = null, replace = false, config = loadConfig() }) {
   const sessions = await import('./sessions.mjs');
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
@@ -713,12 +779,15 @@ async function openNow(projectId, { tool = 'claude', subject = '', choice = null
   // agent, in the task's session (src/talk.mjs), instead of a separate one that knows nothing of it. "separate" (the
   // owner's choice), "Call engineering" (about) and a conversation started again (message) open the session as before.
   const notes = [];
-  if (!separate && !about && !message && tool === 'claude') {
+  if (requestKey != null && (!assistantView(config) || typeof requestKey !== 'string' || !/^[a-z0-9-]{16,64}$/i.test(requestKey) || about || replace || run)) {
+    throw new Error(t('Invalid conversation request. Refresh the page and try again.'));
+  }
+  if (!requestKey && !separate && !about && !message && tool === 'claude') {
     const routed = await taskConversation(projectId, { run, dryRun, config, member: chosen?.id ?? null });
     if (routed.talk || routed.choose) return routed;
     notes.push(...routed.notes);
   }
-  const opened = await openSeparate(sessions, projectId, { tool, subject, choice, dryRun, about, message, config, chosen, replace });
+  const opened = await openSeparate(sessions, projectId, { tool, subject, requestKey, choice, dryRun, about, message, config, chosen, replace });
   if (notes.length && !dryRun && !opened.existing && opened.id) for (const line of notes) sessions.noteSession(opened.id, line);
   return notes.length ? { ...opened, notes } : opened;
 }
@@ -747,11 +816,19 @@ export async function taskConversation(projectId, { run = null, dryRun = false, 
 }
 
 /** "Work now"'s separate session with the agent in charge, or the member chosen (see openWork). */
-async function openSeparate(sessions, projectId, { tool, subject, choice, dryRun, about, message, config, chosen = null, replace = false }) {
+async function openSeparate(sessions, projectId, { tool, subject, requestKey, choice, dryRun, about, message, config, chosen = null, replace = false }) {
   const project = config.projects[projectId];
   const who = chosen ?? workMember(config, projectId);
   const profileId = workProfileId(projectId, tool, who.inCharge ? null : who.id);
-  const open = sessions.listSessions().find(s => s.work && s.project === projectId && s.mode === 'app' && ['open', 'login', 'starting'].includes(s.status));
+  const records = sessions.listSessions();
+  const projectRecords = records.filter(s => s.project === projectId);
+  const repeated = previousOpening(projectRecords, requestKey);
+  if (repeated) return { ...repeated, existing: true };
+  const live = projectRecords.filter(s => active(s) && s.work && s.mode === 'app');
+  // A message renewing a stale conversation must never go to its more recently opened sibling.
+  const open = message ? live.find(s => s.id === message.from || s.work.previous === message.from)
+    : requestKey ? null : live.find(s => !chosen || s.member === who.id) ?? live[0];
+  if (message && !open) throw new Error(t('This conversation already ended. Start a new one.'));
   const stale = staleWork(open);
   // Another member's session open: the owner says first whether it ends for this one (a message, from sayToWork, goes to
   // the one open, as always).
@@ -770,12 +847,28 @@ async function openSeparate(sessions, projectId, { tool, subject, choice, dryRun
   const clone = sessions.projectClone(project);
   if (!clone) throw new Error(t('No clone of yours on this computer: set "local_clone" in its settings.'));
   const crew = await crewOn(projectId);
+  const continuing = (stale || other) && open?.work?.tree;
+  const parallel = !!requestKey && (live.length > 0 || records.some(s => active(s) && !s.charge && sameDir(clone, s.cwd)));
+  if (parallel || continuing) choice = 'copy';
   if (!['pause', 'copy'].includes(choice)) choice = crew.length && workMode(config) !== 'ask' ? workMode(config) : null;
   if (crew.length && !choice) return { conflict: crew };
-  const copy = crew.length > 0 && choice === 'copy';
-  const dir = copy ? await separateCopy(clone, projectId, { dryRun }) : clone;
+  const copy = !!(parallel || continuing || (crew.length && choice === 'copy'));
+  let isolated = null;
+  if (continuing) {
+    await verifyLiveTree(open, clone);
+    isolated = { dir: open.cwd, tree: continuing };
+  } else if (parallel) {
+    // Check the tool and account before creating anything. The client supplies no path or Git reference.
+    if (!dryRun) sessions.accountToOpen(config, workProfile(config, projectId, tool, [], who.id));
+    isolated = await createLiveTree(clone, { dryRun });
+  }
+  const dir = isolated?.dir ?? (copy ? await separateCopy(clone, projectId, { dryRun }) : clone);
   const title = assistantView(config) ? cleanSubject(subject || (stale && open.work.subject)) : '';
-  const where = { dir, copy, ...(title ? { subject: title } : {}), crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
+  const displaySubject = title || (parallel ? t('Conversation {number}', { number: projectRecords.filter(s => s.work).length + 1 }) : '');
+  const key = requestKey || (stale && open.work.requestKey);
+  const where = { dir, copy, ...(isolated ? { tree: isolated.tree } : {}), ...(key ? { requestKey: key } : {}),
+    ...(stale ? { previous: open.id } : {}), ...(displaySubject ? { subject: displaySubject } : {}),
+    crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
   // The conversation quiet for a day, or the other member's the owner chose to end, ends first, so its summary is in the
   // new one's context; what would keep the new one from opening (its account out of usage, say) is told before that.
   if (other) {
@@ -801,7 +894,16 @@ async function openSeparate(sessions, projectId, { tool, subject, choice, dryRun
   }
   // The crew's runs pause only once the session answered (pauseCrew, from its first turn that went through): a session
   // that can't answer (its account out of usage, say) never stops the crew.
-  const session = await sessions.openSession(profileId, { config, work: { ...where, pause: choice === 'pause' && crew.length > 0 }, ...(message ? { message } : {}) });
+  let session;
+  try {
+    session = await sessions.openSession(profileId, { config, work: { ...where, pause: choice === 'pause' && crew.length > 0 }, ...(message ? { message } : {}) });
+  } catch (error) {
+    if (parallel && !sessions.listSessions().some(s => sameDir(dir, s.cwd))) {
+      await releaseLiveTree({ status: 'ended', cwd: dir, work: where }, clone).catch(() => null);
+    }
+    throw error;
+  }
+  if (continuing) sessions.updateWork(open.id, { continuedBy: session.id });
   tellManager(openedNews(config, sessions.readSession(session.id) ?? session, where.crew), config);
   return { ...(sessions.readSession(session.id) ?? session), ...(stale && !other ? { fresh: open.id } : {}), ...(other ? { replaced: open.id } : {}) };
 }
@@ -815,7 +917,10 @@ async function openSeparate(sessions, projectId, { tool, subject, choice, dryRun
 export async function sayToWork(id, text, { by = 'owner', images = null, replyTo = null, config = loadConfig() } = {}) {
   const sessions = await import('./sessions.mjs');
   const session = sessions.readSession(id);
-  if (by !== 'owner' || !(staleWork(session) || restarting.get(session?.project) === id)) return sessions.sayToSession(id, text, { by, images, replyTo });
+  if (by !== 'owner' || !(staleWork(session) || restarting.get(session?.project) === id)) {
+    if (session?.work && session.status === 'ended' && (String(text ?? '').trim() || images?.length)) await resumeWork(id, config);
+    return sessions.sayToSession(id, text, { by, images, replyTo });
+  }
   const message = clip(String(text ?? '').trim(), 20_000);
   const attached = takeImages(`session/${id}`, images);
   if (!message && !attached.length) throw new Error(t('Write a message.'));

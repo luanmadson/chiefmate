@@ -3808,6 +3808,10 @@ kbd { display: inline-block; min-width: 1.5rem; padding: 0.05rem 0.35rem; border
 #conversation-dialog input[type=radio] { accent-color: var(--accent); }
 html.assistant-view .live-card .primary { overflow-wrap: anywhere; }
 html.assistant-view #live-head .primary { overflow-wrap: anywhere; }
+#live-review h2, #live-review p, #conversation-copy { overflow-wrap: anywhere; }
+#live-review { width: min(620px, calc(100vw - 32px)); }
+#conversation-copy { color: var(--strong); margin-top: 0.6rem; }
+.project-actions [data-work-open] { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 #conversation-dialog h2 { margin: 0 0 1rem; overflow-wrap: anywhere; }
 #conversation-dialog input[type=text] { display: block; width: 100%; margin-top: 0.35rem; }
 #conversation-dialog fieldset { border: 1px solid var(--line); margin: 1rem 0; padding: 0.6rem; }
