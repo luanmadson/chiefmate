@@ -172,6 +172,14 @@ export const notePr = (text, fields) => change(data => {
   return p ? Object.assign(p, fields) : null;
 });
 
+// The end of an opinion may qualify the verdict. Reject an oversized field
+// before writing either field rather than saving a different recommendation.
+function cardText(value, field) {
+  const text = String(value).replace(/\s+/g, ' ').trim();
+  if (text.length > 4000) throw new Error(`The ${field} exceeds 4000 characters. Shorten it and try again. Nothing was saved.`);
+  return text;
+}
+
 /** The manager writes what a card says: "summary" (what it is), "recommend" (its recommendation) and "level" (1 to 3). Never merges. */
 export function describePr(text, { summary, recommend, level } = {}, config = loadConfig()) {
   const key = prKey(text);
@@ -182,8 +190,11 @@ export function describePr(text, { summary, recommend, level } = {}, config = lo
   if (![summary, recommend, level].some(given)) throw new Error('What should the card say? --summary <text>, --recommend <text> and/or --level <1-3>.');
   const note = {
     ...p.note,
-    ...(given(summary) ? { summary: clip(summary, 600) } : {}), ...(given(recommend) ? { recommend: clip(recommend, 400) } : {}),
-    ...(given(level) ? { level: parseLevel(level) } : {}), at: now(), head: p.head,
+    ...(given(summary) ? { summary: cardText(summary, 'summary') } : {}),
+    ...(given(recommend) ? { recommend: cardText(recommend, 'recommendation') } : {}),
+    ...(given(level) ? { level: parseLevel(level) } : {}), at: now(),
+    // Editing the level or summary does not renew an older verdict.
+    head: p.note?.recommend && !given(recommend) ? p.note.head : p.head,
   };
   notePr(key, { note });
   return { ...p, note };

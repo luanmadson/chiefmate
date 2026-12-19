@@ -50,6 +50,37 @@ export function refOf(c, codes = {}) {
   return c.kind === 'decision' && c.item ? taskRef({ id: c.item, project: c.project }, codes) : '';
 }
 
+// Keep the words of the decision, including any condition after a short
+// verdict. A question's recommended option is already marked on its button.
+export function decisionFacts(c, t, waiting = false) {
+  const change = c.change?.trim() || '';
+  const risk = c.risk?.trim() || '';
+  const needs = c.brief?.needs?.trim() || '';
+  const signs = c.signs ?? [];
+  const quiet = risk === t('No risk noted.');
+  const sameSign = signs.some(s => s.text === risk);
+  const advice = c.recommend?.trim() || c.recommendShort || '';
+  const choice = c.kind === 'question' && c.options?.includes(advice);
+  const old = t('The manager wrote this before its latest commits.');
+  const stale = !!c.sessionPr && advice.endsWith(old);
+  let recommendation = stale ? advice.slice(0, -old.length).trim() : advice;
+  // Only the generated action label changes. Keep the manager's reason in full.
+  if (waiting && c.kind === 'decision' && c.advice === 'now' && c.recommendShort && recommendation.startsWith(c.recommendShort)) {
+    recommendation = t('Approve for the queue') + recommendation.slice(c.recommendShort.length);
+  }
+  // Older card notes were shortened on save. A trailing ellipsis at that
+  // exact boundary is a reason to check the source, not evidence of approval.
+  const legacy = (v, n) => v?.length === n && v.endsWith('…');
+  const incomplete = !!c.sessionPr && (legacy(c.what, 600) || legacy(recommendation, 400));
+  return {
+    change: waiting && c.kind === 'decision' ? t('It joins the queue and waits for the earlier work to be resolved.') : change,
+    risk: quiet || sameSign ? '' : risk, quiet: quiet ? risk : '',
+    needs: needs && !risk.includes(needs) ? needs : '',
+    recommendation: choice ? '' : recommendation,
+    stale: stale ? old : '', incomplete,
+  };
+}
+
 /** The signs under a card's title ([{ state: good, bad, wait, warn or none, text }]): who reviewed it, its checks, who opened it. */
 export const signsHtml = (signs, esc) => (signs?.length
   ? `<ul class="need-signs">${signs.map(s => `<li data-state="${esc(s.state)}">${esc(s.text)}</li>`).join('')}</ul>` : '');

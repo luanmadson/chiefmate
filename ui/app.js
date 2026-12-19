@@ -18,7 +18,7 @@ import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
 import { Sidebar, activeCount, activityTitle, projectActivity, shortActivity, stateWords, turnGroups } from './sidebar.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
-import { closedMeanwhile, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
+import { closedMeanwhile, decisionFacts, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
@@ -565,10 +565,10 @@ const compareButtons = (items, cls = 'button secondary') => compareLinks(items, 
  * A delivery's card in Needs you, under its title: its brief first (src/deliveries.mjs runBrief), then what opens it,
  * in words: its pull request, its before and after, its run's full report.
  */
-function deliveredHtml(c) {
-  const brief = c.brief?.lines?.length ? briefHtml({ brief: c.brief }, { t, esc }) : '';
+function deliveredHtml(c, { withBrief = true, withPr = true } = {}) {
+  const brief = withBrief && c.brief?.lines?.length ? briefHtml({ brief: c.brief }, { t, esc }) : '';
   const links = [
-    c.url && /^https?:\/\//i.test(c.url) ? `<a class="button secondary small" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('See the PR'))}<span class="out" aria-hidden="true">↗</span></a>` : '',
+    withPr && c.url && /^https?:\/\//i.test(c.url) ? `<a class="button secondary small" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('See the PR'))}<span class="out" aria-hidden="true">↗</span></a>` : '',
     compareButtons(c.compare, 'button secondary small'),
     c.run ? `<a class="button secondary small" href="#log/${encodeURIComponent(c.run)}">${esc(t('Full report'))}</a>` : '',
   ].join('');
@@ -2704,26 +2704,6 @@ document.addEventListener('click', event => {
   part.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' });
 });
 
-/** The cards whose why you opened whole (by their data-card): kept open when the cards are drawn again. */
-const openWhy = new Set();
-const whyHtml = (key, text) => `<p class="why${openWhy.has(key) ? ' open' : ''}" data-why="${esc(key)}" tabindex="0">${esc(text)}</p>`;
-function toggleWhy(why) {
-  const open = why.classList.toggle('open');
-  if (open) openWhy.add(why.dataset.why);
-  else openWhy.delete(why.dataset.why);
-}
-document.addEventListener('click', event => {
-  const why = event.target.closest?.('[data-why]');
-  // A link in it still opens, and a selection is left to copy.
-  if (why && !event.target.closest('a, button') && !getSelection()?.toString()) toggleWhy(why);
-});
-document.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && event.target.matches?.('[data-why]')) {
-    event.preventDefault();
-    toggleWhy(event.target);
-  }
-});
-
 /** The long messages you opened whole (by their id), kept whole when their thread is drawn again. */
 const readWholeMessages = new Set();
 document.addEventListener('click', event => {
@@ -3138,6 +3118,7 @@ function agesNow(box) {
   for (const x of box.querySelectorAll('[data-age]')) {
     const text = cameWhen(x.dataset.age, 'asked' in x.dataset);
     if (x.textContent !== text) x.textContent = text;
+    if ('asked' in x.dataset) x.classList.toggle('old-question', Date.now() + skew - Date.parse(x.dataset.age) >= 7 * 86_400_000);
   }
 }
 
@@ -3316,8 +3297,26 @@ function sendGroupHtml(g, { inMatter = false } = {}) {
     </article>`;
 }
 
+// A short verdict alone can omit a condition. Keep the actual recommendation
+// beside the decision, even when it comes from a review of an earlier version.
+function decisionSummary(c, facts) {
+  const row = (label, text, kind) => text ? `<div class="decision-fact ${kind}"><dt>${esc(label)}</dt><dd>${esc(text)}</dd></div>` : '';
+  const approval = c.kind === 'merge' && !c.approve ? t('What changes') : t('If you approve');
+  const verdict = c.kind === 'merge' && !c.approve ? t('Review verdict') : t('Recommendation');
+  const lines = [
+    row(approval, facts.change, 'effect'),
+    row(t('Watch out'), facts.risk, 'caution'),
+    row(t('Needs you'), facts.needs, 'caution'),
+    row(verdict, facts.recommendation, 'advice'),
+  ].join('');
+  const none = c.kind === 'merge' && !facts.recommendation && !c.sessionPr && !c.hold
+    ? c.reviewedBy ? t('No recommendation: the review wrote none. Read its verdict in the details.') : t('No recommendation: the manager has not reviewed this delivery yet.') : '';
+  return (lines ? `<dl class="decision-facts">${lines}</dl>` : '')
+    + (none ? `<p class="rec none">${icon('eye')}${esc(none)}</p>` : '');
+}
+
 function decisionCardHtml(c) {
-  // A delivery's own links are under its brief (deliveredHtml); Details keeps the board item's.
+  // Keep the report and comparison links available before the decision buttons.
   const merge = c.kind === 'merge';
   const links = [
     c.url && !merge ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
@@ -3337,7 +3336,9 @@ function decisionCardHtml(c) {
     if (r.act) return actButton(c, r.act, kind);
     const option = r.option != null ? ` data-option="${esc(r.option)}"` : '';
     const marked = r.recommended && r.option != null ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : '';
-    return button(r.action ?? 'answer', outcomeLabel(r), kind, option + marked);
+    const label = c.kind === 'question' && marked
+      ? `${icon('check')}<span class="suggested">${esc(t('Suggested answer'))}</span> ${esc(r.label)}` : outcomeLabel(r);
+    return button(r.action ?? 'answer', label, kind, option + marked);
   }, c.hold ? fixProgress(c.hold) : '', talk);
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
@@ -3347,46 +3348,51 @@ function decisionCardHtml(c) {
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // Work someone else reviews: an entry of its own follow-up fold, with the opinion for its reviewer.
   if (c.thirdParty) return followCardHtml(c, { outcomes, links });
-  // Why, in one sentence under the question (two lines; a click opens it). A delivery with a brief shows the brief.
-  const brief = merge && c.brief?.lines?.length;
-  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) && !brief ? c.what : '';
-  // The recommendation's verdict ("Approve with caveats", src/decisions.mjs); with no Approve to press (a failed or
-  // conflicting merge), what the review said. A delivery not reviewed yet says so, and one whose review wrote no
-  // recommendation sends to its verdict.
-  const verdict = prerequisite && c.advice === 'now' ? t('Approve for the queue') : c.recommendShort || c.recommend;
-  const none = c.reviewedBy ? t('No recommendation: the review wrote none. Read its verdict in the details.') : t('No recommendation: the manager has not reviewed this delivery yet.');
-  const rec = verdict
-    ? `<p class="rec">${icon('check')}<span>${put(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}') : t('I recommend {what}.'), { what: `<b>${esc(verdict)}</b>` })}</span></p>`
-    : merge && !c.sessionPr && !c.hold ? `<p class="rec none">${icon('eye')}<span>${esc(none)}</span></p>` : '';
-  const effects = [[t('If you approve'), c.change], [t('Watch out'), c.risk]].filter(([, text]) => text)
-    .map(([k, v]) => `<p class="eff"><b>${esc(k)}:</b> ${esc(v)}</p>`).join('');
+  const facts = decisionFacts(c, t, !!prerequisite);
+  const question = c.kind === 'question';
+  const brief = merge && c.brief?.lines?.length ? briefHtml({ brief: c.brief }, { t, esc }) : '';
+  const what = c.what && c.what !== c.title ? c.what : '';
+  const explanation = what && !brief && !prerequisite && !question
+    ? `<div class="decision-explanation">${longText(`explain:${c.id}`, linked(what))}</div>` : '';
   const detail = [
-    c.what && c.what !== c.title && (prerequisite || !what || what.length > 110) ? `<p class="decision-what">${linked(c.what)}</p>` : '',
+    brief,
+    what && !explanation ? `<p class="decision-what">${linked(what)}</p>` : '',
+    prerequisite && c.change ? `<p class="decision-what">${esc(c.change)}</p>` : '',
     c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
+  const fold = (key, title, body) => body ? `<details class="decision-detail fold" data-detail="${esc(key)}" data-keep-open="${esc(key)}">
+    <summary>${esc(title)}</summary>${body}</details>` : '';
+  const caution = [
+    facts.stale,
+    facts.incomplete && t('The saved review may be incomplete. Check the pull request before deciding.'),
+    merge && c.run && facts.risk.endsWith('…') && t('The warning ends in an ellipsis. Check the full report before deciding.'),
+  ].filter(Boolean).join(' ');
+  const review = signsHtml(c.signs, esc);
+  const linkedPr = merge && ref && !c.hold && c.url && /^https?:\/\//i.test(c.url);
+  const proof = merge ? deliveredHtml(c, { withBrief: false, withPr: !linkedPr }) : '';
+  const detailLabel = question && what ? t('Question context') : brief && c.reviewedBy ? t('Summary and review') : t('Details');
+  const details = fold(c.id, detailLabel, detail);
   // A card with no Approve now says so in red: its mark and what happened, in place of its kind.
   const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
   const kind = kindOf(c);
-  const head = c.hold ? `<span class="kind">${icon('warn')}${esc(word)}</span>` : kindHtml(kind, merge ? ref || word : word, merge ? c.url : '');
-  return `<article class="decision ask${c.hold ? ' fail' : ''}" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kind)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}"${projectStyle(c.project)}>
+  const head = c.hold ? `<span class="kind">${icon('warn')}${esc(word)}</span>` : kindHtml(kind, linkedPr ? t('View {ref}', { ref }) : merge ? ref || word : word, merge ? c.url : '');
+  return `<article class="decision ask decision-card${c.hold ? ' fail' : ''}" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kind)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}"${projectStyle(c.project)}>
       ${whereHtml({ project: c.project, label: c.label, matter: cardMatter(item), age })}
       <p class="q">${head}${tidHtml(item)}${c.question != null ? `<span class="question-no">${esc(t('Question #{id}', { id: c.question }))}</span> ` : ''}${esc(titleIn(c.title, c.project))}</p>
       ${prerequisite}
-      ${what && !prerequisite ? whyHtml(c.id, what) : ''}
-      ${merge ? deliveredHtml(c) : ''}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
       ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
-      ${signsHtml(c.signs, esc)}
+      ${caution ? `<p class="decision-moved">${esc(caution)}</p>` : ''}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${prerequisite ? `${c.risk ? `<p class="eff"><b>${esc(t('Watch out'))}.</b> ${esc(c.risk)}</p>` : ''}
-        <details class="fold" data-detail="options:${esc(c.id)}" data-keep-open="options:${esc(c.id)}"><summary>${esc(t('Proposal options'))}</summary>
-          ${rec}${c.change ? `<p class="eff"><b>${esc(t('If you approve'))}</b> ${esc(c.change)}</p>` : ''}${outcomes}
-        </details>` : rec + effects + outcomes}
+      ${explanation}
+      ${decisionSummary(c, facts)}
+      ${review || facts.quiet ? `<div class="decision-review">${review}${facts.quiet ? `<span>${esc(facts.quiet)}</span>` : ''}</div>` : ''}
+      ${proof || details ? `<div class="decision-sources">${proof}${details}</div>` : ''}
+      ${prerequisite ? fold(`options:${c.id}`, t('Proposal options'), outcomes) : outcomes}
       ${reply}
-      ${detail ? `<details class="decision-detail fold" data-detail="${esc(c.id)}"><summary>${esc(t('Details'))}</summary>${detail}</details>` : ''}
     </article>`;
 }
 
@@ -3598,7 +3604,8 @@ function drawDecisions() {
   if (draw('#decisions', JSON.stringify(signature), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
     keepPlace(box, before);
-  } else agesNow(box);
+  }
+  agesNow(box);
 }
 
 // Your recent decisions (src/decisions.mjs, recentDecisions), under the cards: each on record (when, what, from what to
