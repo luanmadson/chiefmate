@@ -231,6 +231,28 @@ test("a live session on Codex: its guard holds a push for the owner's card, a ye
   assert.equal(openAsks(s.id).length, 0);
 });
 
+test('a live Codex turn reports Git write denials even if a following command succeeds', () => {
+  const result = (command, output, code = 0) => sessions.codexItem({
+    type: 'item.completed', item: { type: 'command_execution', command, aggregated_output: output, exit_code: code },
+  }, work);
+  for (const line of [
+    "fatal: Unable to create 'C:/a private folder/.git/index.lock': Permission denied",
+    "error: cannot open '.git/FETCH_HEAD': Permission denied",
+    "error: cannot lock ref 'refs/remotes/origin/test': Unable to create 'C:/a private folder/.git/refs/remotes/origin/test.lock': Permission denied",
+    'error: insufficient permission for adding an object to repository database C:/a private folder/.git/objects',
+  ]) {
+    const event = result('git fetch origin\ngit log -1', 'output\r\n' + line + '\r\nok');
+    assert.ok(event?.failed);
+    assert.match(event.text, /Git could not write/);
+    assert.doesNotMatch(event.text, /private folder/);
+    assert.equal(result('Get-Content log.txt', line), null);
+  }
+  assert.equal(result('git add file', 'Permission denied'), null);
+  assert.equal(result('git add file', "fatal: Unable to create '.git/index.lock': File exists"), null);
+  assert.equal(result('git add file', "fatal: Unable to create 'C:/tmp/index.lock': Permission denied"), null);
+  assert.match(result('git status', 'Unknown error', 1).text, /Unknown error/);
+});
+
 test("a Codex session's git on Windows, GitHub's sign-in as git asks for it, the folders it writes and its model and level", () => {
   assert.deepEqual(sessions.codexGitEnvironment('C:/d/s1.signin', {}, 'linux'), {});
   const env = sessions.codexGitEnvironment('C:/d/s1.signin', { GIT_CONFIG_COUNT: '1' }, 'win32');

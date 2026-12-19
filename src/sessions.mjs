@@ -364,6 +364,16 @@ export const waitLine = config => {
   return `## Now\nThis opening asks nothing. With no message from ${owner} after it, answer only that you are ready, in one short line, and wait for theirs. Never write a message in ${owner}'s place, nor guess what they will ask.`;
 };
 
+// Resolve a library in this checkout when it shares the project repository. With no replacement, omit that
+// library from extra write grants. Its files are already inside the worktree's writable root.
+function libraryForWork(tree, replacement = null) {
+  if (!tree?.clone) return projectClone;
+  return library => {
+    const clone = projectClone(library);
+    return clone && path.relative(clone, tree.clone) === '' ? replacement : clone;
+  };
+}
+
 /**
  * What a "Work now" session would open (src/worknow.mjs): its profile, the folder chosen (the owner's clone or a
  * separate copy) and the first message, the project's blocks followed by its context. where: { dir, copy, crew }.
@@ -373,7 +383,7 @@ export function planWork(config, profileId, where) {
   if (!profile?.work) throw new Error(t('Unknown session profile: {id}', { id: profileId }));
   const folder = { dir: where.dir, copy: false };
   const base = sessionPrompt(config, profile, folder);
-  const context = workContext(config, profile.project, profile, where, { cloneOf: projectClone, sessions: listSessions() });
+  const context = workContext(config, profile.project, profile, where, { cloneOf: libraryForWork(where.tree, where.dir), sessions: listSessions() });
   return { profile, folder, prompt: { ...base, text: `${base.text}\n\n${context}`, blocksGiven: true } };
 }
 
@@ -1044,7 +1054,7 @@ const browserSystem = owner => `The project's browser (Playwright's tools) stays
  */
 export function appInstructions(config, session, mcp = sessionMcp(config, session), { standing = true } = {}) {
   const owner = config.owner || 'the owner';
-  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: projectClone })] : []), '', managerSystem(config, session)].join('\n');
+  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: libraryForWork(session.work.tree, session.cwd) })] : []), '', managerSystem(config, session)].join('\n');
 }
 
 /**
@@ -1656,7 +1666,7 @@ export function codexWritable(config, session) {
   const git = spawnSync('git', ['-C', session.cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   if (git.status === 0) for (const line of String(git.stdout).split(/\r?\n/).map(x => x.trim()).filter(Boolean)) dirs.push(path.resolve(session.cwd, line));
   const project = session.project ? config.projects?.[session.project] : null;
-  const docs = project ? docsFolder(config, project, projectClone) : null;
+  const docs = project ? docsFolder(config, project, libraryForWork(session.work?.tree)) : null;
   if (docs && !docs.copy) dirs.push(docs.dir);
   return [...new Set(dirs.map(d => d.replaceAll('\\', '/')))];
 }
@@ -1732,6 +1742,15 @@ const bareCommand = command => String(command ?? '')
   .replace(/^"?[^"\s]*?(pwsh|powershell|cmd|bash|sh)(\.exe)?"?\s+(-NoProfile\s+|-NoLogo\s+)*(-Command|-lc|-c|\/d \/c|\/c)\s+/i, '')
   .replace(/^(["'])([\s\S]*)\1$/, '$2');
 
+// A shell block can end successfully even after Git failed earlier. Match Git's own diagnostics, not a
+// file already locked by another process. Never replay the command or infer a permission grant.
+function gitWriteDenied(item) {
+  if (!/\bgit(?:\.exe)?\s/i.test(item.command ?? '')) return false;
+  const output = String(item.aggregated_output ?? '');
+  return /^(?:fatal: Unable to create|error: cannot (?:open|lock ref)) [^\r\n]*\.git[\\/](?:FETCH_HEAD|[^\r\n]+\.lock)['"]?: (?:Permission denied|Access is denied)\.?\s*$/im.test(output)
+    || /^error: insufficient permission for adding an object to repository database [^\r\n]*\.git[\\/]objects\s*$/im.test(output);
+}
+
 /** One Codex event as what the app shows: { type: 'say' | 'action', text, failed }, or null. */
 export function codexItem(event, dir) {
   const item = event?.item ?? {};
@@ -1742,6 +1761,9 @@ export function codexItem(event, dir) {
       return done && String(item.text ?? '').trim() ? { type: 'say', text: item.text } : null;
     case 'command_execution':
       if (!done) return { type: 'action', text: t('Ran: {command}', { command: clip(bareCommand(item.command), 140) }) };
+      if (gitWriteDenied(item)) {
+        return { type: 'action', failed: true, text: t('Git could not write to this repository. Check which changes were saved before continuing. A separate working copy can help.') };
+      }
       return item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0)
         ? { type: 'action', failed: true, text: t('Failed: {command} ({output})', { command: clip(bareCommand(item.command), 100), output: clip(String(item.aggregated_output ?? '').trim() || `exit ${item.exit_code}`, 160) }) }
         : null;

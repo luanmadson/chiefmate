@@ -294,8 +294,8 @@ ${owner} was working on ${name} with ${switched.name} in "Work now" and chose yo
 ${owner}'s "Work now" conversation before this one had been quiet since ${formatDateTime(fresh.since)}, over ${FRESH_HOURS} hours, so it ended${fresh.summary ? ' with its summary (among the earlier sessions under "Subjects left open")' : ''} and this one starts clean, with the project as it is now. What that conversation knew may have changed since: check before you rely on it.`);
   const crew = where.crew ?? [];
   parts.push(`## Where you work
-${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends, or after ${IDLE_MINUTES} minutes with no activity, and pauses again when ${owner} writes)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
-  if (where.tree) parts.push(`## Parallel conversation
+${where.tree ? `A separate Git worktree at ${where.dir}. It starts from a local commit. Pending and ignored files in the original folder stay there.` : where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends, or after ${IDLE_MINUTES} minutes with no activity, and pauses again when ${owner} writes)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
+  if (where.tree) parts.push(`## Separate working copy
 This conversation owns only ${where.dir}, a Git worktree at ${where.tree.base}. Work inside it, not in the owner's original folder or any sibling worktree. Uncommitted changes in those folders are absent. Use a distinct branch before committing. Do not remove a worktree, reset another branch, merge or publish without the owner's approval. Check changes against the current base and report conflicts and test results before integration. The project memory is shared. Keep unfinished work and its summary specific to this subject. Use the separate browser and an unused port for local previews.`);
   if (!apart) {
     parts.push(`## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`);
@@ -849,15 +849,18 @@ async function openSeparate(sessions, projectId, { tool, subject, requestKey, ch
   const crew = await crewOn(projectId);
   const continuing = (stale || other) && open?.work?.tree;
   const parallel = !!requestKey && (live.length > 0 || records.some(s => active(s) && !s.charge && sameDir(clone, s.cwd)));
-  if (parallel || continuing) choice = 'copy';
+  // A project can reserve a fresh checkout for Codex even for its first work conversation. Keep existing
+  // conversations in their original folder, including when a quiet one renews with pending edits.
+  const isolatedStart = parallel || (!open && tool === 'codex' && project.codex_worktree === true);
+  if (isolatedStart || continuing) choice = 'copy';
   if (!['pause', 'copy'].includes(choice)) choice = crew.length && workMode(config) !== 'ask' ? workMode(config) : null;
   if (crew.length && !choice) return { conflict: crew };
-  const copy = !!(parallel || continuing || (crew.length && choice === 'copy'));
+  const copy = !!(isolatedStart || continuing || (crew.length && choice === 'copy'));
   let isolated = null;
   if (continuing) {
     await verifyLiveTree(open, clone);
     isolated = { dir: open.cwd, tree: continuing };
-  } else if (parallel) {
+  } else if (isolatedStart) {
     // Check the tool and account before creating anything. The client supplies no path or Git reference.
     if (!dryRun) sessions.accountToOpen(config, workProfile(config, projectId, tool, [], who.id));
     isolated = await createLiveTree(clone, { dryRun });
@@ -898,7 +901,7 @@ async function openSeparate(sessions, projectId, { tool, subject, requestKey, ch
   try {
     session = await sessions.openSession(profileId, { config, work: { ...where, pause: choice === 'pause' && crew.length > 0 }, ...(message ? { message } : {}) });
   } catch (error) {
-    if (parallel && !sessions.listSessions().some(s => sameDir(dir, s.cwd))) {
+    if (isolatedStart && !sessions.listSessions().some(s => sameDir(dir, s.cwd))) {
       await releaseLiveTree({ status: 'ended', cwd: dir, work: where }, clone).catch(() => null);
     }
     throw error;
