@@ -11,6 +11,8 @@
 // What waits on a pull request someone else reviews ("merge_by_owner": false) is said to wait for that review, never
 // for the owner (src/pushes.mjs othersReview).
 import { formatDateTime, t } from './i18n.mjs';
+import { planItems } from './planning.mjs';
+import { managerSettlesDelivery, managerSettlesItem } from './pulse.mjs';
 import { othersReview } from './pushes.mjs';
 import { onRunSaved, readRun } from './store.mjs';
 import { clip, now } from './util.mjs';
@@ -38,7 +40,7 @@ function whoDid(by, owner) {
  * What changed in a run between two marks, as short phrases (none when nothing a session is told of did). config: the
  * settings, for whether its pull request waits for someone else's review rather than the owner.
  */
-export function runChanges(before, mark, run, owner = 'the owner', config = null) {
+export function runChanges(before, mark, run, owner = 'the owner', config = null, item = null) {
   if (!before) return [mark.status === 'running' ? t('started') : t('new in the queue')];
   const parts = [];
   const theirs = !!run.pullRequest && config?.projects?.[run.project]?.merge_by_owner === false;
@@ -50,9 +52,11 @@ export function runChanges(before, mark, run, owner = 'the owner', config = null
     else if (s === 'failed') parts.push(run.note || run.error ? t('failed: {why}', { why: clip(run.note || run.error, 160) }) : t('failed'));
     else if (s === 'canceled') parts.push(t('canceled'));
     else if (s === 'done' && !mark.merged) {
+      const pr = run.pullRequest ? ` (${run.pullRequest})` : '';
       parts.push(!(run.pullRequest || run.delivered) ? t('finished')
         : theirs ? t('finished: its pull request waits for a third-party review ({pr})', { pr: run.pullRequest })
-          : t('finished: its delivery waits for {owner}{pr}', { owner, pr: run.pullRequest ? ` (${run.pullRequest})` : '' }));
+          : managerSettlesDelivery(config, run, item) ? t('finished: the manager handles this delivery{pr}', { pr })
+            : t('finished: its delivery waits for {owner}{pr}', { owner, pr }));
     }
   }
   // A delivery sent after it ended (a local one, on the owner's OK: src/localpr.mjs): its pull request opened.
@@ -162,7 +166,10 @@ export function runSaved(run) {
   const mark = runMark(run);
   marks.set(run.id, mark);
   if (!run.project) return;
-  const parts = runChanges(before, mark, run, ownerName(), settings());
+  // Only a newly finished delivery without its own level needs the board's fallback level.
+  const item = run.level == null && mark.status === 'done' && before?.status !== 'done' && (run.pullRequest || run.delivered)
+    ? planItems().find(i => i.project === run.project && i.run === run.id) : null;
+  const parts = runChanges(before, mark, run, ownerName(), settings(), item);
   if (parts.length) projectNews(run.project, `run:${run.id}`, t('Run "{title}" [{id}]', { title: clip(run.title, 100), id: run.id }), parts, { runs: [run.id] });
 }
 
@@ -187,8 +194,13 @@ export function itemChanged(before, after, by) {
   const owner = ownerName();
   const parts = [];
   if (!!after.archived !== !!before?.archived) parts.push(after.archived ? t('archived {who}', { who: whoDid(by, owner) }) : t('restored {who}', { who: whoDid(by, owner) }));
-  const theirs = after.status === 'waiting_owner' && !!othersReview(settings(), after, after.run ? readRun(after.run) : null);
-  if (after.status !== before?.status) parts.push(t('now {status}, {who}', { status: statusWords(after.status, owner, theirs), who: whoDid(by, owner) }));
+  if (after.status !== before?.status) {
+    const config = settings();
+    const run = after.status === 'waiting_owner' && after.run ? readRun(after.run) : null;
+    const status = managerSettlesItem(config, after, run) ? t('waiting for the manager')
+      : statusWords(after.status, owner, !!othersReview(config, after, run));
+    parts.push(t('now {status}, {who}', { status, who: whoDid(by, owner) }));
+  }
   if (parts.length) projectNews(after.project, `item:${after.id}`, t('Board item #{id} "{title}"', { id: after.id, title: clip(after.title, 100) }), parts);
 }
 

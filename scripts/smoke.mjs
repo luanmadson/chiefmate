@@ -6899,7 +6899,7 @@ try {
   expect(/## Why .+ called you now\nThe error: ReferenceError: queue is not defined\nWhere: src\/manager\.mjs:269/.test(called) && called.indexOf('called you now') < called.indexOf('## Where you work') && /## Now\nStart with why/.test(called) && !text.includes('called you now'),
     `"Call engineering" did not open "Work now" with the error first: ${called.slice(0, 1500)}`);
   // The board, deliveries and runs come from the agent in charge's open matters (src/charge.mjs), not a list of its own.
-  expect(text.includes("## The project's open matters, as this session opens") && text.includes('### Deliveries waiting for Owner') && !text.includes("## Open items on"),
+  expect(text.includes("## The project's open matters, as this session opens") && text.includes('### Deliveries still pending') && !text.includes("## Open items on"),
     `"Work now" does not reuse the project's open matters: ${text.slice(0, 400)}`);
   const dry = await work.openWork('delta', { dryRun: true, config: made });
   expect(dry.dryRun && dry.cwd === temp && !dry.copy && dry.prompt.includes('## Now'), `"Work now" (dry run) does not open in the owner's clone: ${JSON.stringify(dry).slice(0, 300)}`);

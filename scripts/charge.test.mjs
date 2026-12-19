@@ -15,7 +15,7 @@ after(() => {
   if (own) rmSync(temp, { recursive: true, force: true });
 });
 const { rulePath } = await import('../src/access.mjs');
-const { chargeSystem, chargeTurn, crewHold, goingState, mattersText, openMatters } = await import('../src/charge.mjs');
+const { chargeSystem, chargeTurn, crewHold, goingState, mattersText, openMatters, turnChanges } = await import('../src/charge.mjs');
 const { WORKSPACES } = await import('../src/util.mjs');
 
 const blocks = (rules, p) => {
@@ -83,6 +83,76 @@ test("the opening's runs: what holds them now comes first, and prevails over the
   assert.ok(!mattersText(openMatters(config, 'acme', { runs, items: [], github: null, hold: null }), 'Lia').includes('Now: '));
   const alone = mattersText(openMatters(config, 'acme', { runs: [], items: [], github: null, hold }), 'Lia');
   assert.ok(alone.includes(`### Runs of this project in the queue or going on (running, paused, waiting or queued)\nNow: ${hold}\n\n`), 'the hold is not said alone when no run is going on');
+});
+
+const shop = { owner: 'Lia', language: 'en', projects: { shop: { name: 'Shop', repository: 'acme/shop' } } };
+const delivery = (id, level, extra = {}) => ({
+  id, level, project: 'shop', status: 'done', title: id, ended: new Date().toISOString(), pullRequest: 'https://github.com/acme/shop/pull/' + id, ...extra,
+});
+const item = (id, status, level, run) => ({ id, project: 'shop', title: 'Task ' + id, priority: 'high', status, level, run });
+const opening = (runs, items, config = shop) => mattersText(openMatters(config, 'shop', { runs, items, github: null, hold: null }), 'Lia');
+
+test('session opening: a mission, a linked delivery and a proposal belong to the manager, with no request to the owner', () => {
+  const text = opening([delivery('1', 1), delivery('2', 1)], [item(20, 'waiting_owner', 1, '2'), item(21, 'triaged', 1)]);
+  for (const line of ['#20 Task 20', '#21 Task 21', '1 [run 1]', '2 [run 2]']) {
+    assert.match(text.split('\n').find(x => x.startsWith('- ' + line)) ?? '', /the manager settles this/);
+  }
+  assert.doesNotMatch(text, /Deliveries waiting for Lia|waiting owner|waits for the owner|waiting for Lia's approval/);
+});
+
+test('delivery level overrides the proposal in both lists and a missing level falls back to the linked item', () => {
+  const runs = [delivery('1', 2), delivery('2', 1), delivery('3', null), delivery('4', 3), delivery('5', null),
+    delivery('6', 2, { ownerApproved: { at: new Date().toISOString() } })];
+  const items = runs.map((r, i) => item(i + 1, 'waiting_owner', i === 1 ? 2 : i === 4 ? null : 1, r.id));
+  const text = opening(runs, items);
+  for (const n of [1, 4, 5]) {
+    assert.ok(text.includes('#' + n + ' Task ' + n + ' (waiting owner, high priority): next, waits for the owner'));
+    assert.match(text.split('\n').find(x => x.startsWith('- ' + n + ' [run')), /waiting for Lia's approval/);
+  }
+  for (const n of [2, 3, 6]) {
+    assert.ok(text.includes('#' + n + ' Task ' + n + ' (waiting for the manager'));
+    assert.match(text.split('\n').find(x => x.startsWith('- ' + n + ' [run')), /the manager settles this/);
+  }
+});
+
+test('a manual action, a pull request without a run and an owner decision stay with the owner', () => {
+  const text = opening([], [item(1, 'waiting_owner', 1), { ...item(2, 'waiting_owner', 1), pr: 'https://github.com/acme/shop/pull/2' }, item(3, 'triaged', 2)]);
+  assert.doesNotMatch(text, /the manager settles this/);
+  assert.equal(text.match(/waits for the owner/g)?.length, 3);
+});
+
+test('third-party review and the owner send stay separate even for a level 1 delivery', () => {
+  const sent = delivery('1', 1);
+  const local = delivery('2', 1, { pullRequest: null, delivered: temp, branch: 'feature' });
+  const cfg = { projects: { shop: { ...shop.projects.shop, deliver: 'local', merge_by_owner: false } } };
+  const text = opening([sent, local], [item(1, 'waiting_owner', 1, '1'), item(2, 'waiting_owner', 1, '2')], cfg);
+  assert.match(text, /someone else's review/);
+  assert.match(text, /Lia allows the send/);
+  assert.doesNotMatch(text, /the manager settles this/);
+});
+
+test('later turns report new deliveries, changed responsibility and old sessions once, without changing the board', () => {
+  const turn = (seen, level, notices = []) => turnChanges(shop, 'shop', seen, {
+    resumed: !!seen, runs: level ? [delivery('1', level)] : [], items: level ? [item(1, 'waiting_owner', 1, '1'), item(2, 'triaged', level)] : [], notices,
+  });
+  const empty = turn(null, null).seen;
+  const first = turn(empty, 1);
+  assert.match(first.text, /New delivery: .*the manager settles this/);
+  assert.match(first.text, /Board #2 .*the manager settles this/);
+  assert.equal(first.seen.plan[1], 'waiting_owner');
+  assert.equal(turn(first.seen, 1).text, '');
+  const next = turn(first.seen, 2);
+  assert.match(next.text, /Delivery update: .*waiting for Lia's approval/);
+  assert.match(next.text, /Board #1 .*waits for the owner/);
+  assert.match(next.text, /Board #2 .*waits for the owner's decision/);
+  assert.equal(turn(next.seen, 2).text, '');
+  const old = { ...first.seen, managerItems: undefined, deliveryParties: undefined };
+  const corrected = turn(old, 1);
+  assert.match(corrected.text, /Delivery update: .*the manager settles this/);
+  assert.match(corrected.text, /Board #1 .*the manager settles this/);
+  assert.equal(turn(corrected.seen, 1).text, '');
+  assert.doesNotMatch(turn(empty, 1, [{ runs: ['1'], at: new Date().toISOString(), text: 'Already told.' }]).text, /New delivery/);
+  assert.doesNotMatch(turn(first.seen, null).text, /waiting for Lia/);
 });
 
 test("the agent in charge is told how to give the owner a file, and which files come back by attachment", () => {

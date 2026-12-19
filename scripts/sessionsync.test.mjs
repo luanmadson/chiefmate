@@ -193,6 +193,35 @@ test("the agent in charge's and Work now's changes are not told twice: a run a n
   assert.ok(told.includes(`Chiefmate's notice`) && told.includes(`[${r.id}]: canceled.`), told);
 });
 
+test('project notices distinguish manager work, direct owner actions and deliveries whose level changed', () => {
+  const owner = 'Sam';
+  const base = { id: id('run'), project: 'shop', title: 'Report', status: 'running' };
+  const done = { ...base, status: 'done', delivered: work, level: 1, ended: new Date().toISOString() };
+  const finish = (r, item) => news.runChanges(news.runMark({ ...base, level: r.level }), news.runMark(r), r, owner, null, item);
+  const manager = [t('finished: the manager handles this delivery{pr}', { pr: '' })];
+  assert.deepEqual(finish(done), manager);
+  assert.deepEqual(finish({ ...done, level: null }, { level: 1 }), manager);
+  assert.deepEqual(finish({ ...done, level: 2, ownerApproved: { at: done.ended } }), manager);
+  assert.deepEqual(finish({ ...done, level: 2 }, { level: 1 }), [t('finished: its delivery waits for {owner}{pr}', { owner, pr: '' })]);
+
+  const got = [];
+  news.stopSessionNews();
+  saveRun(done);
+  news.startSessionNews([], (_, entries) => got.push(...entries), () => owner);
+  try {
+    const item = { project: 'shop', title: 'Report', level: 1 };
+    news.itemChanged(null, { ...item, id: 1, status: 'triaged' }, 'manager');
+    news.itemChanged(null, { ...item, id: 2, status: 'waiting_owner', run: done.id }, 'manager');
+    news.itemChanged(null, { ...item, id: 3, status: 'waiting_owner' }, 'manager');
+    news.flushSessionNews('shop');
+    assert.equal(got.length, 3);
+    for (const n of [0, 1]) assert.ok(got[n].text.includes(t('waiting for the manager')), got[n].text);
+    assert.ok(got[2].text.includes(t('waiting for {owner}', { owner })), got[2].text);
+  } finally {
+    news.stopSessionNews();
+  }
+});
+
 test('what a run, a board item and a pull request say, and a burst gathered into one note', () => {
   const owner = 'Sam';
   const base = { id: 'r1', title: 'Cart', status: 'queued' };

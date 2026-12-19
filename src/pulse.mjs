@@ -95,6 +95,21 @@ export function sessionTurn(s) {
  */
 export const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore);
 
+/** The same decision before a session has a card. As in mergeCard, the delivery's level takes precedence over
+ * the proposal's. A board item alone never authorizes a merge, even when it links to a session's pull request. */
+export function managerSettlesDelivery(config, run, item = null) {
+  return !!run && run.status === 'done' && !run.merged && !run.discarded && !!(run.pullRequest || run.delivered)
+    && managerSettles({
+      kind: 'merge', approval: run.level ?? item?.level, approvedBefore: run.ownerApproved,
+      thirdParty: config?.projects?.[run.project]?.merge_by_owner === false,
+    });
+}
+
+export function managerSettlesItem(config, item, run) {
+  if (item.status === 'triaged') return managerSettles({ kind: 'decision', approval: item.level });
+  return item.status === 'waiting_owner' && managerSettlesDelivery(config, run, item);
+}
+
 /**
  * A delivery of someone else's project not sent yet (src/decisions.mjs thirdPartyCard, its follow-up "unsent"): only
  * the owner's OK sends it to GitHub, after the manager's preview (src/localpr.mjs), so it waits for the owner.
