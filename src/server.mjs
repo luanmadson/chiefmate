@@ -43,7 +43,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { activeManagerTurn, activePrTurn, managerBoxAnswer } from './managercodex.mjs';
 import { managerPrStatus } from './managerprs.mjs';
-import { changeManagerRecord } from './managerrecords.mjs';
+import { changeManagerRecord, reviewRecord } from './managerrecords.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
 import { linkByHand, markAccepted, matterSent, setWait } from './ongithub.mjs';
@@ -72,7 +72,7 @@ import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { codexStatus } from './codexaccount.mjs';
-import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
+import { activeReviewTurn, activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
 import { chiefmateProject, closeGap, mergeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
@@ -1278,7 +1278,12 @@ export function startServer() {
         if (remote || (grant === undefined ? !isOwner(req.headers) : !activePrTurn(grant))) return reply(res, 403, { error: 'request refused' });
         return reply(res, 200, await managerPrStatus(body, loadConfig()));
       }
-      // The other grants below are exclusive to an active Codex manager turn.
+      if (url.pathname === '/api/review/record') {
+        const review = activeReviewTurn(req.headers['x-chiefmate-review-turn']);
+        if (remote || !review) return reply(res, 403, { error: 'request refused' });
+        return reply(res, 200, { result: reviewRecord(body, review) });
+      }
+      // The other grants below are exclusive to an active Codex manager conversation.
       if (url.pathname === '/api/manager/box') {
         const answer = managerBoxAnswer(req.headers['x-chiefmate-box-turn']);
         if (remote || !answer) return reply(res, 403, { error: 'request refused' });

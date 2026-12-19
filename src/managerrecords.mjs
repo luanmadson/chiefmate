@@ -3,7 +3,8 @@
 import { addAgentLesson, addRunLesson, findAgent, removeAgentLesson } from './agents.mjs';
 import { loadConfig, projectLead } from './config.mjs';
 import { changeExpense } from './costs.mjs';
-import { addMemoryLine, removeMemoryLine } from './leads.mjs';
+import { addMemoryLine, readMemory, removeMemoryLine } from './leads.mjs';
+import { cleanReason, noteInstruction, readEntries, reviewMayNote } from './instructions.mjs';
 import { addDecision, removeDecision } from './memory.mjs';
 import { archiveItem } from './planning.mjs';
 import { addReminder, closeReminder, moveReminder } from './reminders.mjs';
@@ -22,6 +23,31 @@ function line(value) {
 function project(config, id) {
   if (typeof id !== 'string' || !Object.hasOwn(config.projects ?? {}, id)) throw new Error('Unknown project: ' + id);
   return id;
+}
+
+// Only the server supplies the authenticated review. Never accept an author, a run id or a different project.
+export function reviewRecord(body, run, config = loadConfig()) {
+  const allowed = {
+    'show-memory': ['project'], 'add-memory': ['project', 'text'], 'remove-memory': ['project', 'id'],
+    instructions: [], 'note-instruction': ['id', 'reason'],
+  };
+  if (!run?.review || run.review.agent !== 'manager' || run.review.tool !== 'codex' || run.review.status !== 'running' ||
+      !body || typeof body.action !== 'string' || !Object.hasOwn(allowed, body.action) ||
+      Object.keys(body).some(k => k !== 'action' && (!allowed[body.action].includes(k) || typeof body[k] !== 'string'))) {
+    throw new Error('Invalid review request.');
+  }
+  const where = project(config, run.project);
+  if (body.action.endsWith('-memory')) {
+    if (body.project !== where) throw new Error('A review stays in its project.');
+    if (body.action === 'show-memory') return readMemory(where);
+    return changeManagerRecord(body, { config, review: run.id });
+  }
+  // Return only the identifiers and summaries needed to explain a change, never its private text.
+  const changes = readEntries().filter(e => e.scope?.project === where && reviewMayNote(e, run) &&
+    !e.noted && !e.reason && e.by !== 'owner' && (!e.ref?.run || e.ref.run === run.id));
+  if (body.action === 'instructions') return changes.slice(-20).reverse().map(({ id, summary }) => ({ id, summary }));
+  if (!cleanReason(body.reason) || !changes.some(e => e.id === body.id)) throw new Error('This change cannot be annotated by this review.');
+  return noteInstruction(body.id, { reason: body.reason, run: run.id, by: 'manager' }).id;
 }
 
 export function changeManagerRecord(body, { by = 'manager', review = null, config = loadConfig() } = {}) {

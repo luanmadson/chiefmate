@@ -9,7 +9,8 @@
 // Beside them, the Codex account (an entry with "kind": "codex", codexAccount): the plan of the Codex CLI, in its own
 // folder (CODEX_HOME). A project put on it runs its crew's steps on Codex, within that plan's 5-hour window and week
 // (src/codexaccount.mjs); an active Codex account may take the manager's conversation. Final reviews and
-// live sessions of Claude Code stay on Claude. On standby ("standby": true) until the owner turns it on: then
+// live sessions of Claude Code default to Claude. A project can select Codex for manager reviews with review_tool.
+// On standby ("standby": true) until the owner turns it on: then
 // a project goes there only for a test (account-use --test, src/switch.mjs).
 import os from 'node:os';
 import path from 'node:path';
@@ -200,7 +201,7 @@ export function managerAccount(config) {
   return account.api || account.codex?.standby ? defaultAccount(c) : account;
 }
 
-/** The Claude account for short calls and final reviews of projects on Codex. */
+/** The Claude account for short calls and any Claude steps or reviews of projects on Codex. */
 export function managerClaudeAccount(config) {
   const c = settings(config);
   const account = managerAccount(c);

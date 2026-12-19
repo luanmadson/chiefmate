@@ -26,7 +26,7 @@ async function fixture(t) {
   const env = {
     ...process.env, CHIEFMATE_SMOKE: '1', CHIEFMATE_TEST: '1', CHIEFMATE_DATA: data, CHIEFMATE_CODEX: program,
     CHIEFMATE_CLAUDE: path.join(folder, 'no-claude.exe'), CODEX_HOME: home, CHIEFMATE_MANAGER: '', CHIEFMATE_RUN: '',
-    CHIEFMATE_PR_TURN: '', CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER_TURN: '', CHIEFMATE_BOX_TURN: '', CHIEFMATE_REMOTE_ACCESS: '',
+    CHIEFMATE_PR_TURN: '', CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER_TURN: '', CHIEFMATE_BOX_TURN: '', CHIEFMATE_REVIEW_TURN: '', CHIEFMATE_REMOTE_ACCESS: '',
   };
   mkdirSync(home);
   mkdirSync(file('runs'), { recursive: true });
@@ -83,6 +83,124 @@ async function fixture(t) {
   };
   return { env, data, folder, file, cli, port };
 }
+
+test('a Codex final review fixes and checks a local delivery, with a separate project-only record permission', async t => {
+  const { env, folder, file, cli, port } = await fixture(t);
+  const repo = path.join(folder, 'repo');
+  mkdirSync(repo);
+  const git = (dir, ...args) => {
+    const result = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  Object.assign(env, { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' });
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'commit', '--allow-empty', '-qm', 'Start');
+  const settings = path.join(folder, 'config', 'chiefmate.json');
+  const config = json(settings);
+  delete config.message_boxes;
+  config.projects.demo = { name: 'Demo', repository: repo, main_branch: 'main', deliver: 'local', account: 'cx',
+    review_tool: 'codex', checks: ['node check.mjs'] };
+  Object.assign(config.accounts[0], { model: 'gpt-test', effort: 'high' });
+  writeFileSync(settings, JSON.stringify(config));
+  writeFileSync(env.CHIEFMATE_CODEX, [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "if (process.argv[2] === 'login') process.exit(0);",
+    "let prompt = ''; for await (const chunk of process.stdin) prompt += chunk;",
+    "const review = process.env.CHIEFMATE_STEP === '2';",
+    "const key = process.env.CHIEFMATE_REVIEW_TURN;",
+    "if (!!key !== review || process.env.CHIEFMATE_MANAGER_TURN || process.env.CHIEFMATE_MANAGER) process.exit(4);",
+    "const file = n => path.join(process.env.CHIEFMATE_DATA, n);",
+    "const say = obj => console.log(JSON.stringify(obj));",
+    "say({type:'thread.started',thread_id:'fixture'});",
+    "if (review) {",
+    "  if (!prompt.includes('Required footer') || !prompt.includes('Draft ready') || !process.argv.includes('--no-subagents')) process.exit(5);",
+    "  fs.writeFileSync(file('review-turn'), key, { mode: 0o600 });",
+    "  for(let n=0;n<1200 && !fs.existsSync(file('finish'));n++) await new Promise(r=>setTimeout(r,100));",
+    "}",
+    "fs.writeFileSync('check.mjs', review ? 'process.exit(0)' : 'process.exit(1)');",
+    "const text = review ? \"## Manager's verdict\\nRecommendation: approve.\\nCorrections: missing footer\\nRetouches: none\" : 'Draft ready';",
+    "say({type:'item.completed',item:{type:'agent_message',text}});say({type:'turn.completed',usage:{}});",
+  ].join('\n'));
+  const program = [
+    "import { startServer } from './src/server.mjs';",
+    "import { createRun, execute } from './src/runs.mjs';",
+    "import { writeFileSync } from 'node:fs';",
+    "startServer();",
+    "const task = createRun({kind:'task',projectId:'demo',agent:'generalist',review:true,instruction:'Required footer',title:'Footer',summary:'Update footer'});",
+    "await execute(task); writeFileSync('result.json', JSON.stringify(task));",
+  ].join('\n');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', program], { cwd: folder, env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const exited = once(child, 'close');
+  let errors = '';
+  child.stderr.on('data', chunk => { errors += chunk; });
+  const result = path.join(folder, 'result.json');
+  const wait = async name => {
+    for (let n = 0; n < 450 && child.exitCode === null; n++) {
+      if (existsSync(name) && read(name)) return;
+      if (existsSync(result)) break;
+      await delay(100);
+    }
+    assert.fail('Fixture did not finish: ' + (existsSync(result) ? json(result).result : errors.slice(-240)));
+  };
+  try {
+    await wait(file('review-turn'));
+    const key = read(file('review-turn'));
+    const turn = { CHIEFMATE_REVIEW_TURN: key, CHIEFMATE_STEP: '2', CHIEFMATE_RUN: 'fixture' };
+    const post = (body, headers = {}, route = '/api/review/record') => fetch('http://127.0.0.1:' + port + route, {
+      method: 'POST', headers: { 'x-chiefmate': '1', 'content-type': 'application/json', 'x-chiefmate-review-turn': key, ...headers }, body: JSON.stringify(body),
+    });
+    const show = { action: 'show-memory', project: 'demo' };
+    assert.equal((await post(show, { 'x-chiefmate-review-turn': '' })).status, 403);
+    assert.equal((await post(show, { origin: 'https://example.org' })).status, 403);
+    assert.equal((await post(show, { 'x-chiefmate-manager-turn': key }, '/api/manager/record')).status, 403);
+    for (const body of [{ ...show, project: 'other' }, { ...show, by: 'owner' }, { action: 'add-expense' },
+      { action: 'add-memory', project: 'demo', text: 'False attribution', source: 'owner' }, { action: 'note-instruction', id: '12345678', reason: 'Not mine' }]) {
+      assert.equal((await post(body)).status, 400);
+    }
+    cli(['project-memory', 'add', 'demo', 'Temporary note'], turn);
+    assert.match(cli(['project-memory', 'demo'], turn), /Temporary note/);
+    cli(['project-memory', 'remove', 'demo', '1'], turn);
+    cli(['project-memory', 'add', 'demo', 'Check the footer'], turn);
+    cli(['project-memory', 'add', 'other', 'Denied'], turn, false);
+    mkdirSync(file('instructions'), { recursive: true });
+    const entry = { id: 'a0cdef01', at: new Date().toISOString(), summary: 'New note', scope: { project: 'demo' }, by: 'manager' };
+    const changes = [entry, { ...entry, id: 'a0cdef02', scope: { project: 'other' } },
+      { ...entry, id: 'a0cdef03', at: '2020-01-01T00:00:00Z' }, { ...entry, id: 'a0cdef04', by: 'owner' },
+      { ...entry, id: 'a0cdef05', ref: { run: 'another-run' } }];
+    writeFileSync(file('instructions', 'history.jsonl'), changes.map(e => JSON.stringify(e)).join('\n') + '\n');
+    assert.equal(cli(['instructions'], turn).trim(), 'a0cdef01  New note');
+    for (const e of changes.slice(1)) assert.equal((await post({ action: 'note-instruction', id: e.id, reason: 'No' })).status, 400);
+    cli(['instructions', 'note', entry.id, '--reason', 'Footer fixed'], turn);
+    cli(['instructions', 'note', entry.id, '--reason', 'Second time'], turn, false);
+    writeFileSync(file('finish'), 'yes');
+    await wait(result);
+    const run = json(result);
+    assert.equal(run.status, 'done', run.result);
+    const noted = JSON.parse(read(file('instructions', 'history.jsonl')).split('\n')[0]);
+    assert.equal(noted.reason, 'Footer fixed');
+    assert.equal(noted.ref.run, run.id);
+    assert.equal((await post(show)).status, 403);
+    assert.deepEqual([run.review.tool, run.review.account, run.review.model, run.review.effort], ['codex', 'cx', 'gpt-test', 'high']);
+    assert.equal(run.commits, 2);
+    assert.equal(run.checks[0].ok, true);
+    assert.equal(git(run.delivered, 'show', 'HEAD:check.mjs'), 'process.exit(0)');
+    assert.ok(read(file('projects', 'demo', 'memory.md')).includes('run ' + run.id));
+    const report = read(file('runs', run.id, '02-manager.context.md'));
+    assert.ok(!report.includes(key) && !JSON.stringify(run).includes(key));
+    assert.match(report, /Chiefmate will commit your corrections/);
+    assert.doesNotMatch(report, /Commit your work|git reset --soft/);
+    const guard = json(file('runs', run.id, '02-manager.guard.json'));
+    assert.ok(guard.commands.some(r => r.join(' ') === 'git commit'));
+    assert.ok(guard.paths.some(p => p.endsWith('/config')));
+    assert.equal(run.merged, undefined);
+    assert.equal(run.pullRequest, undefined);
+  } finally {
+    child.kill();
+    await exited;
+  }
+});
 
 test('only a live Codex manager can submit the supported record changes to the local server', async t => {
   const { env, folder, file, cli, port } = await fixture(t);

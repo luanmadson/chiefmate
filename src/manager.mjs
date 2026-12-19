@@ -198,7 +198,7 @@ export function accountsLines(config = loadConfig()) {
   });
   const codex = codexAccount(config);
   if (codex) lines.push(codexLine(config, codex));
-  return [`${owner}'s ${codex ? 'accounts' : 'Claude accounts'} (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
+  return [`${owner}'s ${codex ? 'accounts' : 'Claude accounts'} (each project's crew has its account and a final review can use another, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
 }
 
 /**
@@ -209,12 +209,13 @@ export function codexLine(config, codex = codexAccount(config)) {
   const owner = config.owner || 'the owner';
   const usage = shownUsage(refreshCodexUsage(codex));
   const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === codex.id);
+  const reviews = Object.keys(config.projects ?? {}).filter(id => config.projects[id]?.review_tool === 'codex');
   const standby = codex.codex.standby
     ? `; ON STANDBY until ${owner} turns it on: until then move a project there only for a test or a need of the kind (account-use ${codex.id} --project <id> --test --why "<which test>"), and back once it is over; once on, as any account`
     : '';
   // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
   const windows = [usage.five_hour || !usage.seven_day ? windowText(usage.five_hour, '5-hour window') : null, windowText(usage.seven_day, 'plan week')].filter(Boolean).join('; ');
-  return `- ${accountLabel(codex)} (the Codex account: the steps of its projects' crews and team leads run on Codex, within its plan, and so does a crew step chosen for Codex (--tool codex) in a project on another account, with the network, the step's MCP servers and folders, and Chiefmate's guard refusing what Claude Code's rules refuse; your conversation ${managerAccount(config).id === codex.id ? 'runs here' : 'can move here once active using account-use ' + codex.id + ' --manager --why "<reason>"'}, with a summary when changing tools. Final reviews and Claude Code live sessions stay on Claude${standby}): ${windows}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}. Projects: ${projects.join(', ') || 'none'}.`;
+  return `- ${accountLabel(codex)} (the Codex account: the steps of its projects' crews and team leads run on Codex, within its plan, and so does a crew step chosen for Codex (--tool codex) in a project on another account, with the network, the step's MCP servers and folders, and Chiefmate's guard refusing what Claude Code's rules refuse; your conversation ${managerAccount(config).id === codex.id ? 'runs here' : 'can move here once active using account-use ' + codex.id + ' --manager --why "<reason>"'}, with a summary when changing tools. Claude Code sessions stay on Claude. Your final reviews use Claude unless the project explicitly selects Codex. Codex reviews: ${reviews.join(', ') || 'none'}${standby}): ${windows}${usage.plan ? ` (plan ${usage.plan})` : ''}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}. Projects: ${projects.join(', ') || 'none'}.`;
 }
 
 /**

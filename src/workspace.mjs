@@ -830,6 +830,30 @@ const TRACE_COMMIT = /chiefmate|co-authored-by:.*(claude|anthropic)|generated wi
 /** Whether a text (a branch name, a pull request's title or text) names Chiefmate or credits Claude. */
 export const namesChiefmate = text => TRACE_COMMIT.test(String(text ?? ''));
 
+// A sandboxed reviewer cannot edit Git. For a private, linear run only, replace marked commit metadata with
+// one commit of the identical tree. Keep the old tip and compare it atomically. Never touch a shared history.
+export async function cleanReviewHistory(dir, { branch, base, baseCommit, title }) {
+  if (!branch || branch === base || !/^[a-f0-9]{40,64}$/.test(baseCommit ?? '') ||
+      await git(dir, 'branch', '--show-current') !== branch || await gitHalfway(dir) ||
+      await git(dir, 'status', '--porcelain')) return false;
+  const tip = await headCommit(dir);
+  if (tip === baseCommit || await git(dir, 'rev-parse', `refs/remotes/origin/${base}`) !== baseCommit ||
+      (await run('git', ['merge-base', '--is-ancestor', baseCommit, tip], dir)).code !== 0 ||
+      await git(dir, 'rev-list', '--merges', `${baseCommit}..${tip}`)) return false;
+  const first = await git(dir, 'rev-list', '--reverse', `${baseCommit}..${tip}`);
+  const ref = 'refs/heads/' + branch;
+  if (await git(dir, 'for-each-ref', '--format=%(refname)', '--contains', first.split('\n')[0]) !== ref) return false;
+  const log = await git(dir, 'log', '--format=%an <%ae> %cn <%ce>%n%B%x00', `${baseCommit}..${tip}`);
+  if (!log.split('\0').some(s => namesChiefmate(s) || /claude|anthropic/i.test(s.trim().split('\n')[0]))) return false;
+  const tree = await git(dir, 'rev-parse', `${tip}^{tree}`);
+  const message = title && !namesChiefmate(title) ? title : 'Update project files';
+  const clean = await git(dir, 'commit-tree', tree, '-p', baseCommit, '-m', message);
+  if (!/^[a-f0-9]{40,64}$/.test(clean) || await git(dir, 'branch', '--show-current') !== branch) return false;
+  await git(dir, 'update-ref', 'refs/chiefmate/before-review/' + tip, tip);
+  await git(dir, 'update-ref', ref, clean, tip);
+  return true;
+}
+
 /**
  * What in the run's work names Chiefmate: commit messages and authors, file names and added lines. Only the run's own
  * work counts: commits already on a branch of origin (such as the main branch's, merged in during the run) and the
