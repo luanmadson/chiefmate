@@ -9089,8 +9089,8 @@ test("consulting the crew: what a live session's agent and a step are told, rend
   ].join('\n'));
   assert.deepEqual(crew.map(l => /^- [^\n[]+ \[([^\]]+)\](?:: .+)?$/.exec(l)?.[1]), consultable(config, 'acme').filter(c => c.active && c.key !== 'writer@acme').map(c => c.key));
   assert.ok(consult.includes('- Sérgio [analyst@acme]: personal finance') && consult.includes('- Bruna (Lead) [lead@acme]') && !consult.includes('[writer@acme]') && !consult.includes('Otto'));
-  // a session with no project is told nothing of it
-  assert.ok(!/consult/.test(managerAddress(config, 's-unit')));
+  // A session with no project is told nothing of it. The CLI path itself can contain "consult".
+  assert.doesNotMatch(managerAddress(config, 's-unit').replaceAll(cli, ''), /consult/);
   // a step's crew rules: one line, without the step's own member; none in the final review
   const run = { id: 'r-unit', kind: 'task', project: 'acme', title: 'Price page', branch: 'b', steps: [{ agent: 'writer', part: 'Write it', status: 'pending' }], review: { agent: 'manager', part: 'Review', status: 'pending' } };
   const { promptParts } = await import('../src/runs.mjs');
