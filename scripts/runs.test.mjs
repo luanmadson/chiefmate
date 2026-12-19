@@ -6,7 +6,7 @@
 // the context first), and a step's fronts read with where the board items they name stand now (CH-876). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,6 +85,104 @@ async function localCrew(t) {
   saveConfig(config);
   return { load, config, env };
 }
+
+test('manager guidance waits for the Codex browser and enclosing call, then reaches the same tab exactly once', async t => {
+  const { load, config, env } = await localCrew(t);
+  const { createRun, execute } = await load('runs');
+  const { saveConfig } = await load('config');
+  const { talkTo } = await load('talk');
+  const dir = path.dirname(env.CHIEFMATE_CODEX);
+  const server = path.join(dir, 'fake-browser.mjs');
+  const marker = name => path.join(dir, name);
+  const waitFor = async name => {
+    for (let i = 0; i < 400; i++) {
+      if (existsSync(marker(name))) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('Missing ' + name);
+  };
+  // Only this server remembers the tab. A second server would see a blank page.
+  writeFileSync(server, String.raw`
+    import { createInterface } from 'node:readline';
+    import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import path from 'node:path';
+    const file = n => path.join(import.meta.dirname, n);
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    let page = 'blank';
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line);
+      if (method === 'add') {
+        writeFileSync(file('adding'), '');
+        for (let n = 0; n < 200 && !existsSync(file('release')); n++) await sleep(50);
+        appendFileSync(file('writes'), 'one');
+        page = 'saved';
+      }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { page, pid: process.pid } }));
+    }
+    writeFileSync(file('closed'), '');
+  `);
+  writeFileSync(env.CHIEFMATE_CODEX, String.raw`
+    import { spawn } from 'node:child_process';
+    import { createInterface } from 'node:readline';
+    import { writeFileSync, existsSync } from 'node:fs';
+    import path from 'node:path';
+    if (process.argv[2] === 'login') process.exit(0);
+    const file = n => path.join(import.meta.dirname, n);
+    const say = e => console.log(JSON.stringify(e));
+    const args = process.argv.find(s => s.startsWith('mcp_servers.playwright='));
+    const child = spawn(process.execPath, JSON.parse(/args = (\[[^\]]+\])/.exec(args)[1]), { windowsHide: true });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const ask = async method => {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method }) + '\n');
+      return JSON.parse((await lines.next()).value).result;
+    };
+    let text = '';
+    for await (const chunk of process.stdin) text += chunk;
+    say({ type: 'thread.started', thread_id: 'original' });
+    await ask('initialize');
+    if (!process.argv.includes('resume')) {
+      const call = { id: 'exec', type: 'tool_call', tool: 'exec' };
+      const item = { id: 'click', type: 'mcp_tool_call', server: 'playwright', tool: 'browser_click' };
+      say({ type: 'item.started', item: call });
+      say({ type: 'item.started', item });
+      const result = await ask('add');
+      say({ type: 'item.completed', item: { ...item, status: 'completed', result } });
+      await new Promise(resolve => setTimeout(resolve, 250));
+      writeFileSync(file('recorded'), String(result.pid));
+      say({ type: 'item.completed', item: call });
+      setTimeout(() => process.exit(1), 12000);
+    } else {
+      const { page, pid } = await ask('read');
+      writeFileSync(file('resumed'), JSON.stringify({ page, pid, text, recorded: existsSync(file('recorded')) }));
+      say({ type: 'item.completed', item: { type: 'agent_message', text: 'Checked.' } });
+      say({ type: 'turn.completed' });
+      child.stdin.end();
+    }
+  `);
+  config.mcp_servers = { playwright: { command: process.execPath, args: [server, '@playwright/mcp'] } };
+  config.projects.private.mcp = ['playwright'];
+  saveConfig(config);
+  const run = createRun({ kind: 'task', projectId: 'private', agent: 'generalist', instruction: 'Add one.', review: false });
+  const executing = execute(run);
+  let entry;
+  try {
+    await waitFor('adding');
+    entry = talkTo(run.id, 'Verify the addition', { by: 'manager' });
+    assert.equal(entry.status, 'pending');
+  } finally {
+    writeFileSync(marker('release'), '');
+    await executing;
+  }
+  assert.equal(entry.status, 'delivered');
+  const answer = JSON.parse(readFileSync(marker('resumed'), 'utf8'));
+  assert.equal(answer.recorded, true);
+  assert.equal(String(answer.pid), readFileSync(marker('recorded'), 'utf8'));
+  assert.equal(answer.page, 'saved');
+  assert.equal(answer.text.split('Verify the addition').length, 2);
+  assert.match(answer.text, /Check browser_tabs/);
+  assert.equal(readFileSync(marker('writes'), 'utf8'), 'one');
+  await waitFor('closed');
+});
 
 test('scheduled Claude steps on a Codex project check the Claude limit and run with the right local tools', async t => {
   const { load, config, env } = await localCrew(t);

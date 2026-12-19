@@ -187,6 +187,14 @@ function host(record, session, profile, command) {
   const wire = relay(msg => child.stdin.writable && child.stdin.write(`${JSON.stringify(msg)}\n`));
   const ended = () => {
     const s = readJson(session);
+    // A detached step browser must also stop if the server went away without cleanup.
+    if (Number.isSafeInteger(s?.stepOwner) && s.stepOwner > 0) {
+      try {
+        process.kill(s.stepOwner, 0);
+      } catch {
+        return true;
+      }
+    }
     return !s ? !existsSync(session) : s.status === 'ended';
   };
   const forget = () => {

@@ -79,6 +79,43 @@ test('Interrupt stops the turn and the step waits for the owner, then tells the 
   live.delete(run.id);
 });
 
+test('Codex waits for concurrent calls and reports uncertainty without exposing browser contents', async t => {
+  const { runTool } = await import('../src/tools.mjs');
+  const { browserResumeLine } = await import('../src/runs.mjs');
+  const fake = path.join(scratch, 'calls.mjs');
+  const old = process.env.CHIEFMATE_CODEX;
+  t.after(() => {
+    if (old === undefined) delete process.env.CHIEFMATE_CODEX;
+    else process.env.CHIEFMATE_CODEX = old;
+  });
+  process.env.CHIEFMATE_CODEX = fake;
+  writeFileSync(fake, `
+    import { writeFileSync } from 'node:fs';
+    const emit = (type, item) => console.log(JSON.stringify({ type, item }));
+    const call = id => ({ id, type: 'mcp_tool_call', tool: 'browser_click', server: 'browser' });
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: 'demo' }));
+    emit('item.started', call('a'));
+    emit('item.started', call('b'));
+    setTimeout(() => emit('item.completed', { ...call('b'), status: 'completed', result: { isError: true, content: 'private' } }), 100);
+    setTimeout(() => {
+      writeFileSync('last-result', 'received');
+      emit('item.completed', { ...call('a'), status: 'completed', result: { content: 'private' } });
+    }, 600);
+    setTimeout(() => process.exit(1), 8000);
+  `);
+  let count = 0;
+  const proc = runTool('codex', { dir: scratch, prompt: 'Check', spend: false, onEvent: event => {
+    if (event.type === 'action' && ++count === 2) proc.interrupt({ patient: true });
+  } });
+  const result = await proc.promise;
+  assert.equal(readFileSync(path.join(scratch, 'last-result'), 'utf8'), 'received');
+  assert.equal(result.interrupted, true);
+  assert.equal(result.browserResult, 'uncertain');
+  assert.match(browserResumeLine(result.browserResult), /Never repeat a submission/);
+  assert.doesNotMatch(browserResumeLine(result.browserResult), /private/);
+  assert.equal(browserResumeLine(null), '');
+});
+
 test('Ended by quiet after an Interrupt, the agent goes back to its part told it was interrupted', async () => {
   const run = newRun('interrupt-idle');
   saveRun(run);
