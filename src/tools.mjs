@@ -604,7 +604,7 @@ export function codexEnvironment(extra = {}) {
  * Whether a tool is signed in: Claude Code is assumed (its own checks tell); Codex when "codex login status" succeeds;
  * Grok when it keeps a sign-in (auth.json in its home folder) or XAI_API_KEY is set.
  */
-export function signedIn(tool) {
+export function signedIn(tool, account = null) {
   if (tool === 'grok') return Promise.resolve(!!process.env.XAI_API_KEY || existsSync(path.join(grokHome(), 'auth.json')) || !!process.env.CHIEFMATE_GROK);
   if (tool !== 'codex') return Promise.resolve(true);
   return new Promise(resolve => {
@@ -614,7 +614,7 @@ export function signedIn(tool) {
     } catch {
       return resolve(false);
     }
-    execFile(program.command, [...program.prefix, 'login', 'status'], { windowsHide: true, timeout: 30_000, env: codexEnvironment() }, error => resolve(!error));
+    execFile(program.command, [...program.prefix, 'login', 'status'], { windowsHide: true, timeout: 30_000, env: codexEnvironment(codexEnv(account)) }, error => resolve(!error));
   });
 }
 
@@ -870,15 +870,16 @@ export async function guardWorks(rulesFile, env = process.env, { summary = false
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, consult = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
   const common = [
     // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
     ...images.flatMap(file => ['-i', file]),
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
-    ...(reader ? [
+    ...(reader || consult ? [
       ...(ephemeral ? ['--ephemeral'] : []),
+      ...(consult ? ['-c', 'web_search="live"'] : []),
       ...['shell_tool', 'apps', 'plugins', 'browser_use', 'multi_agent_v2', 'view_image', 'image_generation', 'goals'].flatMap(f => ['-c', 'features.' + f + '=false']),
     ] : []),
     ...(windows ? ['-c', windows === 'elevated' ? 'windows.sandbox="elevated"' : 'windows.sandbox="unelevated"'] : []),
@@ -894,7 +895,7 @@ export function codexStepArgs({ dir, model, effort, session, servers = null, gua
     ...(instructions ? ['-c', `developer_instructions=${toml(String(instructions))}`] : []),
   ];
   // Codex retains --no-subagents on the thread and rejects the flag on resume.
-  const start = ['exec', ...((manager || review) && !session?.resume ? ['--no-subagents'] : []), ...(manager ? ['-c', 'web_search="disabled"'] : [])];
+  const start = ['exec', ...((manager || review || consult) && !session?.resume ? ['--no-subagents'] : []), ...(manager ? ['-c', 'web_search="disabled"'] : [])];
   return session?.resume ? [...start, 'resume', ...common, session.id, '-'] : [...start, ...common, '-C', dir, '-'];
 }
 
@@ -1093,7 +1094,7 @@ export function runTool(tool, options) {
   const servers = tool === 'codex' ? options.codexServers ?? null : null;
   const args = tool === 'codex'
     ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows,
-        manager: !!options.manager, review: !!options.review, reader: !!options.reader, ephemeral: !!options.ephemeral, images: options.images, instructions: options.instructions })
+        manager: !!options.manager, review: !!options.review, consult: !!options.consult, reader: !!options.reader, ephemeral: !!options.ephemeral, images: options.images, instructions: options.instructions })
     : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment({ ...env, ...(servers?.env ?? {}) }) : environment({ ...GROK_NO_COMPAT, ...env });
   if (options.hideEnv) {
@@ -1124,7 +1125,8 @@ export function runTool(tool, options) {
   let failure = null;
   let finished = false;
   // Codex assigns a new thread id itself. Never try to resume a locally generated id.
-  let thread = (options.manager || options.review) && !session.resume ? null : session.id ?? null;
+  const scoped = options.manager || options.review || options.consult;
+  let thread = scoped && !session.resume ? null : session.id ?? null;
   let stderr = '';
   let text = '';
   let lastText = '';
@@ -1291,12 +1293,12 @@ export function runTool(tool, options) {
       else if (failure) result.error = t('Ended with an error ({kind}). {output}', { kind: name, output: clip(failure, 600) });
       else if (!ok) result.error = t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: name, code, output: clip(stderr.trim(), 600) });
       // The manager reads its context from this exact thread before recording the turn.
-      if ((options.manager || options.review) && thread) {
+      if (scoped && thread) {
         const reading = codexThreadContext(thread, childEnv.CODEX_HOME || codexHome());
         if (reading) Object.assign(result.context, reading);
       }
       // the consumption ledger, as runClaude does (no Claude account: another tool's own plan)
-      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, account: options.manager || options.review ? options.account?.id : null, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
+      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, account: scoped ? options.account?.id : null, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
       resolve(result);
     });
   });
