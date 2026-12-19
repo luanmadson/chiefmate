@@ -44,6 +44,31 @@ const settings = (codex = {}, projects = {}) => ({
   projects: { site: { name: 'Site' }, notes: { name: 'Notes', sensitive: true }, ...projects },
 });
 
+test('only a project review setting selects Codex, even with a Claude crew, and a paused reviewer keeps its tool', async () => {
+  const { stepTool } = await import('../src/runs.mjs');
+  const { runTools } = await import('../src/tools.mjs');
+  const project = { name: 'Site', account: 'team', review_tool: 'codex' };
+  const config = settings({ standby: false }, { site: project });
+  const normal = settings({ standby: false });
+  const run = { project: 'site', steps: [{ agent: 'writer', tool: 'claude', status: 'done' }], review: { agent: 'manager', status: 'pending' } };
+  const route = c => stepAccount(run, c, () => c).account.id;
+  assert.equal(route(config), 'codex');
+  assert.equal(route(normal), 'max');
+  assert.equal(stepTool(config, { id: 'manager' }, true, { asked: 'claude', project }).tool, 'codex');
+  assert.equal(stepTool(config, { id: 'writer' }, true, { project }).tool, 'claude');
+  assert.equal(accountHoldOf(run, new Map([['team', 'held']]), config), null);
+  assert.deepEqual(withinAccounts([run], ['site'], config), [run]);
+  assert.deepEqual(withinAccounts([run], [{ ...run, review: { ...run.review, status: 'running', account: 'codex' } }], config), []);
+  Object.assign(run.review, { tool: 'codex', paused: { session: 'private' } });
+  assert.equal(route(normal), 'codex');
+  assert.deepEqual(withinAccounts([run], [], normal), [run]);
+  assert.deepEqual(runTools(run), ['codex']);
+  run.review.tool = 'claude';
+  assert.equal(route(config), 'team');
+  run.review = { agent: 'writer', status: 'pending' };
+  assert.equal(route(config), 'team');
+});
+
 test('the Codex account: no Claude account, found by its id, never the manager\'s on standby nor a Claude session\'s', () => {
   const config = settings({}, { site: { name: 'Site', account: 'codex' } });
   assert.deepEqual(listAccounts(config).map(a => a.id), ['team', 'max'], 'the Codex account went into the Claude accounts');

@@ -14,7 +14,7 @@ import { closeFront, frontLines, frontMark, frontsView, inFront, maxFronts, mayJ
 import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns, stepAccount } from './runs.mjs';
 import { held } from './power.mjs';
-import { accountsParallel, effectiveLimits } from './spending.mjs';
+import { accountsParallel, configuredParallel, effectiveLimits } from './spending.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
 import { accountLabel, findAccount, legacyAccount, listAccounts, projectAccount } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
@@ -33,14 +33,14 @@ import { dropShelf, projectDir, runCopy } from './workspace.mjs';
  */
 export const maxParallel = (config = loadConfig()) => accountsParallel(config).total;
 
-// A Codex project can need a Claude slot for the next step. Count a running step where it actually started,
+// Crew and manager reviews can use different accounts. Count a running step where it actually started,
 // including while a switch waits to take effect. Keep the project's reservation when no step is left.
 function queueAccount(run, config) {
   if (typeof run === 'string') return projectAccount(config, run);
   const current = stepsOf(run).find(s => s.status === 'running' || s.status === 'pending');
   if (current?.status === 'running' && current.account) return findAccount(config, current.account);
   const project = projectAccount(config, run.project);
-  return project.codex && current ? stepAccount(run, config, () => config, current).account : project;
+  return current && (project.codex || current === run.review) ? stepAccount(run, config, () => config, current).account : project;
 }
 
 /**
@@ -49,12 +49,18 @@ function queueAccount(run, config) {
  */
 export function withinAccounts(picked, going, config = loadConfig(), at = Date.now()) {
   const room = new Map(accountsParallel(config, at).accounts.map(a => [a.account.id, a.parallel]));
+  // A paused Codex review still owns its thread after the last project switches back.
+  const forRun = run => {
+    const account = queueAccount(run, config);
+    if (account.codex && !room.has(account.id)) room.set(account.id, configuredParallel(config, account));
+    return account;
+  };
   for (const run of going.filter(Boolean)) {
-    const id = queueAccount(run, config).id;
+    const id = forRun(run).id;
     room.set(id, (room.get(id) ?? 0) - 1);
   }
   return picked.filter(run => {
-    const account = queueAccount(run, config);
+    const account = forRun(run);
     // an account missing from the settings has no room: its run starts anyway (within the total), and its first step
     // stops at once with the message that says what to fix (accountEnv), instead of waiting in the queue unseen
     if (account.missing) return true;
@@ -751,8 +757,7 @@ function tick() {
     // a wait recorded before accounts was made on the account of that time (legacyAccount)
     const legacy = legacyAccount(config).id;
     for (const run of waiting) {
-      // the account its next step goes on (stepAccount in src/runs.mjs): the project's; the manager's for the review of a
-      // project on the Codex account; the Codex account for a crew step on Codex
+      // A review can wait on a different account from the crew's.
       const account = stepAccount(run, config, () => config).account;
       const usage = account.codex ? refreshCodexUsage(account) : readUsage(account);
       if (!limitWaitCleared(run, effectiveLimits(config, undefined, undefined, account), usage, account, legacy)) continue;

@@ -11,7 +11,7 @@ import { after, test } from 'node:test';
 
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-workspace-data-'));
 process.env.CHIEFMATE_TEST = '1';
-const { deliverToClone, traces } = await import('../src/workspace.mjs');
+const { cleanReviewHistory, deliverToClone, traces } = await import('../src/workspace.mjs');
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-workspace-'));
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
@@ -22,6 +22,34 @@ const git = (dir, ...args) => {
   return r.stdout.trim();
 };
 const lines = tag => Array.from({ length: 3000 }, (_, i) => `${tag} line ${i}`).join('\n');
+
+test('Codex review cleanup keeps a private branch tree and backup, and never rewrites shared or dirty work', async () => {
+  const dir = path.join(root, 'local-review');
+  git(root, 'init', '-q', '-b', 'main', dir);
+  git(dir, 'config', 'user.name', 'Test');
+  git(dir, 'config', 'user.email', 'test@example.com');
+  git(dir, 'commit', '--allow-empty', '-qm', 'Start');
+  const baseCommit = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', baseCommit);
+  git(dir, 'checkout', '-qb', 'wip/headline');
+  const run = { baseCommit, branch: 'wip/headline', base: 'main', title: 'Fix headline' };
+  writeFileSync(path.join(dir, 'file'), 'Text\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-qm', 'Chiefmate: draft');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'branch', 'shared');
+  assert.equal(await cleanReviewHistory(dir, run), false);
+  git(dir, 'branch', '-d', 'shared');
+  assert.equal(await cleanReviewHistory(dir, { ...run, branch: 'main' }), false);
+  assert.equal(await cleanReviewHistory(dir, run), true);
+  assert.equal(git(dir, 'rev-parse', 'HEAD^{tree}'), git(dir, 'rev-parse', tip + '^{tree}'));
+  assert.equal(git(dir, 'rev-parse', 'refs/chiefmate/before-review/' + tip), tip);
+  assert.equal(git(dir, 'log', '-1', '--format=%s'), 'Fix headline');
+  assert.equal(await cleanReviewHistory(dir, run), false);
+  git(dir, 'commit', '--allow-empty', '-qm', 'Chiefmate: follow-up');
+  writeFileSync(path.join(dir, 'file'), 'Still working');
+  assert.equal(await cleanReviewHistory(dir, run), false);
+});
 
 test('a local delivery reaches a partial clone that never fetched the blobs it builds on', async () => {
   const origin = path.join(root, 'origin.git');

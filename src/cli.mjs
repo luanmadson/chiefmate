@@ -45,10 +45,10 @@ const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.dura
 
 // The owner's terminal sends the owner's key (src/owner.mjs); an agent's command, never. timeout: how long a Chiefmate
 // that is stuck may take to answer (ms), else no limit.
-async function api(route, body, { timeout = 0, managerTurn = null, boxTurn = null, prTurn = null } = {}) {
-  const auth = prTurn ? { 'x-chiefmate-pr-turn': prTurn } : boxTurn ? { 'x-chiefmate-box-turn': boxTurn }
+async function api(route, body, { timeout = 0, managerTurn = null, boxTurn = null, prTurn = null, reviewTurn = null } = {}) {
+  const auth = reviewTurn ? { 'x-chiefmate-review-turn': reviewTurn } : prTurn ? { 'x-chiefmate-pr-turn': prTurn } : boxTurn ? { 'x-chiefmate-box-turn': boxTurn }
     : managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
-  const local = managerTurn || boxTurn || route === '/api/manager/pr-status';
+  const local = managerTurn || boxTurn || reviewTurn || route === '/api/manager/pr-status';
   const r = await fetch(
     `http://${local ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
     {
@@ -117,8 +117,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the approval level of its result (1: the manager decides, 2: the owner
                                                 approves, 3: only the owner), shown on the owner's decision card;
                                                 --tool runs it on that tool instead of the member's own (Claude Code
-                                                when the tool is not available or signed in, or the project is
-                                                "sensitive"; the final review is always on Claude Code)
+                                                when the tool is not available or signed in). The manager's review
+                                                uses the project's review_tool (claude by default, or codex).
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--matter "<name>"] [--level 1|2|3] [--tool claude|codex|grok]
                                                 (mission, task and ask also take --after <run>[,<run>]: it starts
                                                 only once their work is merged or discarded; --model <alias or id> and
@@ -665,14 +665,23 @@ async function apiOr(route, body, local) {
     return await api(route, body);
   } catch (error) {
     // A protected turn cannot write to the installation. Never replay a possibly completed write.
-    if (body && process.env.CHIEFMATE_MANAGER_TURN) throw error;
+    if (body && (process.env.CHIEFMATE_MANAGER_TURN || process.env.CHIEFMATE_REVIEW_TURN)) throw error;
     if (error.cause?.code !== 'ECONNREFUSED' && !/fetch failed/.test(error.message)) throw error;
     return local();
   }
 }
 
-// Codex manager commands use the local server. The owner's terminal, Claude and the manager's
-// final review keep their normal local write path, including when the server is offline.
+// Review permissions are independent of a manager conversation, even when both are on Codex.
+async function codexReviewRecord(body) {
+  const reviewTurn = process.env.CHIEFMATE_REVIEW_TURN;
+  if (!reviewTurn || !process.env.CHIEFMATE_RUN || !process.env.CHIEFMATE_STEP || process.env.CHIEFMATE_MANAGER ||
+      process.env.CHIEFMATE_MANAGER_TURN || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_CONSULT) {
+    throw new Error('Only an active Codex review may use this command.');
+  }
+  return (await api('/api/review/record', body, { reviewTurn, timeout: 20_000 })).result;
+}
+
+// Codex manager commands use the local server.
 async function managerRecord(body) {
   const managerTurn = process.env.CHIEFMATE_MANAGER_TURN;
   if (!managerTurn || !process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) {
@@ -682,6 +691,7 @@ async function managerRecord(body) {
 }
 
 async function writeRecord(body, review = null) {
+  if (process.env.CHIEFMATE_REVIEW_TURN) throw new Error('Use only the project memory and instruction commands for this review.');
   if (process.env.CHIEFMATE_MANAGER_TURN) return managerRecord(body);
   const { changeManagerRecord } = await import('./managerrecords.mjs');
   return changeManagerRecord(body, { by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', review });
@@ -1519,6 +1529,15 @@ async function agentsCommand() {
  * first and says why it made them (src/instructions.mjs, reviewMayNote), as the manager, linked to its run.
  */
 async function instructionsCommand() {
+  if (process.env.CHIEFMATE_REVIEW_TURN) {
+    if (!rest.length) {
+      const changes = await codexReviewRecord({ action: 'instructions' });
+      return console.log(changes.map(e => e.id + '  ' + e.summary).join('\n') || 'No changes for this review.');
+    }
+    if (rest.length !== 4 || rest[0] !== 'note' || rest[2] !== '--reason') throw new Error('Use: instructions [note <id> --reason "<why>"]');
+    const id = await codexReviewRecord({ action: 'note-instruction', id: rest[1], reason: rest[3] });
+    return console.log('Recorded the reason for ' + id + '.');
+  }
   const ins = await import('./instructions.mjs');
   const { tick } = await import('./instructionsgit.mjs');
   const [action, id] = words();
@@ -2463,11 +2482,24 @@ async function main() {
     case 'project-memory': {
       // The memory of a project with no team lead, kept by the manager (src/leads.mjs, addMemoryLine); a lead keeps its
       // project's own. Anyone reads it; the manager and the owner write it.
-      const leads = await import('./leads.mjs');
-      const config = loadConfig();
       const [first, second, ...more] = words();
       const action = ['add', 'remove', 'show'].includes(first) ? first : 'show';
       const project = action === 'show' && first !== 'show' ? first : second;
+      if (process.env.CHIEFMATE_REVIEW_TURN) {
+        if (action === 'show') {
+          const memory = await codexReviewRecord({ action: 'show-memory', project });
+          return console.log(memory.split('\n').filter(l => l.trim()).map((l, i) => (i + 1) + '. ' + l).join('\n') || 'No project memory.');
+        }
+        if (action === 'remove') {
+          const gone = await codexReviewRecord({ action: 'remove-memory', project, id: more[0] ?? option('--line') });
+          if (!gone) throw new Error('No such memory line.');
+          return console.log('Removed: ' + gone);
+        }
+        const saved = await codexReviewRecord({ action: 'add-memory', project, text: more.join(' ') });
+        return console.log(saved.added ? 'Recorded in the project memory.' : 'Already recorded.');
+      }
+      const leads = await import('./leads.mjs');
+      const config = loadConfig();
       if (!project || !config.projects?.[project]) throw new Error('Use: node src/cli.mjs project-memory <project> | project-memory add <project> "<decision or fact>" [--source "<where from>"] | project-memory remove <project> <n>');
       if (action === 'show') {
         const lines = leads.readMemory(project).split('\n').filter(l => l.trim());

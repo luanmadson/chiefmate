@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, instructionFiles, stepAccess, stepMcp } from './access.mjs';
+import { attachedLines, citedDocs, citedLibraries, citedProjectFiles, denyRules, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, codexAccount, codexEnv, knownHomes, managerClaudeAccount, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
 import { deniedCommands, deniedPaths, PUBLISHING } from './codexguard.mjs';
@@ -41,7 +41,7 @@ import {
   bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, readVisits, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
-import { effectiveLimits } from './spending.mjs';
+import { configuredParallel, effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
@@ -51,10 +51,10 @@ import { citeContext, nowNote } from './prcites.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
-import { chooseTool, codexEnvironment, codexServers, codexWindowsSandbox, GROK_DENY, guardWorks, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel, windowsToolAdvice } from './tools.mjs';
+import { chooseTool, codexEnvironment, codexHome, codexServers, codexWindowsSandbox, GROK_DENY, guardWorks, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolAvailable, toolEffort, toolModel, windowsToolAdvice } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
-  advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
+  advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, cleanReviewHistory, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
   headCommit, installSetup, keepOutOfGit, namesChiefmate, newCommits, noTrace, openPullRequest, parseBranchName, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, runCopy, scratchAside, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
   keptScratch, SCRATCH, scratchOwner,
@@ -111,6 +111,31 @@ export function stepSays(runId, step, text) {
 // request at the end of the run. Claude Code refuses the commands that start with these words.
 export const ALWAYS_DISALLOWED = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
 
+// A review may edit files and test them. Repository metadata belongs to Chiefmate.
+export const REVIEW_DENIED = ['commit', 'reset', 'rebase', 'update-ref', 'commit-tree', 'checkout', 'switch', 'merge', 'cherry-pick', 'tag', 'branch -D'].map(cmd => `Bash(git ${cmd}:*)`);
+
+export function restrictCodexReview(access, agent, account) {
+  access.denied.push(...denyRules(path.join(ROOT, 'config')), ...denyRules(account?.configDir || codexHome()));
+  agent.disallowed = [...(agent.disallowed ?? []), ...REVIEW_DENIED];
+}
+
+// One local record permission per reviewer process. It cannot call the manager's conversation endpoints.
+const reviewTurns = new Map();
+export function activeReviewTurn(key) {
+  const run = reviewTurns.get(key);
+  const l = run && liveOf(run.id);
+  return l && l.memory === run && !l.cancelRequest && !l.pauseRequest && l.step === run.steps.length + 1 &&
+    run.status === 'running' && run.review?.status === 'running' && run.review.agent === 'manager' && run.review.tool === 'codex' ? run : null;
+}
+
+function runReviewTurn(run, options) {
+  const key = randomUUID();
+  const env = { ...options.env, CHIEFMATE_REVIEW_TURN: key };
+  const proc = runTool('codex', { ...options, env, review: true });
+  reviewTurns.set(key, run);
+  return { ...proc, promise: proc.promise.finally(() => reviewTurns.delete(key)) };
+}
+
 /** Chiefmate's command line, for a step: to ask for the owner (src/needs.mjs) and to propose items (src/planning.mjs). */
 function cliCommand() {
   const cli = path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/');
@@ -119,13 +144,13 @@ function cliCommand() {
 
 // self: the step's own member (its key), left out of the crew it may consult; null: no consultation (the final review).
 // runId: the run whose kept files folder the steps are told of (src/artifacts.mjs).
-function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null, runId = null) {
+function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null, runId = null, codexReview = false) {
   const consult = self ? consultRule(config, projectId, cliCommand(), self) : '';
   const owner = languageName(config.language || 'en');
   const content = languageName(project.language || config.language || 'en');
   return `## Chiefmate rules (for the whole crew)
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
-- The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end.
+- The current folder is a working copy of the project, already on the run's branch. ${codexReview ? 'Leave corrections in the working copy for Chiefmate to commit. Never change Git metadata.' : `Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}.`} Never push, switch branches or open pull requests: Chiefmate does that at the end.
 - If the project's playbook says to create a branch, push or open a pull request, skip that part.
 - \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them.${runId ? ` When the run ends, Chiefmate keeps a copy of the files left in \`.tmp/\` in the run's own folder, \`${artifactsDir(runId)}\` (a folder named \`final\` first, then the newest, up to ${ARTIFACTS_MB} MB; never \`node_modules\`, \`.env\` or other secret files), shown on the run's page: save the run's final files (a video, a PDF, a presentation) in \`.tmp/<topic>/final/\` and cite them in your report by that kept path (you don't open that folder: it is in Chiefmate's \`data/\`).` : ''} The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
@@ -849,7 +874,7 @@ function endPass(run) {
  * switch (account-use) or a move (account-login --move) made while the run goes on counts from the next step; the
  * settings the run started with when the file can't be read now. A step going on keeps the account and folder it
  * started with (step.account, step.configDir) until it ends. A project on the Codex account (src/accounts.mjs): its
- * crew and lead default to Codex. The final review and mission steps explicitly set to Claude Code use the same Claude
+ * crew and lead default to Codex. Claude reviews and mission steps explicitly set to Claude Code use the same Claude
  * account. In a project on a Claude account, a crew step on Codex (its task's tool or its member's, stepOnCodex) goes
  * on the Codex account too, so the limits of the plan it uses hold it. With no step given, the next one to run.
  */
@@ -862,9 +887,20 @@ export function stepAccount(run, config, load = loadConfig, step = undefined) {
   }
   const account = projectAccount(latest, run.project);
   const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
+  if (next && next === run.review && next.agent === 'manager') {
+    const tool = reviewTool(run, latest);
+    if (tool === 'codex') return { account: codexAccount(latest) ?? { id: 'codex', missing: true }, config: latest };
+  }
   if (account.codex) return { account: codexStep(next, run) ? account : managerClaudeAccount(latest), config: latest };
   const codex = codexStep(next, run) && next.agent !== LEAD && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
   return { account: codex ?? account, config: latest };
+}
+
+// The task's --tool never picks a reviewer. A paused review must resume on the tool that owns the thread.
+function reviewTool(run, config) {
+  const step = run.review;
+  if ((step.paused || step.status === 'running' || goesOn(step)) && step.tool) return step.tool;
+  return stepTool(config, { id: step.agent }, true, { project: config.projects?.[run.project] }).tool;
 }
 
 /**
@@ -1219,6 +1255,8 @@ function reviewReference(run, built) {
  */
 export function promptParts({ run, step, project, previous, finalReview, changes, traces, visits = null, config, libraries, base, access, built, agents, tool = null, windows }) {
   const reviewing = finalReview || (step.agent === LEAD && step.role === 'review');
+  const using = tool ?? stepTool(config, agents?.[step.agent] ?? { id: step.agent }, finalReview, { asked: askedTool(run, step), project }).tool;
+  const codexReview = finalReview && using === 'codex';
   const prLanguage = project.language || config.language || 'en';
   const local = project.deliver === 'local';
   const parts = [];
@@ -1264,7 +1302,8 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     const memory = readMemory(run.project);
     if (memory) {
       add('memory', memorySource, ['', `## The technical notes of ${project.name ?? run.project} (the project's memory: for everyone working on it)`, memory, '',
-        finalReview ? `Check the work against them too. Record what the project should remember from this run: node src/cli.mjs project-memory add ${run.project} "<fact>" --source "run ${run.id}". A line this run shows no longer holds goes out: node src/cli.mjs project-memory remove ${run.project} <n> (project-memory ${run.project} numbers them).`
+        codexReview ? 'Check the work against these notes too.'
+          : finalReview ? `Check the work against them too. Record what the project should remember from this run: node src/cli.mjs project-memory add ${run.project} "<fact>" --source "run ${run.id}". A line this run shows no longer holds goes out: node src/cli.mjs project-memory remove ${run.project} <n> (project-memory ${run.project} numbers them).`
           : keeper ? 'Follow them. What you learn that anyone working on the project needs goes in your memory block below, as a "note:".'
             : "Follow them. If you learn something lasting about the project (a pitfall, where something is), say it in your report: the manager records it."]);
     }
@@ -1300,7 +1339,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
         ? `You are the manager. The crew finished the work below. Someone else reviews and merges this project's work, not the owner: the owner approves nothing here. Before it goes to that reviewer${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`
         : `You are the manager. The crew finished the work below. Before it goes to the owner for approval${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters.`,
-      `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}. When the owner guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
+      `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete${codexReview ? ' in the files. Chiefmate will commit your corrections' : `, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}`}. When the owner guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
       `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}. ${SCRATCH_NOT_WORK}`,
       third
         ? `4. Your last message presents the work to whoever reviews it${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and, on a line starting with "Opinion:", your opinion for the reviewer (ready to merge, ready with caveats, or not ready). Write it for that reviewer: never as a request for the owner's approval, and with no "Recommendation: approve" addressed to the owner.`
@@ -1315,7 +1354,12 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       lines.push(`5. In your verdict, write two lines. One starts with "Corrections:" and says, in a few words, only the real errors you had to fix in the crew's work: a wrong fact or source, wrong or missing content the task asked for, a bug in the code, a check that failed${members.length > 1 ? `; member by member, each by its id (for example "Corrections: ${members[0]}: two claims without a source; ${members[1]}: none")` : ''}; or "Corrections: none". The other starts with "Retouches:" and says what you only polished (style, a word, formatting, an optional addition), or "Retouches: none". Only the corrections go to each agent's record${onTools.length ? ` and to each tool's (part of this work ran on ${onTools.join(' and ')}, not on Claude Code)` : ''}, a retouch never does: put each fix on its line, and keep both honest.`);
     }
     // The review is the manager's own work: a hand edit of what the agents are told gets its why at once (defect 149).
-    lines.push('', 'If you change what the agents are told (a project\'s notes, a mission\'s steps, an agent\'s instructions in the settings), say why at once: `node src/cli.mjs instructions` lists the change (`--global` for a text of the whole crew), and `node src/cli.mjs instructions note <id> --reason "<why>"` records it, linked to this run.');
+    if (codexReview) {
+      const cli = cliCommand();
+      lines.push('', 'This is a review, not the manager conversation. Keep the verdict heading exactly as given. Never change settings, publish, merge, or read credentials. Do not repeat a write whose result is unknown.',
+        `Use ${cli} instructions to see new instruction changes in this project and ${cli} instructions note <id> --reason "<why>" only to explain your own change.`);
+      if (!lead) lines.push(`Record a lasting fact with ${cli} project-memory add ${run.project} "<fact>". Use ${cli} project-memory ${run.project} to check line numbers before removing an obsolete line with ${cli} project-memory remove ${run.project} <n>.`);
+    } else lines.push('', 'If you change what the agents are told (a project\'s notes, a mission\'s steps, an agent\'s instructions in the settings), say why at once: `node src/cli.mjs instructions` lists the change (`--global` for a text of the whole crew), and `node src/cli.mjs instructions note <id> --reason "<why>"` records it, linked to this run.');
     lines.push(
       '',
       '## Changed files',
@@ -1329,7 +1373,8 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       lines.push(
         '',
         '## Traces of Chiefmate to remove',
-        'Others must not learn of Chiefmate from this work, and the branch is not handed over while any of these is left. Remove them: rename or delete the files, rewrite the text and, for commit messages or authors, rewrite this run\'s commits (`git reset --soft` to the base and commit again, as the owner would).',
+        codexReview ? 'Remove these traces from file names and content. Chiefmate handles commit metadata. Never reset or rewrite Git history.'
+          : 'Others must not learn of Chiefmate from this work, and the branch is not handed over while any of these is left. Remove them: rename or delete the files, rewrite the text and, for commit messages or authors, rewrite this run\'s commits (`git reset --soft` to the base and commit again, as the owner would).',
         ...traces.map(x => `- ${x}`),
       );
     }
@@ -1345,8 +1390,8 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     add('reports', 'The reports of the steps before', lines);
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
-  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id)]);
-  add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool, windows, access.reads));
+  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id, codexReview)]);
+  add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(using, windows, access.reads));
   return parts;
 }
 
@@ -1357,8 +1402,7 @@ const memoryKeeper = (config, run, step, finalReview) =>
   (!finalReview && step.agent !== LEAD && step.agent !== 'manager' && memoryOn(config) ? agentKey(config, run.project, step.agent) : null);
 
 /**
- * The tool a step runs on (src/tools.mjs, chooseTool): the one chosen for its task, else the member's; the final review
- * always on Claude Code. options: { asked (askedTool), project }.
+ * The tool a step runs on (src/tools.mjs, chooseTool). The manager's review follows the project's review_tool.
  */
 export const stepTool = (config, agent, finalReview = false, options = {}) => chooseTool(config, agent ?? {}, { ...options, finalReview });
 
@@ -1692,7 +1736,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Use the same routing as the sign-in and usage checks. A mission step reserved for Claude already has its
   // Claude account here, even when the rest of the project runs on Codex.
   const onCodexAccount = given.codex && projectAccount(latest, run.project).codex;
-  const choice = onCodexAccount ? { tool: 'codex', asked: 'codex', until: null, reason: null, task: false } : stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
+  const choice = finalReview ? { tool: reviewTool(run, latest) }
+    : onCodexAccount ? { tool: 'codex', asked: 'codex', until: null, reason: null, task: false } : stepTool(config, agent, false, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
   // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
   // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
@@ -1708,17 +1753,23 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
   const unsigned = !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
+  const codexReview = finalReview && tool === 'codex';
+  if (codexReview && (step !== run.review || step.agent !== 'manager' || !given.codex || given.codex.standby || !toolAvailable(latest, 'codex'))) {
+    throw new Error(t('Codex is unavailable for the final review. Check the project settings and the Codex account, then resume.'));
+  }
   // A step that goes on with Claude Code (it began there before its project went to the Codex account, or Codex isn't
   // signed in for its task) stays on a Claude account: its project's, else the manager's.
   const account = tool === 'claude' && given.codex ? claudeAccount(latest, run.project) : given;
   const codexOwn = tool === 'codex' ? codexAccount(latest) : null;
   const { model, effort } = stepLevels(tool, agent, { levels, codex: codexOwn, config });
-  const manager = step.agent === 'manager';
+  // Codex reviews get the project's own access, never the manager conversation's wider view.
+  const manager = step.agent === 'manager' && !codexReview;
   const cited = citedDocs(taskTexts(run, step), { config, projectId: run.project, project, manager, copy: dir });
   // The files of other projects it cites: their text, as on their main branch, in the prompt (never their folders).
   const { projectClone } = await import('./sessions.mjs');
   const attached = citedProjectFiles(taskTexts(run, step), { config, projectId: run.project, cloneOf: projectClone });
   const access = { ...stepAccess({ config, projectId: run.project, project, libraries, manager, copy: dir, cited }), attached };
+  if (codexReview) restrictCodexReview(access, agent, codexOwn);
   const mcp = stepMcp(config, project, agent);
   // Playwright's browser on the project's own profile, its window named after the project and the run, and its files
   // in the run's folder outside the working copy: emptied when a step starts afresh, kept while a paused one waits and
@@ -1992,7 +2043,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     saveRun(run);
     // Claude Code's process stays alive between turns: a message reaches the agent with its browser and its commands in
     // the background still running (liveTurn).
-    const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
+    const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) })
+      : codexReview ? runReviewTurn(run, { ...common, prompt: turn, session, spentMs })
+        : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume || continuing) {
       continuing = false;
       try {
@@ -2140,6 +2193,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // The final summary at the top of the report is kept apart (step.outcome): the app shows it first, the rest folded.
   const reportLang = finalReview || step.final ? project.language || config.language || 'en' : config.language || 'en';
   const { outcome, rest } = parseOutcome(said, [reportLang, config.language]);
+  if (codexReview && r.ok && !waitUntil && verdictIn(rest)?.by !== 'manager') {
+    r.ok = false;
+    r.error = t('Codex finished without a manager verdict. Resume to repeat the review.');
+  }
   Object.assign(step, {
     status: waitUntil ? 'pending' : r.ok ? 'done' : 'failed', ended: waitUntil ? null : now(), tokens: r.tokens, turns: r.turns,
     durationMs: r.durationMs, report: rest + talkSection(run, index + 1, id => t(agents[id]?.name ?? id), config) + consultSection(run, index + 1), error: r.error ?? null, subagents: r.subagents, actions: l.actions.length,
@@ -2172,15 +2229,22 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // A commit refused over a file the antivirus probably took: the step waits for it, as above. A step that finished
     // concludes a merge whose conflicts it resolved but forgot to commit; one cut or paused never does.
     let blocked = null;
-    const committed = await commitPending(dir, noTrace(project) ? run.title : `Chiefmate: ${t(agent.name)} (${run.title})`, { concludeMerge: step.status === 'done' }).catch(async e => {
+    const message = noTrace(project) ? (codexReview && namesChiefmate(run.title) ? 'Update project files' : run.title)
+      : codexReview ? 'Chiefmate: manager review' : `Chiefmate: ${t(agent.name)} (${run.title})`;
+    const committed = await commitPending(dir, message, { concludeMerge: step.status === 'done' }).catch(async e => {
       blocked = await quarantinedBy(e, dir, { cleared }).catch(() => null);
       if (!blocked) step.error = `${step.error ?? ''} Commit: ${e.message}`.trim();
+      if (codexReview && !blocked && !waitUntil) step.status = 'failed';
     });
     if (committed) await noteAuto(step, dir);
     if (blocked && !waitUntil) return quarantined(blocked);
     // In the middle of a merge, a rebase or a cherry-pick, or with files in conflict: nothing was committed (the commit
     // would conclude it, conflict markers and all), and the run keeps the copy as it is until it resumes (holdsCopy).
-    await keepHalfway(run, dir, waitUntil ? step : null, text => logAction(l, { type: 'action', text }));
+    const unfinished = await keepHalfway(run, dir, waitUntil ? step : null, text => logAction(l, { type: 'action', text }));
+    if (codexReview && step.status === 'done' && (unfinished || (await pendingChanges(dir)).length)) {
+      step.status = 'failed';
+      step.error = t('The review left changes outside the commit. Check the working copy and resume.');
+    }
   }
   // The pages the browser saved go with the step; one cut by the account's limit keeps them for its session.
   if (!waitUntil) dropBrowserOutput(run.id);
@@ -2768,6 +2832,21 @@ export async function execute(run, { front = false } = {}) {
         }
         log(t('The manager reviews the work after all: {why}', { why: escalationText(run.lead.escalated.why) }));
       }
+      // A Claude crew can reach a Codex review while all Codex slots are occupied. Yield the slot and keep this
+      // run's copy, just as for a pause. The queue will check the pending review's own account on its next tick.
+      if (finalReview && step.agent === 'manager') {
+        const selected = stepAccount(run, config, undefined, step);
+        if (selected.account.codex) {
+          const { account, config: currentConfig } = selected;
+          const others = liveRuns().filter(x => x !== l && x.memory &&
+            stepAccount(x.memory, currentConfig, () => currentConfig).account.id === account.id);
+          if (others.length >= configuredParallel(currentConfig, account)) {
+            Object.assign(run, { status: 'queued', resumeFirst: true, note: t('The final review is waiting for a free Codex slot.') });
+            saveRun(run);
+            return;
+          }
+        }
+      }
       // Before each step, its account's sign-in (as at the start), the account read from the latest settings: the run
       // goes back to the queue at a safe point.
       if (await signInBeforeStep(stepAccount(run, config, undefined, step).account)) {
@@ -2847,6 +2926,13 @@ export async function execute(run, { front = false } = {}) {
       throw new Error(undelivered);
     }
 
+    // Only Chiefmate handles metadata for a sandboxed review. The ordinary trace check still guards delivery.
+    if (noTrace(project) && run.review?.tool === 'codex' && run.review.status === 'done' && !run.review.delegated) {
+      const remaining = await traces(dir, base);
+      if (remaining.length && await cleanReviewHistory(dir, run)) run.review.cleanedHistory = true;
+      const left = remaining.length ? await traces(dir, base) : [];
+      if (left.length) throw new Error(t('The Codex review could not clear all traces from this delivery. Check the branch and retry the review.'));
+    }
     if (checked) run.checks = checked;
     else {
       log(t("Running the project's checks"));

@@ -2,7 +2,7 @@
 // CLI, each headless, in the run's working copy, with the same rules: the agent's and the project's instructions, the
 // time limit, the step's log, the refusal of anything that publishes and the final report. The tool is the member's
 // ("tool" in its settings) or the one chosen for a task (--tool), or Codex for the crew of a project on the Codex account
-// (src/accounts.mjs), its team lead's steps too. Only the conversation can move with the manager to Codex. Final reviews stay on Claude Code.
+// (src/accounts.mjs), its team lead's steps too. A project may opt into Codex for the manager's final review.
 import { exec, execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -78,11 +78,15 @@ export function parseTool(value) {
 }
 
 /**
- * The tool a step runs on: { tool, asked, until, reason, task }. The final review always on Claude Code; else the tool
+ * The tool a step runs on: { tool, asked, until, reason, task }. Only a project's review_tool selects the manager's
+ * final review, independently of the crew. Availability is checked before the review, without a fallback. Else the tool
  * chosen for the task (task: true), if any, else the member's own (agentTool).
  */
 export function chooseTool(config, agent, { finalReview = false, asked = null, project = null, date = new Date() } = {}) {
-  if (finalReview) return { tool: 'claude', asked: 'claude', until: null, reason: null, task: false };
+  if (finalReview) {
+    const tool = agent?.id === 'manager' && project?.review_tool === 'codex' ? 'codex' : 'claude';
+    return { tool, asked: tool, until: toolUntil(config, tool), reason: null, task: false };
+  }
   const task = !!asked;
   const choice = agentTool(config, task ? { ...agent, tool: asked } : agent, date);
   return { ...choice, task };
@@ -93,7 +97,7 @@ export const toolModel = (tool, model) => (tool !== 'claude' && /^(claude|opus|s
 
 /**
  * The tools other than Claude Code a run's crew steps ran on, or were chosen to run on while still to come (--tool, a
- * mission step's "tool"), for the app. The manager is always on Claude Code; a team lead's step counts once it ran on
+ * mission step's "tool"), for the app. A manager's review or team lead's step counts once it ran on
  * another tool (a project on the Codex account).
  */
 export function runTools(run) {
@@ -105,6 +109,7 @@ export function runTools(run) {
   }
   // A request not planned yet: its tasks will take the run's tool.
   if (run.kind === 'ask' && !run.lead?.plan && run.tool && run.tool !== 'claude') found.add(run.tool);
+  if (run.review?.tool === 'codex') found.add('codex');
   return [...found];
 }
 
@@ -865,7 +870,7 @@ export async function guardWorks(rulesFile, env = process.env, { summary = false
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, windows = codexWindowsSandbox() }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, windows = codexWindowsSandbox() }) {
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
   const common = [
@@ -885,7 +890,7 @@ export function codexStepArgs({ dir, model, effort, session, servers = null, gua
     ...(instructions ? ['-c', `developer_instructions=${toml(String(instructions))}`] : []),
   ];
   // Codex retains --no-subagents on the thread and rejects the flag on resume.
-  const start = manager ? ['exec', ...(session?.resume ? [] : ['--no-subagents']), '-c', 'web_search="disabled"'] : ['exec'];
+  const start = ['exec', ...((manager || review) && !session?.resume ? ['--no-subagents'] : []), ...(manager ? ['-c', 'web_search="disabled"'] : [])];
   return session?.resume ? [...start, 'resume', ...common, session.id, '-'] : [...start, ...common, '-C', dir, '-'];
 }
 
@@ -1084,7 +1089,7 @@ export function runTool(tool, options) {
   const servers = tool === 'codex' ? options.codexServers ?? null : null;
   const args = tool === 'codex'
     ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows,
-        manager: !!options.manager, images: options.images, instructions: options.instructions })
+        manager: !!options.manager, review: !!options.review, images: options.images, instructions: options.instructions })
     : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment({ ...env, ...(servers?.env ?? {}) }) : environment({ ...GROK_NO_COMPAT, ...env });
   let program;
@@ -1112,7 +1117,7 @@ export function runTool(tool, options) {
   let failure = null;
   let finished = false;
   // Codex assigns a new thread id itself. Never try to resume a locally generated id.
-  let thread = options.manager && !session.resume ? null : session.id ?? null;
+  let thread = (options.manager || options.review) && !session.resume ? null : session.id ?? null;
   let stderr = '';
   let text = '';
   let lastText = '';
@@ -1255,12 +1260,12 @@ export function runTool(tool, options) {
       else if (failure) result.error = t('Ended with an error ({kind}). {output}', { kind: name, output: clip(failure, 600) });
       else if (!ok) result.error = t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: name, code, output: clip(stderr.trim(), 600) });
       // The manager reads its context from this exact thread before recording the turn.
-      if (options.manager && thread) {
+      if ((options.manager || options.review) && thread) {
         const reading = codexThreadContext(thread, childEnv.CODEX_HOME || codexHome());
         if (reading) Object.assign(result.context, reading);
       }
       // the consumption ledger, as runClaude does (no Claude account: another tool's own plan)
-      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, account: options.manager ? options.account?.id : null, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
+      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, account: options.manager || options.review ? options.account?.id : null, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
       resolve(result);
     });
   });

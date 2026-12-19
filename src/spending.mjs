@@ -157,11 +157,11 @@ export function effectiveLimits(config = loadConfig(), data = undefined, at = Da
 
 /**
  * Each account's runs at once now (its boost included), and their sum: what the queue may start, account by account.
- * The Codex account's too (src/accounts.mjs), while a project is on it.
+ * The Codex account's too (src/accounts.mjs), while a project uses it for its crew or final reviews.
  */
 export function accountsParallel(config = loadConfig(), at = Date.now()) {
   const codex = codexAccount(config);
-  const used = !!codex && Object.keys(config.projects ?? {}).some(id => projectAccount(config, id).id === codex.id);
+  const used = !!codex && Object.entries(config.projects ?? {}).some(([id, p]) => projectAccount(config, id).id === codex.id || p?.review_tool === 'codex');
   const accounts = [...listAccounts(config), ...(used ? [codex] : [])].map(a => ({ account: a, parallel: sessionNow(config, undefined, at, a).parallel }));
   return { accounts, total: accounts.reduce((sum, a) => sum + a.parallel, 0) };
 }

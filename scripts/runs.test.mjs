@@ -123,6 +123,44 @@ test('scheduled Claude steps on a Codex project check the Claude limit and run w
   }
 });
 
+test('an opted-in Codex review respects its own limits, stays separate from Claude and stops on an absent verdict', async t => {
+  const { load, config } = await localCrew(t);
+  const { createRun, execute } = await load('runs');
+  const { saveConfig } = await load('config');
+  const { keepUsage } = await load('store');
+  const { findAccount } = await load('accounts');
+  const { projectContext } = await load('context');
+  config.projects.basic.review_tool = 'codex';
+  Object.assign(config.accounts[1], { model: 'gpt-test', effort: 'high' });
+  saveConfig(config);
+  const view = projectContext(config, 'basic', { member: 'manager', diffs: false }).members[0];
+  assert.deepEqual([view.tool, view.model, view.effort], ['codex', 'gpt-test', 'high']);
+  assert.ok(view.access.deniedTools.some(rule => rule.includes('commit')));
+  const cx = findAccount(config, 'cx');
+  const task = () => createRun({ kind: 'task', projectId: 'basic', agent: 'generalist', instruction: 'Build a footer', review: true });
+  const run = task();
+  keepUsage({ seven_day: { used: 0.99, resets: new Date(Date.now() + 3600000).toISOString() } }, cx);
+  await execute(run);
+  assert.equal(run.steps[0].tool, 'claude');
+  assert.equal(run.steps[0].status, 'done');
+  assert.equal(run.limitWait?.account, 'cx');
+  assert.equal(run.review.tool, undefined);
+  keepUsage({}, cx);
+  await execute(run);
+  assert.equal(run.review.tool, 'codex');
+  assert.equal(run.status, 'failed', run.result);
+  assert.match(run.result, /without a manager verdict/);
+  assert.equal(run.delivered, undefined);
+  assert.equal(run.pullRequest, undefined);
+  config.tools = { codex: { enabled: false } };
+  saveConfig(config);
+  const blocked = task();
+  await execute(blocked);
+  assert.equal(blocked.status, 'failed');
+  assert.match(blocked.result, /Codex is unavailable for the final review/);
+  assert.equal(blocked.review.tool, undefined);
+});
+
 test('a final review gets only its own full task and additions on both crew tools, with the data folder still denied', async t => {
   const { load, config, env } = await localCrew(t);
   const { createRun, editRun, execute } = await load('runs');

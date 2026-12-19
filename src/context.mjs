@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
+import { codexAccount } from './accounts.mjs';
 import { agentKey, memoryOn, readAgentLessons } from './agents.mjs';
 import { loadAgents, loadConfig, projectCrew, saveConfig } from './config.mjs';
 import { t } from './i18n.mjs';
@@ -17,7 +18,7 @@ import { LEAD, leadReviewStep, markReview, memoryFile } from './leads.mjs';
 import { memoryDrawers } from './memory.mjs';
 import { projectOf } from './projects.mjs';
 import { builderSettings, builderStatus, projectInstructions, readBuilder } from './prompts.mjs';
-import { libraryIds, promptParts, stepTool, stepTools } from './runs.mjs';
+import { codexTools, libraryIds, promptParts, restrictCodexReview, stepLevels, stepTool, stepTools } from './runs.mjs';
 import { managerPointer, managerSystem, planSession, sessionProfiles, withManager } from './sessions.mjs';
 import { listRuns, stepsOf } from './store.mjs';
 import { toolModel } from './tools.mjs';
@@ -113,16 +114,20 @@ function memorySizes(config, projectId, memberId, agent, kind) {
 
 /** Everything one member of the project's crew gets, in order. */
 function memberContext({ config, id, project, team, memberId, builder, libraries, repository }) {
-  const agent = team[memberId];
+  const agent = { ...team[memberId] };
   const kind = memberId === 'manager' ? 'manager' : memberId === LEAD ? 'lead' : 'member';
   const finalReview = kind === 'manager';
   const step = kind === 'lead' ? leadReviewStep() : { agent: memberId, part: finalReview ? REVIEW_TASK : TASK, status: 'running' };
   // The lead's review as in a level 1 run: the final one when the project delegates it (src/leads.mjs).
   if (kind === 'lead') markReview({ project: id, level: 1, review: { status: 'pending' } }, step, config);
   const run = { id: '(run id)', kind: 'task', project: id, title: RUN_TITLE, branch: runBranch(project, '(run id)', 'title'), instruction: TASK, steps: [step], lead: null };
-  const access = stepAccess({ config, projectId: id, project, libraries, manager: finalReview });
+  const { tool } = stepTool(config, agent, finalReview, { project });
+  const codexReview = finalReview && tool === 'codex';
+  const access = stepAccess({ config, projectId: id, project, libraries, manager: finalReview && !codexReview });
+  const codex = codexReview ? codexAccount(config) : null;
+  if (codexReview) restrictCodexReview(access, agent, codex);
   const mcp = stepMcp(config, project, agent);
-  const { tools, disallowed } = stepTools(agent, mcp, { denied: [] });
+  const { tools, disallowed } = codexReview ? codexTools(mcp, { denied: [] }, agent) : stepTools(agent, mcp, { denied: [] });
   const parts = promptParts({
     run, step, project, previous: [], finalReview, changes: CHANGES, config, libraries, base: previewBase(project), access, built: builder.built, agents: team,
   });
@@ -142,11 +147,12 @@ function memberContext({ config, id, project, team, memberId, builder, libraries
   const sum = list => list.reduce((n, p) => n + p.tokens, 0);
   const repo = repository.files.filter(f => f.kind === 'start');
   const total = { system: sum(system), repository: sum(repo), prompt: sum(prompt) };
-  const { tool } = stepTool(config, agent, finalReview, { project });
+  const levels = codexReview ? stepLevels(tool, agent, { config, codex }) : null;
   return {
     id: memberId, name: agent.name ?? memberId, base: agent.base ?? null, kind, role: kind === 'lead' ? 'review' : finalReview ? 'final review' : 'task',
     tool,
-    model: tool === 'claude' ? agent.model ?? config.default_model ?? null : toolModel(tool, agent.model), effort: agent.effort ?? null, maxMinutes: agent.max_minutes ?? 60,
+    model: tool === 'claude' ? agent.model ?? config.default_model ?? null : levels?.model ?? toolModel(tool, agent.model),
+    effort: codexReview ? levels.effort : agent.effort ?? null, maxMinutes: agent.max_minutes ?? 60,
     system, repository, prompt,
     access: {
       workingCopy: projectDir(id), addDirs: access.addDirs, deniedPaths: access.denied, docs: access.docs,
