@@ -119,6 +119,55 @@ test('divergent edits to the same line are detected without merging either check
   assert.equal(git(extra.dir, 'status', '--porcelain'), '');
 });
 
+test('the first Codex work conversation can use its own worktree and local documentation', async t => {
+  const dir = path.join(root, 'private project');
+  init(dir);
+  mkdirSync(path.join(dir, 'docs'));
+  writeFileSync(path.join(dir, 'docs', 'index.md'), 'Original');
+  git(dir, 'add', 'docs');
+  git(dir, 'commit', '-qm', 'Add documentation');
+  writeFileSync(path.join(dir, 'docs', 'index.md'), 'Uncommitted');
+  const project = { name: 'Private', local_clone: dir, docs: 'library/docs', codex_worktree: true };
+  const settings = { ...config, projects: { private: project }, library: { library: { local_clone: dir } } };
+  const file = path.join(app, 'config', 'chiefmate.json');
+  t.after(() => writeFileSync(file, JSON.stringify(config)));
+  writeFileSync(file, JSON.stringify(settings));
+  const opts = { tool: 'codex', config: settings, requestKey: randomUUID(), separate: true };
+  const preview = await work.openWork('private', { ...opts, dryRun: true });
+  assert.equal(preview.copy, true);
+  assert.equal(existsSync(preview.cwd), false);
+  assert.equal((await work.openWork('private', { ...opts, tool: 'claude', dryRun: true })).cwd, dir);
+  assert.equal((await work.openWork('private', { ...opts, config: { ...config, projects: { private: { ...project, codex_worktree: 'false' } } }, dryRun: true })).cwd, dir);
+  const opened = await work.openWork('private', opts);
+  const session = await settled(opened.id);
+  assert.ok(session.work.copy && session.work.tree);
+  assert.notEqual(session.cwd, dir);
+  assert.equal((await work.openWork('private', opts)).id, opened.id);
+  const local = path.join(session.cwd, 'docs', 'index.md');
+  assert.equal(readFileSync(local, 'utf8'), 'Original');
+  const prompt = readFileSync(sessions.promptFile(opened.id), 'utf8');
+  assert.ok(prompt.includes(local));
+  assert.ok(!prompt.includes(path.join(dir, 'docs', 'index.md')));
+  assert.ok(!prompt.includes('A run of the crew goes on in the project meanwhile.'));
+  const writable = sessions.codexWritable(settings, session).map(x => path.resolve(x).toLowerCase());
+  for (const gitDir of git(session.cwd, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir').split(/\r?\n/)) {
+    assert.ok(writable.includes(path.resolve(gitDir).toLowerCase()));
+  }
+  assert.ok(!writable.includes(path.join(dir, 'docs').toLowerCase()));
+  assert.ok(!writable.includes(dir.toLowerCase()));
+  assert.equal(writable.length, 2, 'only the two Git folders are additional writable roots');
+  git(session.cwd, 'switch', '-qc', 'private-edits');
+  writeFileSync(local, 'Saved separately');
+  git(session.cwd, 'commit', '-qam', 'Update documentation');
+  assert.equal(git(dir, 'show', 'private-edits:docs/index.md'), 'Saved separately');
+  assert.equal(readFileSync(path.join(dir, 'docs', 'index.md'), 'utf8'), 'Uncommitted');
+  await sessions.endSession(opened.id);
+  assert.ok(existsSync(local));
+  await work.resumeWork(opened.id);
+  assert.equal(sessions.readSession(opened.id).cwd, session.cwd);
+  assert.equal(readFileSync(local, 'utf8'), 'Saved separately');
+});
+
 test('same-tool conversations, retries and a different tool are independent, with one shared project memory', async () => {
   const opts = (subject, tool = 'codex') => ({ tool, config, separate: true, requestKey: randomUUID(), subject });
   const a = opts('First');
