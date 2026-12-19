@@ -75,17 +75,18 @@
          Projects, Manager and System. -->
     <nav class="nav" aria-label="Sections" data-t-label="Sections">
       <a href="#decisions" data-view="decisions"><svg class="ic" aria-hidden="true"><use href="#i-hoje"/></svg><span class="nav-name" data-t="Today">Today</span></a>
-      <a href="#manager" data-view="manager"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><span class="nav-name" data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span></a>
+      <a href="#manager" data-view="manager"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><span class="nav-name" data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span><span class="sidebar-status"><span id="sidebar-reply"></span><span class="sidebar-notices"></span></span></a>
       <a href="#operations" class="assistant-link" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="nav-name" data-t="Tasks">Tasks</span><span id="nav-work"></span></a>
       <a href="#crew" class="assistant-link" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="nav-name" data-t="Memory">Memory</span></a>
-      <a href="#planning" class="assistant-link" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="nav-name" data-t="Planning">Planning</span></a>
-      <a href="#deliveries" class="assistant-link" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="nav-name" data-t="Deliveries">Deliveries</span></a>
+      <a href="#planning" class="assistant-link" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="nav-name" data-t="Planning">Planning</span><span class="sidebar-notices"></span></a>
+      <a href="#deliveries" class="assistant-link" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="nav-name" data-t="Deliveries">Deliveries</span><span class="sidebar-status"><span id="sidebar-deliveries"></span><span class="sidebar-notices"></span></span></a>
       <a href="#projects" data-view="projects" class="nav-projects-head"><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span class="nav-name" data-t="Projects">Projects</span></a>
       <div id="nav-projects" class="nav-projects"></div>
       <a href="#system" data-view="system" class="nav-system"><svg class="ic" aria-hidden="true"><use href="#i-sistema"/></svg><span class="nav-name" data-t="System">System</span></a>
       <div class="nav-footer" id="version">Chiefmate</div>
     </nav>
 
+    <aside id="sidebar-detail" aria-label="Project activity" data-t-label="Project activity" hidden></aside>
     <div id="alerts" class="alerts" aria-live="polite"></div>
 
     <main class="content">
