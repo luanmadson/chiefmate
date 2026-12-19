@@ -112,6 +112,7 @@ function workUi({ answers = [], switchAnswer = '', sessions = [] } = {}) {
   const slice = app.slice(app.indexOf('/**\n * "Work now": opens'), app.indexOf('/** "Work now" with several tasks going on'));
   const context = {
     $: selector => nodes[selector.slice(1)], state, location, t, esc, setTimeout, clearTimeout, Promise, Error,
+    assistant: () => state.ui?.assistant_view === true,
     toast: text => toasts.push(text), refresh: async () => {}, api: async (route, body) => {
       calls.push([route, { ...body }]);
       const next = answers.shift();
@@ -165,6 +166,16 @@ test('a new session says whose it is; a failure never leaves the button frozen',
   await failing.context.workWith('shop', 'curator', failing.button);
   assert.equal(failing.toasts.at(-1), 'Unknown agent');
   assert.equal(failing.button.disabled, false);
+});
+
+test('the single assistant opens work with the chosen tool and subject, without naming a person', async () => {
+  const ui = workUi({ answers: [{ id: 'work', project: 'shop', status: 'open', memberName: 'Former name' }] });
+  ui.context.state.ui = { assistant_view: true };
+  await ui.context.workNow('shop', 'codex', ui.button, { separate: true, subject: 'Check inventory' });
+  assert.deepEqual(ui.calls[0], ['/api/work-now', { project: 'shop', tool: 'codex', separate: true, subject: 'Check inventory' }]);
+  assert.equal(ui.toasts.at(-1), 'O Chiefmate está abrindo o projeto.');
+  assert.equal(ui.location.hash, '#project/shop/live/work');
+  assert.equal(ui.button.disabled, false);
 });
 
 test('every new text has its Brazilian Portuguese', () => {

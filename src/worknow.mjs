@@ -16,6 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { assistantView, cleanSubject } from './assistant.mjs';
 import { docsDir } from './access.mjs';
 import { moveImages, takeImages } from './attachments.mjs';
 import { agentKey, droppedMemoryLines, lessonLines, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines } from './agents.mjs';
@@ -233,7 +234,7 @@ export function workStanding(config, session, { cloneOf = () => null, agents = l
   const owner = config.owner || 'the owner';
   const project = config.projects?.[session.project];
   const name = project?.name ?? session.project;
-  const identity = `You are ${session.memberName ?? 'the agent in charge'}${session.memberRole ? ` (${session.memberRole})` : ''}, of the crew of ${name}, working live with ${owner} on it ("Work now").`;
+  const identity = assistantView(config) ? `You are Chiefmate, working live with ${owner} on ${name} ("Work now").` : `You are ${session.memberName ?? 'the agent in charge'}${session.memberRole ? ` (${session.memberRole})` : ''}, of the crew of ${name}, working live with ${owner} on it ("Work now").`;
   if (!isApart(session)) return `${identity} The project's context came with your first message.`;
   const head = `${identity} Talk to ${owner} in ${languageName(config.language || 'en')}, short and plain. What follows holds for the whole session, after a summary of the conversation too; the project's state as the session opened came with your first message.`;
   if (!project) return head;
@@ -244,7 +245,7 @@ export function workStanding(config, session, { cloneOf = () => null, agents = l
     // a member gone from the crew: its rules and the project's, without its own
   }
   const member = who?.id ?? session.member ?? null;
-  const profile = { member, memberName: session.memberName ?? who?.member.name ?? member };
+  const profile = { member, memberName: assistantView(config) ? 'Chiefmate' : session.memberName ?? who?.member.name ?? member };
   return [
     head,
     `## The rules that still hold\n${workRules(config, project).map(r => `- ${r}`).join('\n')}`,
@@ -276,10 +277,12 @@ export function workContext(config, projectId, profile, where, { cloneOf = () =>
   const charge = profile.chosen ? inCharge(config, projectId) : null;
   const field = clip(String(profile.specialty ?? '').replace(/\s+/g, ' ').trim(), 200);
   const specialty = field && field !== profile.memberRole ? ` Your specialty: ${field}${/[.!?]$/.test(field) ? '' : '.'}` : '';
-  const who = profile.chosen
-    ? `${owner} opened this session with "Work now" on the project's page and chose you for it: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'a member'} of ${name}'s crew in Chiefmate${charge && charge.member.id !== profile.member ? ` (the agent in charge of the project is ${charge.member.name ?? charge.member.id}: ${owner} chose you instead)` : ''}.${specialty}`
-    : `${owner} opened this session with "Work now" on the project's page: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'the agent in charge'} of ${name} in Chiefmate's crew.`;
-  parts.push(`## You: ${profile.memberName}${profile.memberRole ? ` (${profile.memberRole})` : ''}, working now with ${owner}
+  const who = assistantView(config)
+    ? `${owner} opened a work conversation on ${name}. You are Chiefmate. Use the project's instructions and memory.${specialty}`
+    : profile.chosen
+      ? `${owner} opened this session with "Work now" on the project's page and chose you for it: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'a member'} of ${name}'s crew in Chiefmate${charge && charge.member.id !== profile.member ? ` (the agent in charge of the project is ${charge.member.name ?? charge.member.id}: ${owner} chose you instead)` : ''}.${specialty}`
+      : `${owner} opened this session with "Work now" on the project's page: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'the agent in charge'} of ${name} in Chiefmate's crew.`;
+  parts.push(`## You: ${assistantView(config) ? 'Chiefmate' : profile.memberName}${profile.memberRole ? ` (${profile.memberRole})` : ''}, working now with ${owner}
 ${who} Here you work directly with ${owner}, not as a step of a run: no queue, no review, no manager's authorization. You read, edit, run commands and use the project's tools. ${apart ? `Your instructions, the rules that hold here, the project's documentation and notes and the memories are in your standing instructions, for the whole session.` : `Talk in ${languageName(config.language || 'en')}, short and plain.`}`);
   if (where.about) parts.push(`## Why ${owner} called you now\n${where.about}`);
   const switched = where.switched;
@@ -700,7 +703,7 @@ export function openWork(projectId, options = {}) {
   return next;
 }
 
-async function openNow(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, separate = false, run = null, member = null, replace = false, config = loadConfig() }) {
+async function openNow(projectId, { tool = 'claude', subject = '', choice = null, dryRun = false, about = null, message = null, separate = false, run = null, member = null, replace = false, config = loadConfig() }) {
   const sessions = await import('./sessions.mjs');
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
@@ -715,7 +718,7 @@ async function openNow(projectId, { tool = 'claude', choice = null, dryRun = fal
     if (routed.talk || routed.choose) return routed;
     notes.push(...routed.notes);
   }
-  const opened = await openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config, chosen, replace });
+  const opened = await openSeparate(sessions, projectId, { tool, subject, choice, dryRun, about, message, config, chosen, replace });
   if (notes.length && !dryRun && !opened.existing && opened.id) for (const line of notes) sessions.noteSession(opened.id, line);
   return notes.length ? { ...opened, notes } : opened;
 }
@@ -744,7 +747,7 @@ export async function taskConversation(projectId, { run = null, dryRun = false, 
 }
 
 /** "Work now"'s separate session with the agent in charge, or the member chosen (see openWork). */
-async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config, chosen = null, replace = false }) {
+async function openSeparate(sessions, projectId, { tool, subject, choice, dryRun, about, message, config, chosen = null, replace = false }) {
   const project = config.projects[projectId];
   const who = chosen ?? workMember(config, projectId);
   const profileId = workProfileId(projectId, tool, who.inCharge ? null : who.id);
@@ -771,7 +774,8 @@ async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, 
   if (crew.length && !choice) return { conflict: crew };
   const copy = crew.length > 0 && choice === 'copy';
   const dir = copy ? await separateCopy(clone, projectId, { dryRun }) : clone;
-  const where = { dir, copy, crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
+  const title = assistantView(config) ? cleanSubject(subject || (stale && open.work.subject)) : '';
+  const where = { dir, copy, ...(title ? { subject: title } : {}), crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
   // The conversation quiet for a day, or the other member's the owner chose to end, ends first, so its summary is in the
   // new one's context; what would keep the new one from opening (its account out of usage, say) is told before that.
   if (other) {

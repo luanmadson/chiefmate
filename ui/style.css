@@ -3793,3 +3793,23 @@ a.lab:hover { text-decoration: underline; text-underline-offset: 3px; }
 [data-row]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #keys-dialog .keys { grid-template-columns: 7rem minmax(0, 1fr); margin: 0.8rem 0 0; }
 kbd { display: inline-block; min-width: 1.5rem; padding: 0.05rem 0.35rem; border: 1px solid var(--line-strong); background: var(--raised); color: var(--strong); font: 600 0.86rem var(--font); text-align: center; }
+
+/* Single-assistant view. Phones keep the four destinations and the shortcuts inside System. */
+.nav a.assistant-link { display: none; }
+@media (min-width: 601px) {
+  html.assistant-view .nav a.assistant-link { display: flex; }
+}
+.function-list { display: grid; gap: 12px; min-width: 0; padding-top: 0.65rem; }
+.function-list > details > summary { cursor: pointer; color: var(--strong); }
+.function-list .agent-memory { margin: 0.3rem 0; }
+.function-list .project-memory { min-width: 0; overflow-wrap: anywhere; }
+.function-list .agent-memory-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#conversation-dialog { max-height: calc(100dvh - 24px); overflow: auto; }
+#conversation-dialog input[type=radio] { accent-color: var(--accent); }
+html.assistant-view .live-card .primary { overflow-wrap: anywhere; }
+html.assistant-view #live-head .primary { overflow-wrap: anywhere; }
+#conversation-dialog h2 { margin: 0 0 1rem; overflow-wrap: anywhere; }
+#conversation-dialog input[type=text] { display: block; width: 100%; margin-top: 0.35rem; }
+#conversation-dialog fieldset { border: 1px solid var(--line); margin: 1rem 0; padding: 0.6rem; }
+#conversation-dialog .option { display: inline-flex; align-items: center; gap: 0.4rem; margin-right: 1rem; min-height: var(--touch); }
+#conversation-dialog .actions { flex-wrap: wrap; }

@@ -73,6 +73,8 @@
     <nav class="nav" aria-label="Sections" data-t-label="Sections">
       <a href="#decisions" data-view="decisions"><svg class="ic" aria-hidden="true"><use href="#i-hoje"/></svg><span class="nav-name" data-t="Today">Today</span></a>
       <a href="#manager" data-view="manager"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><span class="nav-name" data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span></a>
+      <a href="#operations" class="assistant-link" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="nav-name" data-t="Tasks">Tasks</span></a>
+      <a href="#crew" class="assistant-link" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="nav-name" data-t="Memory">Memory</span></a>
       <a href="#projects" data-view="projects" class="nav-projects-head"><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span class="nav-name" data-t="Projects">Projects</span></a>
       <div id="nav-projects" class="nav-projects"></div>
       <a href="#system" data-view="system" class="nav-system"><svg class="ic" aria-hidden="true"><use href="#i-sistema"/></svg><span class="nav-name" data-t="System">System</span></a>
@@ -731,6 +733,24 @@
       <div class="actions">
         <button value="" class="button secondary" formnovalidate data-t="Cancel">Cancel</button>
         <button value="save" class="button" id="agent-save" data-t="Save">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="conversation-dialog" class="confirm" aria-labelledby="conversation-title">
+    <form method="dialog">
+      <h2 id="conversation-title"></h2>
+      <label><span data-t="Conversation subject">Conversation subject</span>
+        <input type="text" name="subject" maxlength="80" autocomplete="off" aria-describedby="conversation-help" autofocus>
+      </label>
+      <p class="hint" id="conversation-help" data-t="Choose a subject or leave it blank to use the date.">Choose a subject or leave it blank to use the date.</p>
+      <fieldset>
+        <legend data-t="Choose the AI">Choose the AI</legend>
+        <label class="option"><input type="radio" name="tool" value="codex"> Codex</label>
+        <label class="option"><input type="radio" name="tool" value="claude"> Claude Code</label>
+      </fieldset>
+      <div class="actions">
+        <button type="submit" value="submit" id="conversation-submit" class="button" data-t="Open">Open</button>
+        <button type="submit" value="cancel" class="button secondary" data-t="Cancel">Cancel</button>
       </div>
     </form>
   </dialog>

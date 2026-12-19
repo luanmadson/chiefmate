@@ -34,6 +34,7 @@ import { logSectionProblems, sectionsState } from './sections.mjs';
 import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, projectReviewer, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
+import { assistantView, cleanSubject } from './assistant.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
 import { engineeringBrief, findProblems, readWatch } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
@@ -78,7 +79,7 @@ import { markArchived, missionStanding, standingOf } from './standing.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
   answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, resumeSession, withManager,
-  sessionRequests, sessionsState, sessionView,
+  sessionRequests, sessionsState, sessionView, updateWork,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
@@ -114,7 +115,7 @@ const SAFE_HEADERS = {
 };
 
 /** The app's own settings ("ui"): dictation in the message fields, on unless "voice_input" is false. */
-const uiSettings = config => ({ voice_input: config.ui?.voice_input !== false });
+const uiSettings = config => ({ assistant_view: assistantView(config), voice_input: config.ui?.voice_input !== false });
 
 // Answers in JSON, compressed with gzip when the browser takes it and the answer is worth it (the state is ~140 KB).
 function reply(res, code, data, headers = {}) {
@@ -648,7 +649,8 @@ function chargeState(config, agents, talk = {}) {
       agent: who.member.id, name: who.member.name ?? who.member.id, base: who.member.base ?? who.member.id, lead: who.lead, profile: chargeProfileId(id),
       session: session?.id ?? null, requests: projectRequests(id, 8),
       work: {
-        session: work?.id ?? null, member: work?.member ?? null, memberName: work?.memberName ?? null, notes: workNotesView(id),
+        session: work?.id ?? null, member: work?.member ?? null, memberName: work && assistantView(config) ? 'Chiefmate' : work?.memberName ?? null,
+        notes: workNotesView(id).map(n => assistantView(config) ? { ...n, memberName: 'Chiefmate' } : n),
         agents: callableAgents(config, id, { agents, targets: talk[id]?.targets ?? [], sessions: all }),
       },
     } : null];
@@ -1468,7 +1470,14 @@ export function startServer() {
           // among several); "separate": the session with the agent in charge, as before; "run": the task chosen. "member": the
           // agent the owner chose (its key), else the agent in charge; with another member's session open, { switch } asks
           // first, and "switch": true ends that one (its summary kept) and opens this one.
-          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null, member: body.member ? String(body.member) : null, replace: body.switch === true }));
+          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, subject: cleanSubject(body.subject), dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null, member: body.member ? String(body.member) : null, replace: body.switch === true }));
+        }
+        case '/api/session/subject': {
+          const session = readSession(String(body.id ?? ''));
+          if (!assistantView(loadConfig()) || !session?.work || session.mode !== 'app' || typeof body.subject !== 'string') throw new Error(t('Session not found.'));
+          const subject = cleanSubject(body.subject);
+          updateWork(session.id, { subject });
+          return reply(res, 200, { subject });
         }
         case '/api/work-now/release':
           // "Let it go on": the crew's runs paused by a "Work now" session go on now, in their own working copy.

@@ -1,6 +1,6 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
 import { appPath, offered, onThisComputer } from './afar.js';
-import { face, faceColor, faceStates, keepFaces } from './faces.js';
+import { face as portrait, faceColor, faceStates, keepFaces } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
 import { resetLabel, spare } from './countdown.js';
 import { energyControls } from './energy.js';
@@ -42,6 +42,8 @@ const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
 const follow = follower({ scrollerOf: feed => scrollerOf(feed), t, typing: () => document.documentElement.classList.contains('typing') });
 let state = null;
+const assistant = () => state?.ui?.assistant_view === true;
+const face = (agent, ...args) => assistant() ? icon(agent?.id === 'manager' ? 'anchor' : 'run') : portrait(agent, ...args);
 let online = false;
 let started = false;
 let serverStarted = null; // when the Chiefmate that served this app started
@@ -739,6 +741,7 @@ const agentName = (id, project) => (id ? t(member(id, project).name ?? id) : '')
  */
 const faceChip = (id, project, size = 20, { named = false } = {}) => {
   if (!id) return '';
+  if (assistant()) return '';
   const name = esc(agentName(id, project));
   const a11y = named ? `role="img" aria-label="${name}"` : 'aria-hidden="true"';
   return `<span class="face-chip" title="${name}" ${a11y}>${face(member(id, project), 'still', size)}</span>`;
@@ -1152,7 +1155,8 @@ const FOLD_UP = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="tr
 const FOLD_DOWN = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 
 /** The places and sections that need you, with their marks (System's by each of its sections): the Conversation's own notices too, since focus mode hides its band. */
-const focusSections = () => navSections().filter(x => x.mark && x.view !== 'system');
+// System already supplies the task and memory marks in focus mode.
+const focusSections = () => navSections().filter(x => x.mark && x.view !== 'system' && !x.a.classList.contains('assistant-link'));
 
 /**
  * The focus mode's line: the manager's state, the sections that need you (each with its mark) and the way out. The
@@ -1222,7 +1226,7 @@ function showView() {
   // in the app's language and with the agents' names: once the state is read
   if (state) agentContext.draw();
   // The menu's place of the view (navHome); a project's page and its matters' mark the project's own row too.
-  const section = navHome(view);
+  const section = document.documentElement.classList.contains('assistant-view') && !phoneQuery.matches && ['operations', 'crew'].includes(view) ? view : navHome(view);
   for (const a of document.querySelectorAll('.nav a[data-view]')) a.classList.toggle('active', a.dataset.view === section);
   // Another page: the call bar folds back to its first call (an answer being written keeps its draft).
   [callsOpen, callAnswer] = [false, null];
@@ -2646,6 +2650,7 @@ const whenShort = iso => whenAt(iso, { t, locale: locale(), now: Date.now() + sk
 
 /** A person's square: the manager's in the accent, yours in the line's gray, an agent's in its color; its initial. */
 function avatarHtml(id, project, cls = '') {
+  if (assistant() && id !== 'owner') return '<span class="av g" aria-hidden="true">' + icon('anchor') + '</span>';
   const more = cls ? ` ${cls}` : '';
   const initial = name => esc(shortName(name).charAt(0).toLocaleUpperCase(locale()) || '?');
   if (!id || id === 'manager') return `<span class="av g${more}" aria-hidden="true">${initial(t(member('manager').name ?? 'Chiefmate'))}</span>`;
@@ -3589,6 +3594,7 @@ const newsEvent = kind => ({
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).
 const senderName = s => {
+  if (assistant()) return s?.kind === 'session' ? t('Project conversations') : t('Tasks');
   const agent = s?.agent ?? t('An agent');
   if (s?.kind === 'session') return t('{agent} · session {name}', { agent, name: s.name ?? s.id });
   if (s?.kind === 'step') return t('{agent} · step {step} of {run}', { agent, step: s.step ?? '?', run: s.name ?? s.id });
@@ -4596,7 +4602,7 @@ function terminalCrewLine(x) {
 const sessionAgent = x => (x.work && x.member) || ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
 const sessionChip = (x, size = 22, named = false) => faceChip(sessionAgent(x), x.project, size, { named });
 /** The agent of a "Work now" session, by its first name. */
-const workerName = x => (x.memberName ? t(x.memberName) : agentName(sessionAgent(x), x.project)).split(' (')[0];
+const workerName = x => assistant() ? x.subject || t('Project work') : (x.memberName ? t(x.memberName) : agentName(sessionAgent(x), x.project)).split(' (')[0];
 
 /** The sessions open, as a table (or a line saying there is none): in the app (with its conversation) or in a window. */
 function sessionTable(open) {
@@ -4724,7 +4730,7 @@ function livePhaseLine(x) {
 
 function liveFeedHtml(x) {
   // the agent's name on its messages: a "Work now" session's own member (the one the owner chose), else the agent in charge
-  const agent = x.work && x.memberName ? t(x.memberName) : (x.charge || x.work) && state.charge?.[x.project] ? t(state.charge[x.project].name) : toolName(x.tool);
+  const agent = assistant() && (x.work || x.charge) ? t('Chiefmate') : x.work && x.memberName ? t(x.memberName) : (x.charge || x.work) && state.charge?.[x.project] ? t(state.charge[x.project].name) : toolName(x.tool);
   let html = '';
   let actions = [];
   const flush = () => {
@@ -5025,13 +5031,14 @@ function drawLive() {
   const system = openSystem(state?.projects?.find(p => p.id === x.project)?.devUrl);
   const actions = [
     system,
+    assistant() && x.work ? `<button type="button" class="button secondary small" data-rename-session="${esc(x.id)}">${esc(t('Rename conversation'))}</button>` : '',
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
     x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt convo-interrupt" data-live-interrupt title="${esc(INTERRUPT_HINT())}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
     // Wide, the conversation is a room over the project's page (ui/style.css): this goes back to the page; so does Esc.
     `<button type="button" class="button secondary small live-room-close" data-live-close title="Esc">${esc(t('Back to the project'))}</button>`,
   ].join('');
-  const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
+  const work = x.work ? ` <span class="tag">${esc(assistant() ? t('Live') : t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
   const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end, or after 30 minutes with no activity.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>`
     // Quiet for a day: the next message starts a new conversation. Gone quiet: the crew went back to work in the project.
@@ -5040,7 +5047,7 @@ function drawLive() {
   const head = `<div class="live-title"><span class="primary">${sessionChip(x, 28, true)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} {count:turn|turns}', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
+  draw('#live-head', JSON.stringify([x.id, x.name, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
 
   draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x));
 
@@ -5095,7 +5102,7 @@ function drawProjectLive(id) {
   const noClone = noCloneAttr(projectPage.data?.id === id ? projectPage.data : null);
   // A "Work now" session says whose it is: the agent's face and name.
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
-      <span class="primary">${x.work ? `${sessionChip(x)}${esc(`${t('Work now with {name}', { name: workerName(x) })} · ${toolName(x.tool)}`)}` : esc(toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
+      <span class="primary">${x.work ? `${sessionChip(x)}${esc(`${assistant() ? workerName(x) : t('Work now with {name}', { name: workerName(x) })} · ${toolName(x.tool)}`)}` : esc(toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   const windowCard = x => `<div class="live-card live-window">
       <span class="primary">${sessionChip(x)}${esc(x.name ?? toolName(x.tool))}</span>${stateHtml(sessionState(x))}
@@ -5103,16 +5110,17 @@ function drawProjectLive(id) {
       <span class="live-window-actions">${x.terminal && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button>` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></span>
     </div>`;
   // The agent in charge's conversation, pinned first: what it is is said in its tip.
-  const pin = c ? (c.lead ? t('Team lead · pinned') : t('In charge · pinned')) : '';
-  const about = c ? `${c.lead ? t('The team lead of this project, with its memory.') : t("The main member of this project's crew.")} ${t('Talk, ask and plan here. It changes nothing by itself: what is to be done goes to the manager as a request, and the manager authorizes it, asks to wait or brings it to you.')}` : '';
+  const pinnedName = c && assistant() ? t('Plan a task') : c ? t(c.name) : '';
+  const pin = c && assistant() ? t('Planning') : c ? (c.lead ? t('Team lead · pinned') : t('In charge · pinned')) : '';
+  const about = c && assistant() ? t('A planning conversation can read and propose tasks. Changes require a work conversation.') : c ? `${c.lead ? t('The team lead of this project, with its memory.') : t("The main member of this project's crew.")} ${t('Talk, ask and plan here. It changes nothing by itself: what is to be done goes to the manager as a request, and the manager authorizes it, asks to wait or brings it to you.')}` : '';
   const pinned = !c ? ''
     : lead ? `<a class="live-card live-pinned${chosen?.id === lead.id ? ' active' : ''}" href="${esc(sessionHash(lead))}" title="${esc(about)}">
         <span class="live-pin">${esc(pin)}</span>
-        <span class="primary">${faceChip(c.agent, id, 22)}${esc(t(c.name))}</span>${stateHtml(sessionState(lead))}${queueTag(lead)}
+        <span class="primary">${faceChip(c.agent, id, 22)}${esc(pinnedName)}</span>${stateHtml(sessionState(lead))}${queueTag(lead)}
         <span class="hint">${esc(lead.status === 'ended' ? (lead.ended ? t('ended {when}', { when: relative(lead.ended) }) : t('Ended')) : t('open since {time}', { time: clockTime(lead.started) }))}</span></a>`
       : `<button type="button" class="live-card live-pinned" data-charge-open="${esc(id)}" title="${esc(about)}">
         <span class="live-pin">${esc(pin)}</span>
-        <span class="primary">${faceChip(c.agent, id, 22)}${esc(t(c.name))}</span>
+        <span class="primary">${faceChip(c.agent, id, 22)}${esc(pinnedName)}</span>
         <span class="hint">${esc(t('Start the conversation'))}</span></button>`;
   // Its requests to the manager: those still open always, above it; the answered ones with its conversation open.
   const asks = chargeOpen(id);
@@ -5122,7 +5130,7 @@ function drawProjectLive(id) {
       ${answered.length ? `<details class="charge-earlier"${asks.length ? '' : ' open'}><summary>${esc(t('Answered ({count})', { count: answered.length }))}</summary><div class="charge-requests">${answered.map(requestRow).join('')}</div></details>` : ''}</div>` : '';
   // Phones: with a session on the screen, the list is one line until opened; another session's state shows in it.
   const all = lead && lead.status !== 'ended' ? [lead, ...open] : open;
-  const nameOf = x => (x === lead ? t(c.name).split(' (')[0] : x.work ? workerName(x) : toolName(x.tool));
+  const nameOf = x => (x === lead ? (assistant() ? t('Planning') : t(c.name).split(' (')[0]) : x.work ? workerName(x) : toolName(x.tool));
   const line = chosen ? sessionsLine({ open: all.length, earlier: earlier.length, others: all.filter(x => x !== chosen).map(x => ({ name: nameOf(x), word: sessionState(x)[0], waits: sessionState(x)[1] === 'warn' })) }, { t, esc }) : '';
   // One "New session": the profile itself when there is one, else a menu naming each profile (ui/choose.js); on this
   // computer, each profile opens in the app or in a window of its own.
@@ -5130,13 +5138,13 @@ function drawProjectLive(id) {
   const items = profileItems(profiles, { t, esc, toolName, shortModel }).map(x => (here ? { ...x, ways: [{ attrs: x.attrs, name: t('In the app') }, { attrs: `${x.attrs} data-window="1"`, name: t('In a window') }] } : x));
   const off = noClone ? t('No clone of yours on this computer: set "local_clone" in its settings.') : '';
   const html = `${line}${requests}<div class="live-list">
-      ${pinned}${open.map(card).join('')}${windows.map(windowCard).join('')}
-      ${choiceHtml({ label: t('New session'), one: profiles.length ? t('New session: {tool}', { tool: toolName(profiles[0].tool) }) : '', items, key: `new-session:${id}`, off }, { esc })}
+      ${assistant() && c && !workSession(id) ? newChatButton(noClone) : ''}${pinned}${open.map(card).join('')}${windows.map(windowCard).join('')}
+      ${choiceHtml({ label: assistant() ? t('Other session options') : t('New session'), one: profiles.length ? t('New session: {tool}', { tool: toolName(profiles[0].tool) }) : '', items, key: `new-session:${id}`, off }, { esc })}
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length || lead ? '' : hintHelp(t('Claude Code or Codex here in the app, in your clone of the project.'), t("You see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."), { key: 'live-intro' })}`;
   const who = c ? member(c.agent, id) : null;
-  const signature = [id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), lead && [lead.id, lead.status, lead.phase, lead.queued, waitKey(lead)],
+  const signature = [id, sessions.map(x => [x.id, x.name, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), lead && [lead.id, lead.status, lead.phase, lead.queued, waitKey(lead)],
     windows.map(x => [x.id, x.status, x.phase, x.released]), c?.requests, who && [faceState(who), who.name], chosen?.id, profiles.map(p => [p.id, p.name, p.model]), here, !!noClone, language(), line];
   // An open menu stays as it is under the pointer or the keyboard; the list is drawn again once it closes.
   if (!$('#project-live-list details.menu[open]') && draw('#project-live-list', JSON.stringify(signature), html) && line) applyFolds();
@@ -5258,7 +5266,8 @@ function drawCrew() {
   const changes = state.effortHistory ?? [];
   const html = `<div class="crew-grid">${cards.join('')}</div>
     <details class="effort-history" data-keep-open="effort-history"><summary>${esc(t('Effort changes ({count})', { count: changes.length }))}</summary>${changes.map(effortChangeHtml).join('') || `<div class="hint">${esc(t('No effort change recorded.'))}</div>`}<p class="hint">${esc(t('A change counts from the next step and shows in the report of the runs going on. Guide: docs/effort.md.'))}</p></details>`;
-  if (!pickingEffort('#crew')) draw('#crew', html, html);
+  const settings = assistant() ? `<details class="panel" data-keep-open="base-settings"><summary>${esc(t('Function settings and history'))}</summary>${html}</details>` : html;
+  if (!pickingEffort('#crew')) draw('#crew', settings, settings);
   drawTeamSummary();
   drawTeams();
   if (currentView() === 'crew') showCrewOf(crewProject()); // "#crew/<id>" read before the first state
@@ -5367,7 +5376,7 @@ function agentCard(a, m, project) {
   return `<div class="agent-card">
       <dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>
       ${latest.length ? `<details class="agent-latest" data-keep-open="latest:${esc(a.key)}|${esc(project)}"><summary>${esc(t('Latest tasks ({count})', { count: latest.length }))}</summary><ul>${latest.map(x => `<li>${mark(x)} <a href="#log/${encodeURIComponent(x.run)}">${esc(x.task)}</a> <span class="hint">· ${esc([projectName(x.project), x.at ? relative(x.at) : '', x.note].filter(Boolean).join(' · '))}</span></li>`).join('')}</ul></details>` : ''}
-      ${memoryHtml(a, project)}
+      ${assistant() ? '' : memoryHtml(a, project)}
       <div class="actions left wrap">${actions.join('')}</div>
     </div>`;
 }
@@ -5380,7 +5389,7 @@ function agentRow(a, m, project, bubbles) {
   return `<details class="agent-row${inactive ? ' inactive' : ''}" data-keep-open="agent:${esc(project)}:${esc(a.key)}">
       <summary class="team-member">${face(who, inactive ? 'still' : faceState(who), 44)}<div><div class="name">${esc(t(a.name))}</div><div class="hint">${esc([a.specialty ? t(a.specialty) : '', recordShort(a.record.all)].filter(Boolean).join(' · '))}</div>${bubbles && m ? speechBubble(speechFor(m.id, project)) : ''}</div><div class="team-side">${stateHtml(status)}</div></summary>
       ${agentCard(a, m, project)}
-    </details>`;
+    </details>${assistant() && inactive ? memoryHtml(a, project) : ''}`;
 }
 
 /**
@@ -5422,6 +5431,16 @@ function teamBody(team, bubbles = false) {
   const rows = team.members.map(m => ({ m, a: list.find(a => a.key === (m.key ?? m.id)) ?? null }));
   const off = list.filter(a => a.status === 'inactive' && a.projects.includes(team.project) && !rows.some(r => r.a?.key === a.key));
   const row = r => (r.a ? agentRow(r.a, r.m, team.project, bubbles) : plainRow(r.m, team.project, bubbles));
+  if (assistant()) {
+    const memory = rows.filter(r => r.a).map(({ a }) => `<div class="project-memory"><strong>${esc(t(a.name))}</strong>${memoryHtml(a, team.project)}</div>`).join('');
+    return `<div class="function-list">${memory}
+      <a href="${esc(projectHash(team.project, 'context'))}">${esc(t('Project context'))}</a>
+      <details data-keep-open="functions:${esc(team.project)}"><summary>${esc(t('Execution settings'))}</summary>
+        ${team.lead ? teamLead(team.lead, team.project, bubbles) : ''}
+        ${rows.map(row).join('')}${off.map(a => agentRow(a, null, team.project, bubbles)).join('')}
+      </details>
+    </div>`;
+  }
   const chief = member('manager');
   return `<div class="org">
       ${teamChain(team)}
@@ -5447,7 +5466,7 @@ function drawTeamSummary() {
     off ? t('{count} deactivated', { count: off }) : '',
   ].filter(Boolean).join(' · ');
   const html = `<div class="panel team-summary">
-      <div class="team-counts">${esc(counts)}</div>
+      <div class="team-counts">${esc(assistant() ? t('Open a project to check its memory or adjust how tasks run.') : counts)}</div>
       <div class="actions left"><button type="button" class="button small" data-agent-hire>${esc(t('Hire an agent'))}</button></div>
     </div>`;
   draw('#team-summary', html, html);
@@ -5466,7 +5485,7 @@ async function openAgentDialog(key = null) {
   const text = (name, label, value, extra = '') => `<label><span>${esc(label)}</span><input name="${name}" type="text" value="${esc(value ?? '')}" autocomplete="off" ${extra}></label>`;
   const fields = [];
   if (!key) fields.push(text('id', t('Id: lowercase letters, digits, - or _'), '', 'required pattern="[a-z][a-z0-9_\\-]{1,31}" maxlength="32"'));
-  fields.push(text('name', t('Name'), s.name, 'maxlength="40"'));
+  if (!assistant()) fields.push(text('name', t('Name'), s.name, 'maxlength="40"'));
   fields.push(text('specialty', t('Specialty, in one line'), s.specialty, 'maxlength="160"'));
   if (kind !== 'role') {
     const base = s.base ?? current?.base ?? 'generalist';
@@ -5481,7 +5500,7 @@ async function openAgentDialog(key = null) {
   }
   fields.push(`<label class="wide"><span>${esc(kind === 'agent' ? t('Its own instructions') : t('Instructions for this installation'))}</span><textarea name="instructions" rows="5" maxlength="4000">${esc(s.instructions ?? '')}</textarea></label>`);
   $('#agent-dialog-title').textContent = key ? t('Adjust {name}', { name: t(current.name) }) : t('Hire an agent');
-  $('#agent-dialog-text').textContent = !key
+  $('#agent-dialog-text').textContent = assistant() ? t('These settings apply to new tasks. The project keeps its memory.') : !key
     ? t('A new agent, based on one of the base agents, with its own name, specialty, memory and record.')
     : kind === 'role' ? t('An agent of the general crew: what you change applies to it in every project without a crew of its own.')
       : kind === 'member' ? t("A member of this project's own crew: what you change applies to it in this project.")
@@ -6672,7 +6691,7 @@ function drawProjectStatus(id, info) {
   const branch = info?.branch ? (info.branch === 'HEAD' ? t('no branch (detached)') : info.branch) : null;
   const memory = `${icon('pc')}${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span>`;
   const html = [
-    work ? `<a class="mi you" href="${esc(sessionHash(work))}">${icon('pc')}${esc(t('You: working now with {name}', { name: t(work.memberName ?? '') }))}</a>` : '',
+    work ? `<a class="mi you" href="${esc(sessionHash(work))}">${icon('pc')}${esc(assistant() ? workerName(work) : t('You: working now with {name}', { name: t(work.memberName ?? '') }))}</a>` : '',
     pulse?.needs.count ? `<a class="mi you" href="#today">${icon('flag')}${esc(t('{count} in Needs you', { count: pulse.needs.count }))}</a>` : '',
     runs.length ? mark('run', t('Running: {task}', { task: runs[0].title }))
       : live.length ? mark('wait', liveLine(live.find(agentsTurn) ?? live[0]))
@@ -6729,12 +6748,13 @@ function drawProjectActions(id, info) {
       : other?.fallback === 'lead' ? t("The task is at its team lead's step, which only reads: this session is separate from it")
         : tasks.queued.length ? t('A task of this project is in the queue, not started yet: this session is separate from it') : '';
   const workNow = !c ? ''
+    : assistant() ? (work ? big(`data-work-open="${esc(work.id)}"`, t('Continue conversation'), work.name, ' primary') : newChatButton(noClone))
     : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session with {name}', { name: worker }), `${worker} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary', sessionChip(work))
       : ready.length ? big(`data-work-now="${tool}" data-separate="1"${noClone}`, tool === 'codex' ? t('Open a separate session on Codex') : t('Open a separate session'), apart)
         : big(`data-work-now="${tool}"${noClone}`, tool === 'codex' ? t('Work now on Codex') : t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
   // "with whom": Work now's arrow opens the list of the project's crew (pickAgent); a tap on the button itself stays
   // with the agent in charge
-  const arrow = c && workNow ? pickArrowHtml(callableOf(state, id), { t, esc }) : '';
+  const arrow = !assistant() && c && workNow ? pickArrowHtml(callableOf(state, id), { t, esc }) : '';
   const term = terminalOf(id);
   const terminal = !offered('terminal-open') ? ''
     : !term ? big(`data-terminal-open${noClone}`, t('Open in terminal'), t('Claude Code in a window of its own, free: you approve each action'))
@@ -6819,7 +6839,7 @@ function drawProjectMore(id, info) {
   const canStop = state.computer?.projects.find(x => x.id === id)?.processes.some(x => !x.crew && !x.guarded);
   const items = [
     // the tool Work now doesn't open with (workToolOf)
-    state.charge?.[id] && !workSession(id) ? (workToolOf(id) === 'codex' ? item(`data-work-now="claude"${noClone}`, t('Work now with Claude Code')) : item(`data-work-now="codex"${noClone}`, t('Work now with Codex'))) : '',
+    !assistant() && state.charge?.[id] && !workSession(id) ? (workToolOf(id) === 'codex' ? item(`data-work-now="claude"${noClone}`, t('Work now with Claude Code')) : item(`data-work-now="codex"${noClone}`, t('Work now with Codex'))) : '',
     state.prompts?.configured ? item('data-project-live', t('Prompt builder, then a live session')) : '',
     devItem,
     canStop ? item(`data-stop="${esc(id)}"`, t('Stop processes')) : '',
@@ -7860,6 +7880,7 @@ function fillProjectTask(id) {
   const team = state.teams?.find(x => x.project === id);
   const members = team?.members ?? state.crew.filter(a => a.id !== 'manager');
   const list = [...(team?.lead ? [[LEAD_REQUEST, t('{lead}: a request, planned into tasks for the crew', { lead: t(team.lead.name) })]] : []), ...members.map(a => [a.id, `${t(a.name)}: ${t(a.title ?? '')}`])];
+  select.closest('label').hidden = assistant() && list.length === 1;
   const key = `${id}|${list.map(([value]) => value).join(',')}`;
   if (select.dataset.list === key) return;
   const kept = select.value;
@@ -7963,6 +7984,35 @@ function startBuilder(start) {
   builder.off = (start.off ?? []).filter(n => hasName(names, n));
 }
 
+const newChatButton = unavailable => `<button type="button" class="button small" data-new-work${unavailable}>${esc(t('New conversation'))}</button>`;
+
+/** The subject belongs to this conversation only. Opening and resuming are distinct actions. */
+async function conversationDialog(project, button) {
+  const dialog = $('#conversation-dialog');
+  if (dialog.open || !assistant() || !project) return;
+  const id = button.dataset.renameSession;
+  const current = id && allSessions().find(s => s.id === id && s.project === project);
+  if (id && !current) return;
+  const form = dialog.querySelector('form');
+  const title = id ? t('Rename conversation') : t('New conversation');
+  $('#conversation-title').textContent = `${projectName(project)} · ${title}`;
+  form.elements.subject.value = current?.customSubject || '';
+  form.elements.tool.value = workToolOf(project);
+  form.querySelector('fieldset').hidden = !!id;
+  $('#conversation-submit').textContent = id ? t('Save') : t('Open');
+  dialog.returnValue = '';
+  dialog.showModal();
+  const result = await new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
+  if (result !== 'submit' || pageProject() !== project) return;
+  const subject = form.elements.subject.value.trim();
+  if (id) {
+    await api('/api/session/subject', { id, subject });
+    await refresh();
+    return;
+  }
+  await workNow(project, form.elements.tool.value, button, { separate: true, subject });
+}
+
 /**
  * "Work now": opens (or brings back) the project's session with its agent in charge at once, in your clone. When the
  * crew is working on the project, "work_now_mode" decides: its task pauses (the default) or you work in a separate
@@ -8011,11 +8061,11 @@ async function workNow(id, tool, button, extra = {}) {
       r = await wait(api('/api/work-now', { project: id, tool, choice, ...extra }));
     }
     const held = r.work?.pauseAfter?.length ? ` ${t("The crew's task pauses once the agent answers, and resumes when you end or after 30 minutes with no activity.")}` : '';
-    const who = r.memberName ? t(r.memberName).split(' (')[0] : '';
+    const who = !assistant() && r.memberName ? t(r.memberName).split(' (')[0] : '';
     const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.')
       : r.replaced && who ? t('The other session ended with its summary; {name} reads the project and answers in a moment.', { name: who })
         : who ? t('Session open with {name}: it reads the project and answers in a moment.', { name: who })
-          : t('Session open: the agent reads the project and answers in a moment.');
+          : assistant() ? t('Chiefmate is opening the project.') : t('Session open: the agent reads the project and answers in a moment.');
     if (!r.notes?.length) toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
     location.hash = sessionHash(r);
@@ -9815,8 +9865,10 @@ async function refresh() {
   }
   const fresh = next !== state;
   if (!started) {
-    await setLanguage(next.language);
+    await setLanguage(next.language, next.ui?.assistant_view);
+    document.documentElement.classList.toggle('assistant-view', !!next.ui?.assistant_view);
     translatePage();
+    if (next.ui?.assistant_view) $('.nav [data-view="decisions"] .nav-name').textContent = t('Pending items');
     drawPlaceholders();
     drawSuggestions();
     drawBases();
@@ -9829,7 +9881,7 @@ async function refresh() {
       // no storage
     }
     serverStarted = next.started;
-  } else if ((next.language || 'en') !== language()) {
+  } else if ((next.language || 'en') !== language() || (!!next.ui?.assistant_view !== document.documentElement.classList.contains('assistant-view') && !writing())) {
     location.reload();
     return;
   } else if (next.started !== serverStarted && !writing()) {
@@ -10209,7 +10261,7 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', menuKey, true); // Escape and the arrows in an open menu (ui/choose.js)
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-needs-refuse],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-needs-refuse],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-new-work],[data-rename-session],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -10223,6 +10275,9 @@ document.addEventListener('click', async event => {
       return;
     } else if (target.hasAttribute('data-project-live')) {
       await workLive(pageProject());
+      return;
+    } else if (target.hasAttribute('data-new-work') || target.dataset.renameSession) {
+      await conversationDialog(pageProject(), target);
       return;
     } else if (target.dataset.workNow) {
       await workNow(pageProject(), target.dataset.workNow, target, target.dataset.separate ? { separate: true } : {});
