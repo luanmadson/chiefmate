@@ -132,7 +132,7 @@ export function seedWide(data, clones) {
 
   const item = (id, project, status, extra = {}) => ({ id, project, title: `${WORD} item ${id}`, description: `${SAID}\n\n\`${COMMAND}\``, priority: ['high', 'medium', 'low'][id % 3], status, agent: 'generalist', created: ago(300 + id), updated: ago(40), ...extra });
   write(path.join(data, 'plan.json'), { next: 20, items: [
-    item(1, 'loja', 'triaged', { level: 2, recommend: 'now', recommend_note: SAID, triaged_at: ago(40), risk: SAID }), item(2, 'atendimento', 'triaged', { level: 1, recommend: 'later', recommend_note: LINK, triaged_at: ago(40) }),
+    item(1, 'loja', 'triaged', { matter: 'Orders', level: 2, recommend: 'now', recommend_note: SAID, triaged_at: ago(40), risk: SAID }), item(2, 'atendimento', 'triaged', { level: 1, recommend: 'later', recommend_note: LINK, triaged_at: ago(40) }),
     item(3, 'loja', 'proposed'), item(4, 'loja', 'todo'), item(5, 'manual', 'todo', { due: ahead(40).slice(0, 10) }), item(6, 'loja', 'future'), item(7, 'loja', 'in_progress'), item(8, 'loja', 'waiting_owner', { note: SAID }),
     item(9, 'loja', 'done', { closed: ago(100), result: SAID }), item(10, 'campo', 'discarded', { reason: SAID }), item(11, 'parado', 'waiting_owner'), item(12, 'arquivo', 'triaged', { level: 2, recommend: 'later', recommend_note: LINK, triaged_at: ago(40) }),
   ] });
