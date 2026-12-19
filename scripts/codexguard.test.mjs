@@ -176,6 +176,27 @@ test('a turn can check PowerShell once, without retrying work, granting permissi
   }
 });
 
+test('a session cannot combine saving a report with Windows test cleanup, and no approval card is offered', () => {
+  const dir = mkdtempSync(path.join(process.env.CHIEFMATE_DATA, 'cleanup-'));
+  const file = path.join(dir, 'rules.json');
+  const refusals = path.join(dir, 'cards');
+  writeFileSync(file, JSON.stringify({ session: true, paths: [], asks: ASK_FIRST, allowed: [], refusals }));
+  const check = command => guard(file, JSON.stringify(call(command)), HOME, { platform: 'win32' });
+  const save = "$base = '.tmp/example'\nSet-Content -LiteralPath $notes -Value $body";
+  const cleanup = "Get-ChildItem -LiteralPath $base -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }";
+  for (const text of [save + '\n' + cleanup, save + '; git worktree remove .tmp/example/test']) {
+    const result = check(text);
+    assert.equal(result.code, 2);
+    assert.match(result.reason, /Save and verify/);
+    assert.equal(result.command, undefined);
+  }
+  assert.equal(existsSync(refusals), false);
+  assert.equal(check(save).code, 0);
+  assert.equal(check('Get-Content .tmp/example/test.txt').code, 0);
+  assert.equal(check('git push').code, 2);
+  assert.ok(existsSync(refusals));
+});
+
 test('the deny rules of a step, as the paths its guard keeps it from reading', () => {
   assert.deepEqual(rules.paths, [`${CHIEFMATE}/data`, `${CHIEFMATE}/workspaces/blog`, `${CHIEFMATE}/secret.txt`]);
   assert.deepEqual(deniedPaths(['Edit(//c/x/**)', 'Bash(git push:*)']), [], 'a rule that is not a read taken as a path');
