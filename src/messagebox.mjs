@@ -74,7 +74,7 @@ export function parseBox(stdout) {
 }
 
 const runCommand = (command, env = {}) => new Promise((resolve, reject) => {
-  exec(command, { cwd: ROOT, env: { ...process.env, ...env, CHIEFMATE_BOX_TURN: undefined, CHIEFMATE_MANAGER_TURN: undefined }, timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+  exec(command, { cwd: ROOT, env: { ...process.env, ...env, CHIEFMATE_PR_TURN: undefined, CHIEFMATE_BOX_TURN: undefined, CHIEFMATE_MANAGER_TURN: undefined }, timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
     if (error) reject(new Error('Message box command failed.'));
     else resolve(stdout);
   });

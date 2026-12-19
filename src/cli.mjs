@@ -45,13 +45,15 @@ const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.dura
 
 // The owner's terminal sends the owner's key (src/owner.mjs); an agent's command, never. timeout: how long a Chiefmate
 // that is stuck may take to answer (ms), else no limit.
-async function api(route, body, { timeout = 0, managerTurn = null, boxTurn = null } = {}) {
-  const auth = boxTurn ? { 'x-chiefmate-box-turn': boxTurn } : managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
+async function api(route, body, { timeout = 0, managerTurn = null, boxTurn = null, prTurn = null } = {}) {
+  const auth = prTurn ? { 'x-chiefmate-pr-turn': prTurn } : boxTurn ? { 'x-chiefmate-box-turn': boxTurn }
+    : managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
+  const local = managerTurn || boxTurn || route === '/api/manager/pr-status';
   const r = await fetch(
-    `http://${managerTurn || boxTurn ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
+    `http://${local ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
     {
       ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...auth }, body: JSON.stringify(body) } : {}),
-      ...(managerTurn || boxTurn ? { redirect: 'error' } : {}),
+      ...(local ? { redirect: 'error' } : {}),
       ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
     },
   );
@@ -425,6 +427,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 taken. The owner's OK is recorded with their words. --dry-run checks
                                                 everything and prints what would go (no words needed): show it to the
                                                 owner first. Never merges
+  node src/cli.mjs follow-up                    pending manager deliveries, proposals to triage and linked reminders
+  node src/cli.mjs pr-status <project> [number]  read the current GitHub state, revision and checks of a pull request,
+                                                or up to 20 open ones. Local owner or active Codex manager only
   node src/cli.mjs pr-link <run> <pr> | <run> --clear
                                                 for the manager, in a project someone else reviews: the delivery of the
                                                 run went out in that pull request, sent by hand (its own branch,
@@ -2948,6 +2953,30 @@ async function main() {
       const r = await sendWithOk(id, { config: loadConfig() });
       if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} The owner's OK stays recorded: try again once the cause is fixed. Never force a push.`);
       console.log(`${r.reused ? 'Sent; the pull request already open for the branch was taken' : 'Sent and opened'}: ${r.url}. Tell the owner in one line, with its address.`);
+      return;
+    }
+    case 'follow-up': {
+      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_CONSULT || process.env.CHIEFMATE_STEP) {
+        throw new Error('Only the owner and manager can list follow-up work.');
+      }
+      const { managerFollowUp } = await import('./manager.mjs');
+      const { planItems } = await import('./planning.mjs');
+      const { openReminders } = await import('./reminders.mjs');
+      console.log(managerFollowUp(loadConfig(), listRuns(), planItems(), openReminders(), { limit: Infinity }) || 'No manager follow-up pending.');
+      return;
+    }
+    case 'pr-status': {
+      const [project, number] = rest;
+      if (!project || project.startsWith('-') || rest.length > 2 || (number !== undefined && !/^[1-9]\d{0,9}$/.test(number))) {
+        throw new Error('Use: node src/cli.mjs pr-status <project> [number]');
+      }
+      const prTurn = process.env.CHIEFMATE_PR_TURN;
+      const agent = forAgent() || process.env.CHIEFMATE_MANAGER_TURN || process.env.CHIEFMATE_BOX_TURN || prTurn;
+      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_STEP || process.env.CHIEFMATE_CONSULT ||
+          (agent && !(process.env.CHIEFMATE_MANAGER && prTurn))) {
+        throw new Error('Only the local owner or an active Codex manager can read pull request status here.');
+      }
+      console.log(JSON.stringify(await api('/api/manager/pr-status', { project, number }, { prTurn, timeout: 20_000 }), null, 2));
       return;
     }
     case 'pr-link':

@@ -26,18 +26,27 @@ async function fixture(t) {
   const env = {
     ...process.env, CHIEFMATE_SMOKE: '1', CHIEFMATE_TEST: '1', CHIEFMATE_DATA: data, CHIEFMATE_CODEX: program,
     CHIEFMATE_CLAUDE: path.join(folder, 'no-claude.exe'), CODEX_HOME: home, CHIEFMATE_MANAGER: '', CHIEFMATE_RUN: '',
-    CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER_TURN: '', CHIEFMATE_BOX_TURN: '', CHIEFMATE_REMOTE_ACCESS: '',
+    CHIEFMATE_PR_TURN: '', CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER_TURN: '', CHIEFMATE_BOX_TURN: '', CHIEFMATE_REMOTE_ACCESS: '',
   };
   mkdirSync(home);
   mkdirSync(file('runs'), { recursive: true });
   mkdirSync(path.join(folder, 'config'));
   const config = { language: 'en', owner: 'Demo', quick_model: false, manager_account: 'cx',
-    accounts: [{ id: 'cx', kind: 'codex', config_dir: home }], projects: { demo: { name: 'Demo' }, other: { name: 'Other', lead: true } } };
+    accounts: [{ id: 'cx', kind: 'codex', config_dir: home }], projects: { demo: { name: 'Demo', repository: 'acme/demo' }, other: { name: 'Other', lead: true } } };
+  env.CHIEFMATE_GH = path.join(folder, 'test-gh.mjs');
+  writeFileSync(env.CHIEFMATE_GH, [
+    "const [group, op, ...args] = process.argv.slice(2);",
+    "if (process.env.CHIEFMATE_PR_TURN || process.env.CHIEFMATE_MANAGER_TURN || process.env.CHIEFMATE_BOX_TURN) process.exit(5);",
+    "if (group !== 'pr' || !['view', 'list'].includes(op) || !args.includes('github.com/acme/demo')) process.exit(6);",
+    "if (args[0] === '404') { console.error('private diagnostic'); process.exit(1); }",
+    "const row = { number: 5, state: 'OPEN', url: 'https://github.com/acme/demo/pull/5', headRefOid: 'a'.repeat(40), statusCheckRollup: [{ conclusion: 'SUCCESS' }] };",
+    "console.log(JSON.stringify(op === 'list' ? [row] : row));",
+  ].join('\n'));
   config.message_boxes = { demo: { name: 'Test box', projects: ['demo'], read: 'node inbox.mjs', send: 'node outbox.mjs', sound: 'off' } };
   writeFileSync(path.join(folder, 'inbox.mjs'), "console.log('[]');");
   writeFileSync(path.join(folder, 'outbox.mjs'), [
     "import fs from 'node:fs';",
-    "if (process.env.CHIEFMATE_BOX_TURN || process.env.CHIEFMATE_MANAGER_TURN) process.exit(1);",
+    "if (process.env.CHIEFMATE_PR_TURN || process.env.CHIEFMATE_BOX_TURN || process.env.CHIEFMATE_MANAGER_TURN) process.exit(1);",
     "fs.appendFileSync('calls.txt', process.env.CHIEFMATE_MESSAGE + '\\n');",
     "if (process.env.CHIEFMATE_MESSAGE === 'Unknown') { console.error('private response'); process.exitCode = 1; }",
   ].join('\n'));
@@ -51,6 +60,7 @@ async function fixture(t) {
     "if (process.argv[2] === 'login') process.exit(0);",
     "const file = name => path.join(process.env.CHIEFMATE_DATA, name);",
     "for await (const chunk of process.stdin) {}",
+    "fs.writeFileSync(file('pr-turn'), process.env.CHIEFMATE_PR_TURN ?? '', { mode: 0o600 });",
     "fs.writeFileSync(file('box-turn'), process.env.CHIEFMATE_BOX_TURN ?? '', { mode: 0o600 });",
     "fs.writeFileSync(file('turn'), process.env.CHIEFMATE_MANAGER_TURN ?? '', { mode: 0o600 });",
     "for (let i = 0; i < 1200 && !fs.existsSync(file('finish')); i++) await new Promise(r => setTimeout(r, 100));",
@@ -108,7 +118,9 @@ test('only a live Codex manager can submit the supported record changes to the l
     const turn = read(file('turn'));
     const boxTurn = read(file('box-turn'));
     assert.ok(boxTurn && boxTurn !== turn);
-    const manager = { CHIEFMATE_MANAGER: '1', CHIEFMATE_MANAGER_TURN: turn, CHIEFMATE_BOX_TURN: boxTurn };
+    const prTurn = read(file('pr-turn'));
+    assert.ok(prTurn && prTurn !== turn && prTurn !== boxTurn);
+    const manager = { CHIEFMATE_MANAGER: '1', CHIEFMATE_MANAGER_TURN: turn, CHIEFMATE_BOX_TURN: boxTurn, CHIEFMATE_PR_TURN: prTurn };
     const run = (...args) => cli(args, manager);
     assert.equal((await post(route, denied, { ...auth(turn), origin: 'https://example.org' })).status, 403);
     assert.equal((await post(route, denied, { ...auth(turn), 'x-chiefmate': '0' })).status, 403);
@@ -123,6 +135,25 @@ test('only a live Codex manager can submit the supported record changes to the l
     const boxRoute = '/api/manager/box';
     const send = { action: 'send', box: 'demo', text: 'Blocked' };
     const boxAuth = { 'x-chiefmate-box-turn': boxTurn };
+    const prRoute = '/api/manager/pr-status';
+    const prAuth = { 'x-chiefmate-pr-turn': prTurn };
+    const query = { project: 'demo', number: '5' };
+    for (const headers of [{}, auth(turn), boxAuth, { 'x-chiefmate-pr-turn': turn }, { ...prAuth, origin: 'https://example.org' }, { ...prAuth, 'x-chiefmate': '0' }]) {
+      assert.equal((await post(prRoute, query, headers)).status, 403);
+    }
+    assert.equal((await post(route, denied, auth(prTurn))).status, 403);
+    assert.equal((await post(boxRoute, send, { 'x-chiefmate-box-turn': prTurn })).status, 403);
+    assert.equal((await post(prRoute, { ...query, action: 'merge' }, prAuth)).status, 400);
+    assert.equal(JSON.parse(run('pr-status', 'demo', '5')).pulls[0].checks.passed, 1);
+    assert.equal(JSON.parse(run('pr-status', 'demo')).pulls[0].number, 5);
+    assert.equal(JSON.parse(cli(['pr-status', 'demo', '5'])).pulls[0].state, 'OPEN');
+    for (const role of [{ CHIEFMATE_SESSION: 's' }, { CHIEFMATE_RUN: 'r1' }, { CHIEFMATE_PR_TURN: '' }]) {
+      cli(['pr-status', 'demo', '5'], { ...manager, ...role }, false);
+    }
+    const unknown = cli(['pr-status', 'demo', '404'], manager, false);
+    assert.match(unknown, /unconfirmed/);
+    assert.doesNotMatch(unknown, /private diagnostic/);
+    cli(['pr-status', 'demo', '5', '--yes'], manager, false);
     for (const headers of [{}, owner, auth(turn), { 'x-chiefmate-box-turn': turn }, { ...boxAuth, origin: 'https://example.org' }]) {
       assert.equal((await post(boxRoute, send, headers)).status, 403);
     }
@@ -195,6 +226,8 @@ test('only a live Codex manager can submit the supported record changes to the l
     await wait(async () => !(await state()).manager.responding);
     assert.equal((await post(route, denied, auth(turn))).status, 403);
     assert.equal((await post(boxRoute, send, boxAuth)).status, 403);
+    assert.equal((await post(prRoute, query, prAuth)).status, 403);
+    assert.match(cli(['pr-status', 'demo', '5'], manager, false), /request refused/);
     assert.equal((await post(route, remove, auth(turn))).status, 403);
     assert.match(cli(['message-box', 'send', 'demo', 'Expired'], manager, false), /request refused/);
     assert.equal(read(path.join(folder, 'calls.txt')), 'Example\nUnknown\n');

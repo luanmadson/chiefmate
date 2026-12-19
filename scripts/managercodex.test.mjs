@@ -23,7 +23,7 @@ const resume = args.includes(codex ? 'resume' : '--resume');
 const session = codex ? (resume ? args.at(-2) : randomUUID()) : args[args.indexOf(resume ? '--resume' : '--session-id') + 1];
 const summary = prompt.includes('Write the handoff for your next conversation');
 const text = (codex ? 'Codex' : 'Claude') + (summary ? ' summary' : ' reply');
-const record = { args, codex, session, summary, prompt, resume, home, cwd: process.cwd(), manager: process.env.CHIEFMATE_MANAGER, writes: !!process.env.CHIEFMATE_MANAGER_TURN, box: !!process.env.CHIEFMATE_BOX_TURN };
+const record = { args, codex, session, summary, prompt, resume, home, cwd: process.cwd(), manager: process.env.CHIEFMATE_MANAGER, pr: !!process.env.CHIEFMATE_PR_TURN, writes: !!process.env.CHIEFMATE_MANAGER_TURN, box: !!process.env.CHIEFMATE_BOX_TURN };
 fs.appendFileSync(process.env.CALLS, JSON.stringify(record) + '\\n');
 if (!codex) {
   const dir = path.join(home, 'projects', 'demo');
@@ -141,6 +141,7 @@ test('the manager resumes the correct Codex thread, sends images, keeps notes an
   assert.ok(renewal?.summary && renewal.resume && renewal.session === first.session);
   assert.ok(renewal.args.includes('sandbox_mode="read-only"'));
   assert.deepEqual([first.writes, second.writes, renewal.writes], [true, true, false]);
+  assert.deepEqual([first.pr, second.pr, renewal.pr], [true, true, false]);
   assert.deepEqual([first.box, second.box, renewal.box], [true, true, false]);
   assert.equal(store.readState().manager.handoff, true);
   await answer('Continue');
