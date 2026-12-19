@@ -16,7 +16,7 @@ import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, s
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openCleanups } from './cleanup.mjs';
-import { callableAgents, openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
+import { callableAgents, openWork, releaseWork, releaseWorkTree, resumeWork, sayToWork, workChanges, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { setCardsReader } from './actions.mjs';
 import { accountHome, codexAccount, findAccount, legacyAccount, listAccounts, sessionAccount, workTool } from './accounts.mjs';
@@ -78,7 +78,7 @@ import { describeSchedule, nextRun } from './schedule.mjs';
 import { markArchived, missionStanding, standingOf } from './standing.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, resumeSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, withManager,
   sessionRequests, sessionsState, sessionView, updateWork,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
@@ -1470,7 +1470,7 @@ export function startServer() {
           // among several); "separate": the session with the agent in charge, as before; "run": the task chosen. "member": the
           // agent the owner chose (its key), else the agent in charge; with another member's session open, { switch } asks
           // first, and "switch": true ends that one (its summary kept) and opens this one.
-          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, subject: cleanSubject(body.subject), dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null, member: body.member ? String(body.member) : null, replace: body.switch === true }));
+          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, requestKey: body.requestKey ?? null, subject: cleanSubject(body.subject), dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null, member: body.member ? String(body.member) : null, replace: body.switch === true }));
         }
         case '/api/session/subject': {
           const session = readSession(String(body.id ?? ''));
@@ -1524,7 +1524,11 @@ export function startServer() {
         case '/api/session/interrupt':
           return reply(res, 200, { interrupted: interruptSession(String(body.id ?? '')) });
         case '/api/session/resume':
-          return reply(res, 200, resumeSession(String(body.id ?? '')));
+          return reply(res, 200, await resumeWork(String(body.id ?? '')));
+        case '/api/session/changes':
+          return reply(res, 200, await workChanges(String(body.id ?? '')));
+        case '/api/session/release-tree':
+          return reply(res, 200, { released: await releaseWorkTree(String(body.id ?? '')) });
         case '/api/session/queue/remove':
           return reply(res, 200, { queue: removeQueued(String(body.id ?? ''), String(body.item ?? '')) });
         case '/api/session/permission':

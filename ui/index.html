@@ -736,12 +736,20 @@
       </div>
     </form>
   </dialog>
+  <dialog id="live-review" class="confirm" aria-labelledby="review-name">
+    <form method="dialog">
+      <h2 id="review-name"></h2>
+      <p id="review-result"></p>
+      <div class="actions"><button class="button" data-t="Close">Close</button></div>
+    </form>
+  </dialog>
   <dialog id="conversation-dialog" class="confirm" aria-labelledby="conversation-title">
     <form method="dialog">
       <h2 id="conversation-title"></h2>
       <label><span data-t="Conversation subject">Conversation subject</span>
         <input type="text" name="subject" maxlength="80" autocomplete="off" aria-describedby="conversation-help" autofocus>
       </label>
+      <p id="conversation-copy" hidden data-t="This conversation will have a separate copy of the last local commit. Unsaved edits and browser sign-ins stay in the original.">This conversation will have a separate copy of the last local commit. Unsaved edits and browser sign-ins stay in the original.</p>
       <p class="hint" id="conversation-help" data-t="Choose a subject or leave it blank to use the date.">Choose a subject or leave it blank to use the date.</p>
       <fieldset>
         <legend data-t="Choose the AI">Choose the AI</legend>
