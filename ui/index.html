@@ -47,8 +47,11 @@
         <div id="focus" class="focus" aria-live="polite"></div>
         <div class="titlebar-right">
           <span id="power" class="power" hidden></span>
+          <button type="button" class="button secondary" id="phone-controls" aria-expanded="false" aria-controls="quick-controls" data-t="More" data-t-label="More controls" data-t-title="More controls">More</button>
+          <div id="quick-controls">
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
           <button type="button" id="energy" class="energy" aria-haspopup="dialog" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.7A5.9 5.9 0 1 1 6.3 2.6a4.7 4.7 0 0 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span class="energy-label" data-t="Save energy">Save energy</span><span id="energy-when" class="energy-when"></span></button>
+          </div>
           <!-- The message boxes' flower (ui/channel.js): the conversations with someone outside; it blinks while one is new -->
           <a id="channel-flower" class="flower" href="#channel" hidden></a>
           <a id="presence" class="presence" href="#manager-page"></a>
@@ -73,8 +76,10 @@
     <nav class="nav" aria-label="Sections" data-t-label="Sections">
       <a href="#decisions" data-view="decisions"><svg class="ic" aria-hidden="true"><use href="#i-hoje"/></svg><span class="nav-name" data-t="Today">Today</span></a>
       <a href="#manager" data-view="manager"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><span class="nav-name" data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span></a>
-      <a href="#operations" class="assistant-link" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="nav-name" data-t="Tasks">Tasks</span></a>
+      <a href="#operations" class="assistant-link" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="nav-name" data-t="Tasks">Tasks</span><span id="nav-work"></span></a>
       <a href="#crew" class="assistant-link" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="nav-name" data-t="Memory">Memory</span></a>
+      <a href="#planning" class="assistant-link" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="nav-name" data-t="Planning">Planning</span></a>
+      <a href="#deliveries" class="assistant-link" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="nav-name" data-t="Deliveries">Deliveries</span></a>
       <a href="#projects" data-view="projects" class="nav-projects-head"><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span class="nav-name" data-t="Projects">Projects</span></a>
       <div id="nav-projects" class="nav-projects"></div>
       <a href="#system" data-view="system" class="nav-system"><svg class="ic" aria-hidden="true"><use href="#i-sistema"/></svg><span class="nav-name" data-t="System">System</span></a>
@@ -139,11 +144,18 @@
             <section id="today-you" class="part" aria-labelledby="needs-title">
               <div class="sh you"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg><h2 id="needs-title" data-t="Needs you">Needs you</h2><span class="n" id="needs-count"></span></div>
               <p id="needs-line" class="needs-line sr-only" role="status" tabindex="-1"></p>
+              <div id="pending-tools" class="pending-tools">
+                <input id="pending-search" type="search" data-t-label="Search pending items" data-t-placeholder="Subject, project or code">
+                <select id="pending-project" data-t-label="Project"></select>
+                <select id="pending-kind" data-t-label="Type"></select>
+                <button type="button" id="pending-reset" class="button small secondary" hidden data-t="Clear filters">Clear filters</button>
+              </div>
+              <p class="hint" id="pending-results" role="status" hidden></p>
               <section id="decisions" class="decisions" aria-label="Needs you" data-t-label="Needs you"></section>
             </section>
-            <section id="today-now-part" class="part today-part" aria-labelledby="today-now-name"><div class="sh run" id="today-now-title"></div><div id="today-now"></div></section>
           </div>
           <div class="today-side">
+            <section id="today-now-part" class="part today-part" aria-labelledby="today-now-name"><div class="sh run" id="today-now-title"></div><div id="today-now"></div></section>
             <section id="today-done-part" class="part today-part" aria-labelledby="today-done-name"><div class="sh ok" id="today-done-title"></div><div id="today-done"></div></section>
             <section class="part today-part" aria-labelledby="today-missions-name"><div class="sh" id="today-missions-title"></div><div id="today-missions"></div></section>
           </div>
@@ -164,7 +176,10 @@
           <a class="tab" href="#log" data-progress-tab="history"><span data-t="History">History</span></a>
         </nav>
         <!-- The owner's focus (src/steer.mjs): which projects may work, each project's state and control -->
-        <section id="steer" class="panel steer" aria-live="polite"></section>
+        <details class="focus-controls fold">
+          <summary id="focus-summary" data-t="Focus">Focus</summary>
+          <section id="steer" class="panel steer" aria-live="polite"></section>
+        </details>
         <div class="operations-layout">
           <div id="operations"></div>
           <aside class="side">
@@ -182,7 +197,13 @@
         </div>
         <div id="planning-waiting"></div>
         <div id="planning-quick" class="tabs plan-quick" role="toolbar"></div>
+        <div class="board-tools">
+          <input type="search" id="board-search" data-t-label="Search the board" data-t-placeholder="Code, title or matter">
+          <button class="button secondary" type="button" id="board-toggle" aria-controls="planning-filters" aria-expanded="false" data-t="Filters">Filters</button>
+          <a class="button secondary" href="#plan-form" id="new-board-item" data-t="New item">New item</a>
+        </div>
         <div id="planning-filters" class="plan-filters"></div>
+        <div id="board-results" class="hint" role="status"></div>
         <div id="planning-list"></div>
         <form id="plan-form" class="panel form">
           <div class="label" data-t="Add an item">Add an item</div>
@@ -589,19 +610,6 @@
             <p data-t="Everything that keeps Chiefmate going, in one place and out of the day's way.">Everything that keeps Chiefmate going, in one place and out of the day's way.</p>
           </div>
         </div>
-        <!-- Appearance: the color bases (ui/bases.js) and the text size, both kept on this device -->
-        <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
-        <div class="set text-size">
-          <span class="lb" id="zoom-label" data-t="Text size">Text size</span>
-          <div class="seg2" role="group" aria-labelledby="zoom-label">
-            <button type="button" data-zoom="-1" aria-label="Smaller text" data-t-label="Smaller text">A−</button>
-            <button type="button" data-zoom="0" id="zoom-now" aria-label="Back to the usual size" data-t-label="Back to the usual size">100%</button>
-            <button type="button" data-zoom="1" aria-label="Larger text" data-t-label="Larger text">A+</button>
-          </div>
-        </div>
-        <div id="system-accounts"></div>
-        <div id="system-missions"></div>
-        <div id="system-crew"></div>
         <div class="sh"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><h2 data-t="Places">Places</h2></div>
         <nav class="system-places" aria-label="System" data-t-label="System">
           <a href="#operations" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="system-name" data-t="In progress">In progress</span><span class="counter" id="counter-operations"></span><span class="system-about" data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</span></a>
@@ -615,6 +623,22 @@
           <a href="#audience" data-view="audience"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg><span class="system-name" data-t="Site audience">Site audience</span><span class="system-about" data-t="Visits to the projects' sites, read by Chiefmate on its own.">Visits to the projects' sites, read by Chiefmate on its own.</span></a>
           <a href="#radar" data-view="radar"><svg class="ic" aria-hidden="true"><use href="#i-idea"/></svg><span class="system-name" data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span><span class="system-about" data-t="Ideas for new systems and sites with high potential.">Ideas for new systems and sites with high potential.</span></a>
         </nav>
+        <div id="system-accounts"></div>
+        <details class="fold preferences">
+          <summary data-t="Appearance and text size">Appearance and text size</summary>
+        <!-- Appearance: the color bases (ui/bases.js) and the text size, both kept on this device -->
+        <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
+        <div class="set text-size">
+          <span class="lb" id="zoom-label" data-t="Text size">Text size</span>
+          <div class="seg2" role="group" aria-labelledby="zoom-label">
+            <button type="button" data-zoom="-1" aria-label="Smaller text" data-t-label="Smaller text">A−</button>
+            <button type="button" data-zoom="0" id="zoom-now" aria-label="Back to the usual size" data-t-label="Back to the usual size">100%</button>
+            <button type="button" data-zoom="1" aria-label="Larger text" data-t-label="Larger text">A+</button>
+          </div>
+        </div>
+        </details>
+        <div id="system-missions"></div>
+        <div id="system-crew"></div>
       </section>
     <!-- The conversation with a step's agent: on a wide screen a room over the whole content area, the conversation in the
          middle (agent-main) and what the agent is doing at its right (agent-side); narrower, one column (ui/style.css). -->

@@ -105,7 +105,8 @@ export class AgentContext {
   draw(counts = null) {
     if (counts) this.counts = counts;
     const n = this.counts?.new ?? 0;
-    this.ui.draw('#counter-rules', String(n), n ? String(n) : '');
+    const label = n ? this.ui.esc(this.ui.t('{count} new {count:change|changes}', { count: n })) : '';
+    this.ui.draw('#counter-rules', label, label);
     this.ensure(this.counts);
     if (!this.ui.shown()) return;
     const { t, esc } = this.ui;
