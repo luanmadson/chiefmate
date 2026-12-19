@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { guard } from '../src/codexguard.mjs';
-import { documentedRevisions, projectRead, readCommand, readProject } from '../src/codexreads.mjs';
+import { documentedRevisions, projectRead, readCommand, readProject, remoteSummary } from '../src/codexreads.mjs';
 
 const project = readProject({ repository: 'https://github.com/sample/site.git', main_branch: 'main' });
 const sha = 'a'.repeat(40);
@@ -17,6 +17,39 @@ function folders(t) {
   writeFileSync(file, JSON.stringify({ paths: [], commands: [], project }));
   return { root, reads, file };
 }
+
+test('a Windows session can inspect a local Git destination without a permission grant or a host Git call', t => {
+  const { file, root } = folders(t);
+  const refusals = path.join(root, 'cards');
+  writeFileSync(file, JSON.stringify({ session: true, paths: [], asks: ['Bash(git remote:*)', 'Bash(git push:*)'], refusals }));
+  const check = command => guard(file, JSON.stringify({ tool_input: { command } }), root, { platform: 'win32', exec: () => assert.fail('host command') });
+  for (const [text, mode] of [['git remote -v', 'list'], ['git remote get-url origin', 'origin']]) {
+    const result = check(text);
+    assert.equal(result.code, 0);
+    assert.ok(result.command.endsWith("codexreads.mjs' " + mode));
+    assert.equal(check('git status\n' + text + '\ngit log -1').code, 2);
+  }
+  assert.ok(!readdirSync(root).includes('cards'));
+  for (const text of ['git remote add foo bar', 'git remote set-url origin other', 'git remote remove origin', 'git push', 'git -C dir remote -v', 'git remote get-url --push origin']) {
+    assert.match(check(text).reason, /until the owner allows/);
+  }
+  for (const text of ['git remote -v && git push', 'git remote get-url origin; git remote remove origin', 'git remote -v | more']) {
+    assert.equal(check(text).code, 2);
+  }
+  assert.match(readFileSync(refusals, 'utf8'), /git remote set-url/);
+  const exec = (program, args) => {
+    assert.equal(program, 'git');
+    assert.deepEqual(args, ['remote', '-v']);
+    return 'origin\thttps://github.com/sample/site.git (fetch)\nupstream\thttps://secret@github.com/sample/site (push)\nprivate\tC:/secret (fetch)\n';
+  };
+  const summary = remoteSummary('list', exec);
+  assert.match(summary, /github.com\/sample\/site.git/);
+  assert.doesNotMatch(summary, /secret|private/);
+  for (const url of ['https://github.com/sample/site?secret=x', 'https://token@github.com/sample/site.git', 'ssh://name@other.test/private']) {
+    assert.equal(remoteSummary('origin', () => url), '[address hidden]');
+  }
+  assert.throws(() => remoteSummary('write', () => assert.fail('unexpected call')), /Unknown/);
+});
 
 test('only standalone reads of the configured project and branch get a GitHub operation', () => {
   assert.deepEqual(project, { name: 'sample/site', branch: 'main' });

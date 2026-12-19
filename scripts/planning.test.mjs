@@ -23,6 +23,92 @@ const config = { owner: 'Ana', language: 'en', projects: {} };
 const delivered = (id, more = {}) => saveRun({ id, kind: 'task', project: 'shop', title: `Study ${id}`, status: 'done', created: '2026-12-05T10:00:00.000Z', delivered: 'C:/clone', branch: `wip/${id}`, ...more });
 const cardOf = item => decisionCards({ config, attention: [{ id: `decide:${item.id}`, kind: 'decision', level: 'important' }], items: planning.planItems(), questions: [], pushes: [], cleanups: [], runs: [] })[0];
 
+test('one delegation covers eligible projects with optional exceptions and never activates itself', async () => {
+  const { candidates, changeAutopilot, autopilotStatus, autopilotApprove } = await import('../src/autopilot.mjs');
+  const cfg = { projects: { shop: {}, extra: {}, chiefmate: {}, family: { sensitive: true } }, autopilot: { enabled: false } };
+  const stamp = '2026-12-19T12:00:00.000Z';
+  const sample = { id: 1, status: 'triaged', agent: 'writer', level: 1, recommend: 'now', triaged_at: stamp, updated: stamp };
+  const eligible = (project, patch = {}) => candidates(project, [{ ...sample, project, ...patch }], cfg).length === 1;
+  const set = body => changeAutopilot(body, { config: cfg, dryRun: true });
+  set({ enabled: true });
+  assert.equal(eligible('shop'), false, 'an old switch is not owner delegation');
+  set({ enabled: false, all_eligible: true, excluded_projects: ['extra'] });
+  assert.equal(eligible('shop'), false);
+  assert.equal(cfg.autopilot.enabled, false);
+  set({ enabled: true });
+  cfg.projects.later = {};
+  assert.ok(eligible('shop') && eligible('later'));
+  for (const id of ['unknown', 'chiefmate', 'family', 'extra']) assert.equal(eligible(id), false);
+  assert.deepEqual(autopilotStatus(cfg, {}, new Date(), []).projects, ['shop', 'later']);
+  cfg.projects.later.sensitive = true;
+  assert.equal(eligible('later'), false);
+  cfg.projects.later = { standing: { state: 'hibernated' } };
+  assert.equal(eligible('later'), false);
+  for (const patch of [{ level: undefined }, { level: 2 }, { level: 3 }, { triage_changed: true }, { updated: 'changed' }]) {
+    assert.equal(eligible('shop', patch), false);
+  }
+  for (const bad of [{ all_eligible: true }, { excluded_projects: [] }, { all_eligible: 'true', projects: [] },
+    { all_eligible: true, excluded_projects: ['missing'] }, { all_eligible: true, excluded_projects: [], projects: [] }]) {
+    assert.throws(() => set(bad));
+  }
+  const proposal = planning.proposeItem({ project: 'extra', title: 'Exception ' + Date.now(), agent: 'writer', by: 'manager' });
+  planning.triageItem(proposal.id, { recommend: 'now', level: 1 });
+  await assert.rejects(autopilotApprove(proposal.id, { config: cfg, usage: {} }), /fresh level 1 review/);
+  assert.equal(planning.planItem(proposal.id).status, 'triaged');
+  set({ all_eligible: true, excluded_projects: [] });
+  assert.ok(eligible('extra'));
+  set({ projects: ['shop'] });
+  assert.equal(eligible('extra'), false);
+  assert.equal(cfg.autopilot.all_eligible, undefined);
+  set({ all_eligible: true, excluded_projects: ['shop'] });
+  assert.equal(eligible('shop'), false);
+  assert.equal(cfg.autopilot.projects, undefined);
+  set({ enabled: false });
+  assert.equal(eligible('extra'), false);
+});
+
+test('automatic selection requires delegation, current triage, level 1 and a non-sensitive project', async () => {
+  const { candidates, changeAutopilot, autopilotApprove } = await import('../src/autopilot.mjs');
+  const cfg = { projects: { shop: {}, other: {}, chiefmate: {}, private: { sensitive: true } }, autopilot: { enabled: false } };
+  const item = { id: 1, status: 'triaged', project: 'shop', recommend: 'now', agent: 'writer', level: 1, triaged_at: '2026-01-01T00:00:00Z', updated: '2026-01-01T00:00:00Z' };
+  const list = (diff = {}) => candidates(diff.project ?? 'shop', [{ ...item, ...diff }], cfg);
+  assert.deepEqual(list(), []);
+  const save = body => changeAutopilot(body, { config: cfg, dryRun: true });
+  for (const projects of ['shop', ['unknown'], ['private'], ['chiefmate'], [null], ['shop', 'private']]) assert.throws(() => save({ projects }));
+  save({ projects: ['shop', 'shop'] });
+  assert.equal(cfg.autopilot.enabled, false);
+  assert.deepEqual(cfg.autopilot.projects, ['shop']);
+  save({ enabled: true });
+  assert.deepEqual(list(), [item]);
+  for (const diff of [{ level: 2 }, { level: 3 }, { level: null }, { level: '1' }, { archived: true }, { agent: null },
+    { project: 'other' }, { run: 'linked' }, { pr: '#5' }, { status: 'approved' }, { updated: 'changed' }, { recommend: 'later' }]) {
+    assert.deepEqual(list(diff), []);
+  }
+  cfg.autopilot.projects.push('chiefmate', 'private');
+  for (const project of ['chiefmate', 'private']) assert.deepEqual(list({ project }), []);
+  const proposal = planning.proposeItem({ project: 'shop', title: 'Check a delegated task ' + Date.now(), agent: 'writer', by: 'manager' });
+  for (const level of [undefined, 2, 3]) {
+    planning.triageItem(proposal.id, { recommend: 'now', level });
+    await assert.rejects(autopilotApprove(proposal.id, { config: cfg, usage: {} }), /fresh level 1 review/);
+    assert.equal(planning.planItem(proposal.id).status, 'triaged');
+  }
+  planning.triageItem(proposal.id, { recommend: 'now', level: 1 });
+  planning.updateItem(proposal.id, { description: 'Different task' });
+  await assert.rejects(autopilotApprove(proposal.id, { config: cfg, usage: {} }), /fresh level 1 review/);
+  assert.equal(planning.planItem(proposal.id).status, 'triaged');
+  planning.triageItem(proposal.id, { recommend: 'now', level: 1 });
+  assert.ok(planning.automaticItem(planning.planItem(proposal.id), cfg));
+  save({ projects: [] });
+  await assert.rejects(autopilotApprove(proposal.id, { config: cfg, usage: {} }), /fresh level 1 review/);
+  assert.equal(planning.planItem(proposal.id).run, null);
+  const approved = { ...item, status: 'approved', decided_by: 'autopilot', approved_at: item.updated };
+  assert.equal(planning.automaticItem(approved, cfg, true), false);
+  save({ projects: ['shop'] });
+  assert.ok(planning.automaticItem(approved, cfg, true));
+  assert.equal(planning.automaticItem({ ...approved, level: 2 }, cfg, true), false);
+  assert.equal(planning.automaticItem({ ...approved, updated: 'changed' }, cfg, true), false);
+});
+
 test('a proposal from a final review reaches the conversation once, a proposal from the conversation does not loop back', () => {
   const events = [];
   const report = (kind, text) => events.push({ kind, text });
