@@ -186,9 +186,10 @@ export class Deliveries {
     const { t } = this.ui;
     const list = this.data ? forOwner(deliveriesOf(this.data.entries, { read: this.read })) : null;
     const fresh = list && (!counts?.at || counts.at === this.data.at) ? listCounts(list).new : (counts?.new ?? 0);
-    this.ui.draw('#counter-deliveries', String(fresh), fresh ? String(fresh) : '');
-    const link = document.querySelector('#counter-deliveries')?.parentElement;
-    if (link) link.title = fresh ? t('{count} new {count:delivery|deliveries}', { count: fresh }) : '';
+    const label = fresh ? this.ui.esc(t('{count} new {count:delivery|deliveries}', { count: fresh })) : '';
+    this.ui.draw('#counter-deliveries', label, label);
+    const counter = document.querySelector('#counter-deliveries');
+    if (counter) counter.dataset.count = fresh ? String(fresh) : '';
   }
 
   /**

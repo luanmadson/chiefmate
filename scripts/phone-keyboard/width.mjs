@@ -5,7 +5,6 @@
 /** The only blocks that may scroll sideways, each inside itself and never moving the page. [selector, why] */
 export const ALLOWED = [
   ['.pstrip-tabs', 'the strip of projects: one line at the top of every page, as many tabs as projects'],
-  ['#project-tabs', "a project's ten tabs: one line; wrapped, they would take four lines of every tab's screen"],
   ['.doc-table', "a document's table in the viewer: many columns, each too narrow to read if squeezed into the screen"],
   ['.viewer-table', "a spreadsheet's rows in the viewer: columns stay aligned under their headers"],
 ];
@@ -128,9 +127,18 @@ export const SCREENS = [
   { name: 'suggestions of a first message', hash: '#manager', phone: {}, act: "document.querySelector('#suggestions').classList.remove('started')", has: '#suggestions .suggestion' },
   { name: 'connection lost', hash: '#manager', phone: {}, act: "window.fetch = () => Promise.reject(new Error('offline'))", has: '.statusbar.offline' },
   { name: 'sleep countdown', hash: '#operations', phone: {}, act: "const x = document.querySelector('#energy-notice'); x.hidden = false; x.textContent = LONG", has: '#energy-notice:not([hidden])' },
-  { name: 'More menu', hash: '#operations', phone: {}, act: "document.querySelector('#nav-more').click()", has: '.nav.open' },
-  { name: "the other projects, the tabs' More", hash: '#operations', phone: {}, act: "document.querySelector('#pstrip-more-button').click()", has: '#pstrip-list:not([hidden]) .pmore-row' },
-  { name: 'notices', hash: '#operations', phone: {}, has: '#alerts [data-attn-more], #alerts .attn' },
+  { name: 'phone controls', hash: '#operations', phone: {}, act: click('#phone-controls'), has: '#quick-controls #energy' },
+  { name: 'project sections', hash: '#project/loja', act: click('#project-tabs .tab-menu summary'), has: '#project-tabs .menu-item' },
+  { name: 'notices', hash: '#operations', act: "document.querySelector('#op-notices details').open = true", has: '#op-attention .attn, #op-notices .attn, #op-notices .attn-archived' },
+  { name: 'system', hash: '#system', has: '#system-accounts .acct' },
+  { name: 'settings', hash: '#system', act: "document.querySelector('.preferences').open = true", has: '#bases .base-option' },
+  { name: 'project instructions', hash: '#rules', has: '#rules-view > *' },
+  { name: 'message boxes', hash: '#channel', has: '#channel-body > *' },
+  { name: 'matter', hash: '#matter/loja/Orders', has: '#matter-head h1' },
+  { name: 'task', hash: '#task/1', has: '#task-head h1' },
+  { name: 'project, conversation', hash: '#project/loja/talk', has: '#project-form' },
+  { name: 'project, missions', hash: '#project/loja/missions', has: '#project-missions .row' },
+  { name: 'project, functions', hash: '#project/loja/team', has: '#project-team .row' },
   { name: 'decisions', hash: '#decisions', has: '#view-decisions .decision' },
   // the manager's page (its tab in the project strip): its conversation, then each of its tabs
   { name: "manager's page", hash: '#manager-page', has: '#mpage-talk #chat .msg' },
@@ -151,12 +159,12 @@ export const SCREENS = [
   // A long hint in one line, the rest on a tap of its "?" (ui/help.js)
   { name: 'planning, its help open', hash: '#planning', act: "const d = document.querySelector('#view-planning .view-header .help'); if (!d.open) d.querySelector('summary').click()", has: '#view-planning .view-header .help[open] .help-more' },
   { name: 'radar', hash: '#radar', has: '#view-radar .radar-card' },
-  { name: 'missions', hash: '#missions', has: '#missions .mission' },
+  { name: 'missions', hash: '#missions', act: "document.querySelector('#missions .mission-group').open = true", has: '#missions .mission-summary' },
   // The archive of the projects set aside (ui/archive.js): each screen's one folded section, open
   { name: 'missions, archived open', hash: '#missions', act: "const d = document.querySelector('#missions .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#missions .archive-fold[open] .mission' },
   { name: 'planning, archived open', hash: '#planning', act: "const d = document.querySelector('#planning-list .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#planning-list .archive-fold[open] .plan-row' },
   { name: 'in progress, archived open', hash: '#operations', act: "const d = document.querySelector('#op-aside .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#op-aside .archive-fold[open] .archive-body > *' },
-  { name: "the other projects, archived open", hash: '#operations', phone: {}, act: "document.querySelector('#pstrip-more-button').click(); const d = document.querySelector('#pstrip-list .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#pstrip-list .archive-fold[open] .pmore-row' },
+  { name: 'projects, archived open', hash: '#projects', act: "document.querySelector('#projects-list .archive-fold').open = true", has: '#projects-list .archive-fold[open] .pcard' },
   { name: 'crew, folded', hash: '#crew', phone: {}, has: '#teams .fold-line' },
   { name: 'crew, a project open', hash: '#crew', phone: { folds: { 'crew:loja': false } }, has: '#teams .fold-line[aria-expanded="true"] ~ .team-top' },
   { name: 'crew', hash: '#crew', has: '#view-crew .crew-card' },
@@ -174,11 +182,11 @@ export const SCREENS = [
   { name: "a run going on's page", hash: '#log/2026-12-03-0905-designer', has: '#log-detail .report' },
   { name: "a finished run's page", hash: '#log/2026-12-02-1010-generalist', has: '#log-detail .report-full' },
   { name: "a failed run's page", hash: '#log/2026-12-02-0900-writer', has: '#log-detail .report' },
-  { name: 'project, at a glance', hash: '#project/loja', has: '#project-summary > *' },
+  { name: 'project, at a glance', hash: '#project/loja', act: "document.querySelector('.project-about').open = true", has: '#project-summary > *' },
   { name: "a project's tab, its header folded", hash: '#project/loja/files', phone: {}, has: '#project-line .fold-line' },
-  { name: "a project's tab, its header open", hash: '#project/loja/files', phone: { folds: { project: false } }, has: '#project-actions .action-big' },
+  { name: "a project's tab, its header open", hash: '#project/loja/files', phone: { folds: { project: false } }, has: '#project-actions .button' },
   { name: 'project, live, its sessions open', hash: '#project/loja/live/loja-frete', phone: { folds: { lives: false } }, has: '.live-list .live-card' },
-  { name: 'in progress, its projects open', hash: '#operations', phone: { folds: { steer: false } }, has: '#steer-cards .steer-card' },
+  { name: 'in progress, its projects open', hash: '#operations', phone: { folds: { steer: false } }, act: "document.querySelector('.focus-controls').open = true", has: '#steer-cards .steer-card' },
   { name: 'project, live', hash: '#project/loja/live/loja-frete', has: '#live-feed .live-action' },
   // One New session control (ui/choose.js): with several profiles, a menu naming each one apart
   { name: 'project, live, the New session menu', hash: '#project/loja/live/loja-frete', act: "const d = document.querySelector('#project-live-list .choose'); if (!d.open) d.querySelector('summary').click()", has: '#project-live-list .choose[open] .menu-choice' },
@@ -191,7 +199,7 @@ export const SCREENS = [
   { name: 'project, live, the lead pinned', hash: '#project/loja/charge', has: '#project-live .live-requests .charge-request' },
   { name: "crew, a project's team", hash: '#project/loja/crew', has: '#teams [data-team="loja"]' },
   { name: 'project, tasks', hash: '#project/loja/tasks', has: '#project-history > *' },
-  { name: 'planning, one project', hash: '#project/loja/planning', has: '#planning-filters [data-plan-filter="project"]' },
+  { name: 'planning, one project', hash: '#project/loja/planning', act: "document.querySelector('#board-toggle').setAttribute('aria-expanded','true')", has: '#planning-filters [data-plan-filter="project"]' },
   { name: 'project, files', hash: '#project/loja/files', has: '#project-files .file-row' },
   { name: 'project, context', hash: '#project/loja/context', has: '#project-context > *' },
   { name: 'project, context, a change to the instructions open', hash: '#project/loja/context', act: CLICK_WHEN('#context-instructions [data-instr-open]', 'Notas do projeto'), has: '#context-instructions .instr-detail .il' },
@@ -220,7 +228,7 @@ export const SCREENS = [
   { name: 'queue, do now', hash: '#operations', act: "document.querySelector('[data-queue=do-now]').click()", has: '#do-now-dialog[open]' },
   { name: 'queue, hold', hash: '#operations', act: "document.querySelector('[data-queue=hold]').click()", has: '#hold-dialog[open]' },
   { name: 'undo', hash: '#decisions', phone: {}, act: "document.querySelector('#decisions :is([data-decide=later], [data-decide=postpone])').click()", has: '#undo-bar:not([hidden])' },
-  ...['confirm', 'steer-dialog', 'work-dialog', 'strong-confirm', 'voice-notice', 'context-dialog', 'archive-dialog', 'path-dialog', 'switch-dialog'].map(id => ({ name: `dialog ${id}`, hash: '#operations', dialog: id, has: `#${id}[open]` })),
+  ...['keys-dialog', 'send-preview', 'live-review', 'conversation-dialog', 'confirm', 'steer-dialog', 'work-dialog', 'strong-confirm', 'voice-notice', 'context-dialog', 'archive-dialog', 'path-dialog', 'switch-dialog'].map(id => ({ name: `dialog ${id}`, hash: '#operations', dialog: id, has: `#${id}[open]` })),
 ];
 
 /** What a screen still needs once its address is open: its file, its dialog, its action. Whether it was reached. */
@@ -324,7 +332,7 @@ export const width = {
           await sleep(300);
           await note(`switch ${i + 1}`);
         }
-        const at = await page.eval("({ view: document.querySelector('.view.active')?.id, dialogs: [...document.querySelectorAll('dialog[open]')].map(d => d.id), tab: document.querySelector('#project-tabs .active')?.getAttribute('href') })");
+        const at = await page.eval("({ view: document.querySelector('.view.active')?.id, dialogs: [...document.querySelectorAll('dialog[open]')].map(d => d.id), tab: document.querySelector('#project-tabs a.active')?.getAttribute('href') })");
         walked.views.add(at.view);
         for (const d of at.dialogs) walked.dialogs.add(d);
         if (at.view === 'view-project') walked.tabs.add(at.tab);

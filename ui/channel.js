@@ -23,7 +23,7 @@ export function flowerOf(boxes, { t, esc }) {
   const title = [list.length === 1 ? t('Channel with {name}', { name }) : t('Messages from outside'),
     unread ? t('{count} {count:message|messages} not seen yet', { count: unread }) : t('nothing new'),
     failing ? t('a box is not being read') : ''].filter(Boolean).join(': ');
-  const html = `${flowerSvg()}<span class="flower-name">${esc(name)}</span>${count ? `<span class="flower-count">${esc(count)}</span>` : ''}`;
+  const html = `${flowerSvg()}<span class="flower-name">${esc(name)}</span>${count ? `<span class="flower-count">${esc(count)}</span><span class="phone-unread" aria-hidden="true">${unread}</span>` : ''}`;
   return { hidden: false, html, title, href: `#channel/${encodeURIComponent(target.id)}`, unread, failing };
 }
 
