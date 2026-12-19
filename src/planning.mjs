@@ -20,6 +20,7 @@ import { t } from './i18n.mjs';
 import { matterKey, matterName, parseItemRef, projectCodes, sameMatter, taskRef } from './matters.mjs';
 import { reportEvent } from './news.mjs';
 import { citesOf } from './prcites.mjs';
+import { managerSettlesItem } from './pulse.mjs';
 import { githubRepo, othersReview } from './pushes.mjs';
 import { itemChanged, prSettled } from './sessionnews.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
@@ -649,9 +650,9 @@ export function proposer({ run, step, by } = {}) {
  * A proposal for the board: { project, title, summary, agent (the member suggested), priority, matter, by, run }.
  * Refused when an open item of the project has the same title. Without a matter, it takes the one of the item of the run
  * that proposes it, in the same project. The manager hears of it (grouped with the others within a minute), unless it
- * proposed it itself.
+ * proposed it in the conversation itself. A final review runs separately and needs to notify the conversation.
  */
-export function proposeItem({ project, title, summary, agent, priority, matter, by, run } = {}) {
+export function proposeItem({ project, title, summary, agent, priority, matter, by, run } = {}, report = reportEvent) {
   const board = readBoard();
   const name = plain(title);
   const target = matchProject(clip(project, 60), loadConfig().projects);
@@ -669,8 +670,8 @@ export function proposeItem({ project, title, summary, agent, priority, matter, 
   board.items.push(item);
   board.next = Math.max(board.next, item.id) + 1;
   saveBoard(board);
-  if (item.proposed_by !== 'manager') {
-    reportEvent('plan_proposed', `New proposal on the planning board: #${item.id} ${item.project}: "${item.title}" (proposed by ${item.proposed_by}${item.proposed_run ? ` in run ${item.proposed_run}` : ''}${item.agent ? `, suggested agent ${item.agent}` : ''}, ${item.priority} priority)${item.description ? `. ${clip(item.description, 200)}` : ''}`, { routine: item.priority === 'low', project: item.project });
+  if (item.proposed_by !== 'manager' || item.proposed_run) {
+    report('plan_proposed', `New proposal on the planning board: #${item.id} ${item.project}: "${item.title}" (proposed by ${item.proposed_by}${item.proposed_run ? ` in run ${item.proposed_run}` : ''}${item.agent ? `, suggested agent ${item.agent}` : ''}, ${item.priority} priority)${item.description ? `. ${clip(item.description, 200)}` : ''}`, { routine: item.priority === 'low', project: item.project });
   }
   return item;
 }
@@ -952,11 +953,20 @@ export function planningLine(owner = 'the owner', config = null) {
   if (!open.length) return `Planning board: no open items (node src/cli.mjs plan add ... to add one).${archived}`;
   const high = open.filter(i => i.priority === 'high' && i.status !== 'waiting_owner' && !PROPOSAL_STAGES.includes(i.status));
   // One waiting on a pull request someone else reviews waits for that review, not for the owner (src/pushes.mjs).
-  const theirs = i => i.status === 'waiting_owner' && !!othersReview(settings, i, i.run ? readRun(i.run) : null);
-  const waiting = open.filter(i => i.status === 'waiting_owner' && !theirs(i));
+  // A stale link to another project cannot assign this item's decision to its delivery's manager.
+  const linked = new Map();
+  for (const i of open) {
+    if (i.status !== 'waiting_owner' || !i.run) continue;
+    const run = readRun(i.run);
+    if (run?.project === i.project) linked.set(i.id, run);
+  }
+  const theirs = i => !!othersReview(settings, i, linked.get(i.id));
+  const managed = i => managerSettlesItem(settings, i, linked.get(i.id));
+  const waiting = open.filter(i => i.status === 'waiting_owner' && !theirs(i) && !managed(i));
   const reviewing = open.filter(theirs);
   const proposed = open.filter(i => i.status === 'proposed');
-  const deciding = open.filter(i => i.status === 'triaged').sort(byRank);
+  const deciding = open.filter(i => i.status === 'triaged' && !managed(i)).sort(byRank);
+  const assigned = open.filter(managed).sort(byRank);
   const approved = open.filter(i => i.status === 'approved').sort(byRank);
   const more = (items, max) => (items.length > max ? `; and ${items.length - max} more` : '');
   const list = (items, max) => `${items.slice(0, max).map(short).join('; ')}${more(items, max)}`;
@@ -965,6 +975,7 @@ export function planningLine(owner = 'the owner', config = null) {
   parts.push(proposed.length
     ? `proposals waiting for your triage (plan triage, or plan discard): ${proposed.slice(0, 10).map(i => `${short(i)} (by ${i.proposed_by ?? '?'}${i.agent ? `, for ${i.agent}` : ''}, ${i.priority}${i.description ? `: ${clip(i.description, 120)}` : ''})`).join('; ')}${more(proposed, 10)}`
     : 'no proposal waiting for your triage');
+  if (assigned.length) parts.push(`with the manager under existing approval rules: ${list(assigned, 8)}`);
   if (deciding.length) parts.push(`triaged, waiting for ${owner}'s decision, in order: ${deciding.slice(0, 8).map(i => `${short(i)} (recommended: ${i.recommend}, for ${i.agent}, level ${i.level ?? '?'})`).join('; ')}${more(deciding, 8)}`);
   if (approved.length) parts.push(`approved by ${owner}, waiting their turn (one task per project at a time): ${list(approved, 8)}`);
   parts.push(high.length ? `high priority: ${high.slice(0, 8).map(i => `${short(i)} (${label(i.status)})`).join('; ')}${more(high, 8)}` : 'no high-priority item open');

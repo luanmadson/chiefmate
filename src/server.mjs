@@ -41,7 +41,8 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
-import { activeManagerTurn, managerBoxAnswer } from './managercodex.mjs';
+import { activeManagerTurn, activePrTurn, managerBoxAnswer } from './managercodex.mjs';
+import { managerPrStatus } from './managerprs.mjs';
 import { changeManagerRecord } from './managerrecords.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
@@ -1271,8 +1272,13 @@ export function startServer() {
       if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
       if (url.pathname === '/api/returns/upload') return await uploadReturn(req, res, url, remote);
       let body = await readBody(req, url.pathname === '/api/open-pr' ? 800_000 : 200_000);
-      // The Codex manager's local CLI only. A claimed role, an owner session or a remote request
-      // does not stand in for the short-lived grant held by the running manager process.
+      // The status lookup also accepts the local owner's key. A manager uses a dedicated read grant.
+      if (url.pathname === '/api/manager/pr-status') {
+        const grant = req.headers['x-chiefmate-pr-turn'];
+        if (remote || (grant === undefined ? !isOwner(req.headers) : !activePrTurn(grant))) return reply(res, 403, { error: 'request refused' });
+        return reply(res, 200, await managerPrStatus(body, loadConfig()));
+      }
+      // The other grants below are exclusive to an active Codex manager turn.
       if (url.pathname === '/api/manager/box') {
         const answer = managerBoxAnswer(req.headers['x-chiefmate-box-turn']);
         if (remote || !answer) return reply(res, 403, { error: 'request refused' });

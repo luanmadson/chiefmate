@@ -25,6 +25,7 @@ node src/cli.mjs remind move <n> <when>
   A day and month already past this year, with no year given, are next year's.
 - **At its time.** Chiefmate checks every minute and wakes the manager with a `reminder` event. That event is always told, whatever `manager_updates` says. With `--quiet`, the manager acts without a notice to the owner. A computer asleep at the time tells the reminder when it wakes.
 - **Until it is closed.** A reminder already told stays "due" in the manager's situation until it is closed or moved. After a day, the daily check names it too.
+- **Delivery follow-up.** `node src/cli.mjs follow-up` lists the manager's pending deliveries and proposals awaiting triage. It includes proposals from final reviews. The manager sees up to eight entries, with due reminders first and untracked work next, including when the owner returns. Link a quiet reminder to a blocked delivery with `--run` or to a proposal with `--plan`, giving the reason and the next check. Check for an existing reminder first. The list grants no new approval.
 - **Renewals.** The handoff lists the dated promises not set yet under "Set as reminders:". The handoff turn can't run commands, so the next conversation sets them first.
 - **Who.** Only the manager and the owner's terminal set and close reminders. A step of a run or a live session only reads them.
 

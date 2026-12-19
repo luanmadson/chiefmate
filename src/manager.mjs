@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openCardsLine } from './actions.mjs';
 import { agentsView, teamLines } from './agents.mjs';
-import { staleLine } from './attention.mjs';
+import { pendingDeliveries, staleLine } from './attention.mjs';
+import { managerSettlesDelivery } from './pulse.mjs';
 import { accountHome, accountLabel, codexAccount, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
 import { refreshCodexUsage } from './codexaccount.mjs';
 import { prepareCodexManager, runCodexManager } from './managercodex.mjs';
@@ -37,8 +38,8 @@ import { requestsLine } from './charge.mjs';
 import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planItems, planningLine } from './planning.mjs';
-import { remindersLine } from './reminders.mjs';
-import { aboutLine, aboutOf, answerAbout, projectCodes } from './matters.mjs';
+import { openReminders, remindersLine } from './reminders.mjs';
+import { aboutLine, aboutOf, answerAbout, parseItemRef, projectCodes, taskRef } from './matters.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
@@ -57,7 +58,7 @@ import { offMainText, updateInfo, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { sessionLine } from './spending.mjs';
 import { projectCosts } from './costs.mjs';
-import { archivedLine, missionStanding } from './standing.mjs';
+import { archivedLine, archivedState, missionStanding } from './standing.mjs';
 import { steerManagerLine } from './steer.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, VERSION, writeJson } from './util.mjs';
 import { windowResetLines } from './windowreset.mjs';
@@ -227,6 +228,52 @@ export function sharedLine(config = loadConfig()) {
   return `Shared folder: ${shared.map(a => `the Claude account ${accountLabel(a)}`).join(' and ')} ${shared.length > 1 ? 'run' : 'runs'} on Claude Code's own folder (~/.claude), the same one ${owner}'s terminal uses: a sign-in there (claude auth login, or /login in the terminal) replaces the account with whichever signs in, and its work then runs on that one. ${shared.length > 1 ? 'They keep' : 'It keeps'} working until moved to a folder of ${shared.length > 1 ? 'their' : 'its'} own.`;
 }
 
+// One current list, independent of old news, the latest five runs and the owner's cards.
+// Only linked reminders count. Their text records the reason and next step without another tracking file.
+const FOLLOW_UP = 'Manager follow-up:';
+const FOLLOW_EVENTS = new Set(['back', 'summary', 'pr_ready', 'run_finished', 'plan_proposed', 'reminder']);
+
+export function managerFollowUp(config, runs, items, reminders, { limit = 8, at = Date.now() } = {}) {
+  const codes = projectCodes(config.projects);
+  const linked = new Map();
+  for (const i of items) if (i.run && !linked.has(i.run) && !i.archived) linked.set(i.run, i);
+  const pending = [];
+  const describe = (project, issue, run, item) => {
+    const match = reminders.find(r => {
+      if (!['open', 'due'].includes(r.status) || (r.project && r.project !== project)) return false;
+      if (r.run) return r.run === run;
+      if (!item || !r.plan) return false;
+      const ref = parseItemRef(r.plan);
+      return ref.n === item.id && (!ref.code || ref.code === codes[project]);
+    });
+    const due = match && (match.status === 'due' || Date.parse(match.due) <= at);
+    const next = match ? `reminder #${match.id} ${due ? 'due' : 'set for'} ${formatDateTime(match.due)} (${clip(match.text, 110)})` : 'no linked reminder';
+    pending.push({ rank: due ? 0 : match ? 2 : 1, text: `${project} ${issue}, ${next}` });
+  };
+  for (const { run } of pendingDeliveries(runs)) {
+    const candidate = linked.get(run.id);
+    const item = candidate?.project === run.project ? candidate : null;
+    if (archivedState(config, run.project) || !managerSettlesDelivery(config, run, item)) continue;
+    const number = /\/pull\/(\d+)\b/.exec(run.pullRequest ?? '')?.[1];
+    const delivery = run.pullRequest ? `PR${number ? ' #' + number : ''}` : 'local delivery';
+    const details = [
+      item && taskRef(item, codes), delivery, `[run ${run.id}]`, clip(run.title, 55),
+      run.conflict ? 'conflict' : run.mergeFailed ? 'check last merge failure' : '',
+      run.checks?.some(c => !c.ok) ? 'failed checks' : '',
+      run.review?.status === 'done' || run.review?.delegated ? '' : 'verify review status',
+    ].filter(Boolean);
+    describe(run.project, details.join(' '), run.id, item);
+  }
+  for (const item of items) {
+    if (item.archived || item.status !== 'proposed' || archivedState(config, item.project)) continue;
+    describe(item.project, `triage ${taskRef(item, codes)} ${clip(item.title, 55)}`, null, item);
+  }
+  if (!pending.length) return '';
+  pending.sort((a, b) => a.rank - b.rank);
+  const more = pending.length > limit ? ` | ${pending.length - limit} more (node src/cli.mjs follow-up)` : '';
+  return `${FOLLOW_UP} ${pending.length} pending, no new authorization. ${pending.slice(0, limit).map(p => p.text).join(' | ')}${more}`;
+}
+
 /** A snapshot of the moment, sent along with each of your messages. */
 export function situation(libraries = []) {
   const config = loadConfig();
@@ -302,7 +349,8 @@ export function situation(libraries = []) {
   const working = workLine(sessions, config);
   if (working) lines.push(working);
   lines.push(planningLine(config.owner || 'the owner', config));
-  const stale = staleLine(runs, config.owner || 'the owner', config, planItems());
+  const items = planItems();
+  const stale = staleLine(runs, config.owner || 'the owner', config, items);
   if (stale) lines.push(stale);
   lines.push(radarLine(config.owner || 'the owner'));
   // everything that waits for the owner in "Needs you", in one line (src/actions.mjs); the lines below detail some
@@ -310,6 +358,8 @@ export function situation(libraries = []) {
   if (cards) lines.push(cards);
   // the manager's own reminders, due and next (src/reminders.mjs); never a failed situation
   try {
+    const pending = managerFollowUp(config, runs, items, openReminders());
+    if (pending) lines.push(pending);
     const reminders = remindersLine();
     if (reminders) lines.push(reminders);
   } catch (error) {
@@ -391,12 +441,12 @@ export const WHOLE_SITUATION_MS = 4 * 3600_000;
  * sent again. Null (the whole situation goes) when there is nothing to compare with (another session, a compaction
  * since, no base) or when the last whole one ("whole" in the base) is WHOLE_SITUATION_MS old, or unknown.
  */
-export function situationChanges(snapshot, base, { session, compactions = 0, at = Date.now() } = {}) {
+export function situationChanges(snapshot, base, { session, compactions = 0, followUp = false, at = Date.now() } = {}) {
   if (!base?.text || !session || base.session !== session || (base.compactions ?? 0) !== compactions) return null;
   if (!base.whole || !(at - Date.parse(base.whole) < WHOLE_SITUATION_MS)) return null;
   const before = new Set(base.text.split('\n'));
   const lines = snapshot.split('\n');
-  const changed = lines.filter(l => !before.has(l));
+  const changed = lines.filter(l => !before.has(l) || (followUp && l.startsWith(FOLLOW_UP)));
   const keys = new Set(changed.map(lineKey));
   const now = new Set(lines);
   const gone = [...before].filter(l => !now.has(l) && !keys.has(lineKey(l)));
@@ -957,6 +1007,9 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo(),
         : `Write ${owner} a short, clear notice in the conversation${quiet.length ? ' about the events not marked (quiet)' : ''}: what happened and, when something depends on ${owner}, ${card}. A few lines, no headings, no greeting, beginning with the mark of its kind ([report], [alarm], [failure], [needs-you], [done] or [info], as your instructions say). Check the records when the situation is not enough, but don't queue or change anything because of this notice alone.${silent}`;
   // The changes a notice asks for: the triage of new proposals, which is the manager's job (the decision stays the
   // owner's), and, with the autopilot on, the next item of a project whose queue emptied.
+  const followUp = events.some(e => FOLLOW_EVENTS.has(e.kind))
+    ? "\n\nCheck the current Manager follow-up line before reporting. It takes precedence over stale event wording about who decides. Triage outstanding proposals and check your deliveries quietly. A merge preview changes nothing. Check the review, checks and existing authorization for that exact work. If blocked, record why and the next check in a quiet reminder linked with --run or --plan, reusing an existing one. Never infer approval or retry a publication from this notice."
+    : '';
   const triage = events.some(e => e.kind === 'plan_proposed')
     ? `\n\nFor the plan_proposed events: triage those proposals first (plan triage with --level 1|2|3, the approval level its card shows, or plan discard with a one-line reason for duplicates and what makes no sense). Their cards then show in "${t('Needs you')}" by themselves${summaries.length ? `, and ${owner} hears of them in the next summary` : `: tell ${owner} so in one line`}. Never approve for ${owner}, except through the autopilot.`
     : '';
@@ -997,7 +1050,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo(),
   const live = events.some(e => e.live)
     ? `\n\nFor the events marked (live: <project>): ${owner} is working on that project right now, in a live session of the app, so they hear of it now, not in the summary: in a line or two, say what happened and what you did or will do about it, pointing to its card by its code when one waits for them. Chiefmate also writes your answer in that live session, for its agent to read.`
     : '';
-  return `${head}\n${lines.join('\n')}\n\n${ask}${live}${triage}${idle}${mergeFailed}${conflicts}${pushed}${cleaned}${report}${watchdog}${defects}${absence}`;
+  return `${head}\n${lines.join('\n')}\n\n${ask}${live}${triage}${idle}${mergeFailed}${conflicts}${pushed}${cleaned}${report}${watchdog}${defects}${absence}${followUp}`;
 }
 
 /**
@@ -1216,7 +1269,10 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       for (const m of early) addMessage('you', m.text, delivered(m));
       answered.push(...early);
       const changes = resume && !state.manager.handoff
-        ? situationChanges(snapshot, base, { session: state.manager.session, compactions: state.manager.context?.compactions ?? 0 })
+        ? situationChanges(snapshot, base, {
+            session: state.manager.session, compactions: state.manager.context?.compactions ?? 0,
+            followUp: answered.some(m => isNews(m) && m.events?.some(e => FOLLOW_EVENTS.has(e.kind))),
+          })
         : null;
       sentWhole = !changes;
       return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming, tool)}`;

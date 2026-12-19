@@ -55,6 +55,7 @@ export async function prepareCodexManager(config, account, disallowed, { summary
       'Where the instructions say node src/cli.mjs, use node "' + cli + '" with the same arguments.',
       'Use notes.md in this folder for data/manager/notes.md. Chiefmate saves those notes after the turn.',
       'Use the CLI for reminders, decisions, project memory, agent lessons and recorded expenses. Leave the underlying records to Chiefmate.',
+      'Read GitHub pull request status only with node "' + cli + '" pr-status <project> [number]. Omit the number to list open pull requests. A missing result gives no permission to act.',
       'Use only the Chiefmate message-box commands for external messages. If delivery is uncertain, check the log and ask the owner before sending again.',
       'Never publish directly, commit, start subagents or read credentials. Report any action the sandbox refuses.',
       windowsToolAdvice(windows),
@@ -78,6 +79,9 @@ export async function prepareCodexManager(config, account, disallowed, { summary
 // A normal manager turn may ask its own local server to change records. Every child gets a different
 // random value, never the owner's key. A summary gets no grant, even when resuming the same thread.
 const activeTurns = new Set();
+// A separate temporary grant permits only the fixed project status lookup.
+const prTurns = new Set();
+export const activePrTurn = value => typeof value === 'string' && prTurns.has(value);
 // A record grant cannot invoke an external command. The box grant is separate and expires with the turn.
 // Only the non-secret id of the originating message stays the same across continuations of this answer.
 const boxTurns = new Map();
@@ -87,9 +91,11 @@ export const activeManagerTurn = value => typeof value === 'string' && activeTur
 export function runCodexManager(prepared, options) {
   const turn = prepared.readOnly ? null : randomUUID();
   const boxTurn = turn && prepared.boxAnswer ? randomUUID() : null;
-  const env = { ...prepared.env, CHIEFMATE_MANAGER_TURN: turn ?? undefined, CHIEFMATE_BOX_TURN: boxTurn ?? undefined };
+  const prTurn = turn ? randomUUID() : null;
+  const env = { ...prepared.env, CHIEFMATE_PR_TURN: prTurn ?? undefined, CHIEFMATE_MANAGER_TURN: turn ?? undefined, CHIEFMATE_BOX_TURN: boxTurn ?? undefined };
   const run = runTool('codex', { ...options, ...prepared, env });
   if (turn) activeTurns.add(turn);
+  if (prTurn) prTurns.add(prTurn);
   if (boxTurn) boxTurns.set(boxTurn, prepared.boxAnswer);
   const promise = run.promise.then(result => {
     // Only tool errors indicate a limit. A successful answer can quote the same words.
@@ -107,6 +113,7 @@ export function runCodexManager(prepared, options) {
   });
   return { ...run, promise: promise.finally(() => {
     activeTurns.delete(turn);
+    prTurns.delete(prTurn);
     boxTurns.delete(boxTurn);
   }) };
 }
