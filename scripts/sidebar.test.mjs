@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { BROWSERS, launch, newPage, sleep } from './phone-keyboard/cdp.mjs';
-import { advance, completions, projectActivity, readUpdates, sidebarProjects } from '../ui/sidebar.js';
+import { activeCount, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects } from '../ui/sidebar.js';
 
 const time = i => new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
 const project = { id: 'shop', name: 'Shop', needs: { items: [] } };
@@ -50,6 +50,26 @@ test('a pause, a permission, an external window and a waiting tool are not worki
   assert.deepEqual(a.counts, { paused: 1, permission: 1, waiting: 1, window: 1, login: 1, opening: 1 });
   assert.equal(a.held, 2);
   assert.equal(a.queue.length, 3);
+});
+
+test('Now, a project and its sidebar count working turns and running steps together', () => {
+  const s = state(2, [
+    { ...session('a', 'working'), subject: 'Inventory' },
+    { ...session('b', 'waiting'), subject: 'Returns' },
+    session('c', 'permission'), session('d', 'paused'),
+    { ...session('e', 'working'), turn: { waiting: { since: time(1) } } },
+  ]);
+  s.running = [{ project: 'shop', agent: 'writer', title: 'Price list' }, { project: 'shop', agent: null }];
+  s.queue = [{ project: 'shop', waitsAfter: [{ run: 'orders' }] }];
+  const a = projectActivity(s, project);
+  assert.equal(activeCount(s.running, s.sessions.open), 2);
+  assert.equal(a.counts.active, 2);
+  assert.equal(activityTitle(a, text => text), 'Price list · Inventory');
+  assert.deepEqual(shortActivity(project, a, text => text).map(([kind]) => kind),
+    ['active', 'permission', 'owner', 'queued', 'other', 'other', 'other']);
+  assert.equal(sessionKind(s.sessions.open[4]), 'waiting');
+  s.sessions.open[0].phase = 'waiting';
+  assert.equal(activeCount([], s.sessions.open), 0);
 });
 
 test('the first snapshot is quiet, a new result persists through reloads, a read result stays read', () => {
@@ -109,8 +129,10 @@ test('desktop controls do not overlap and an update links to the right conversat
 }, async t => {
   const read = name => readFileSync(new URL('../ui/' + name, import.meta.url), 'utf8');
   const nav = read('index.html').match(/<nav class="nav"[\s\S]*?<\/nav>/)[0];
+  const sheet = read('index.html').match(/<dialog [^>]*id="project-activity"[\s\S]*?<\/dialog>/)[0];
   const pageHtml = `<!doctype html><html class="assistant-view"><link rel="stylesheet" href="/style.css">
-    <body><div class="app">${nav}<aside id="sidebar-detail" hidden></aside></div>
+    <body><div class="app">${nav}<aside id="sidebar-detail" hidden></aside>${sheet}
+      <button data-activity="shop" id="one"></button><button data-activity="" id="all"></button></div>
     <script type="module">
       import { Sidebar } from '/sidebar.js';
       import { fill } from '/i18n.js';
@@ -193,4 +215,17 @@ test('desktop controls do not overlap and an update links to the right conversat
   assert.equal(await pulse(), 'none');
   await size(390);
   assert.equal(await page.eval("document.querySelector('.nav-projects').offsetWidth"), 0);
+  await draw(state(11, [session('a', 'working'), session('b', 'waiting', { at: time(10), ok: true })]));
+  await page.eval("document.querySelector('#one').click()");
+  const open = () => page.eval("document.querySelector('#project-activity').open");
+  assert.equal(await open(), true);
+  assert.equal(await page.eval("document.querySelectorAll('#activity-body .watch-entry').length"), 3);
+  assert.equal(await page.eval("document.querySelector('#activity-body [data-update]').getAttribute('href')"), '#session/b');
+  await page.eval("document.querySelector('[data-activity-close]').click()");
+  assert.equal(await open(), false);
+  assert.equal(await page.eval("window.sidebar.news('shop').length"), 1, 'inspecting the sheet is not reading the answer');
+  await page.eval("document.querySelector('#all').click()");
+  await page.eval("document.querySelector('#activity-body [data-update]').click()");
+  assert.equal(await open(), false);
+  assert.equal(await page.eval("window.sidebar.news('shop').length"), 0);
 });

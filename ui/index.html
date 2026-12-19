@@ -44,11 +44,13 @@
     <header class="app-header">
       <div class="titlebar">
         <div class="brand"><svg class="ic" aria-hidden="true"><use href="#i-anchor"/></svg><span>Chiefmate</span></div>
+        <button type="button" id="phone-now" data-activity="" aria-haspopup="dialog" hidden></button>
         <div id="focus" class="focus" aria-live="polite"></div>
         <div class="titlebar-right">
           <span id="power" class="power" hidden></span>
           <button type="button" class="button secondary" id="phone-controls" aria-expanded="false" aria-controls="quick-controls" data-t="More" data-t-label="More controls" data-t-title="More controls">More</button>
           <div id="quick-controls">
+          <button type="button" class="button secondary" data-activity="" data-t="Activity now" aria-haspopup="dialog">Activity now</button>
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
           <button type="button" id="energy" class="energy" aria-haspopup="dialog" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.7A5.9 5.9 0 1 1 6.3 2.6a4.7 4.7 0 0 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span class="energy-label" data-t="Save energy">Save energy</span><span id="energy-when" class="energy-when"></span></button>
           </div>
@@ -80,12 +82,16 @@
       <a href="#crew" class="assistant-link" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="nav-name" data-t="Memory">Memory</span></a>
       <a href="#planning" class="assistant-link" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="nav-name" data-t="Planning">Planning</span><span class="sidebar-notices"></span></a>
       <a href="#deliveries" class="assistant-link" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="nav-name" data-t="Deliveries">Deliveries</span><span class="sidebar-status"><span id="sidebar-deliveries"></span><span class="sidebar-notices"></span></span></a>
-      <a href="#projects" data-view="projects" class="nav-projects-head"><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span class="nav-name" data-t="Projects">Projects</span></a>
+      <a href="#projects" data-view="projects" class="nav-projects-head"><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span class="nav-name" data-t="Projects">Projects</span><span id="project-news"></span></a>
       <div id="nav-projects" class="nav-projects"></div>
       <a href="#system" data-view="system" class="nav-system"><svg class="ic" aria-hidden="true"><use href="#i-sistema"/></svg><span class="nav-name" data-t="System">System</span></a>
       <div class="nav-footer" id="version">Chiefmate</div>
     </nav>
 
+    <dialog class="confirm activity-sheet" id="project-activity" aria-labelledby="project-activity-title">
+      <div class="sheet-top"><h2 id="project-activity-title" data-t="Activity now">Activity now</h2><button type="button" class="button secondary" data-t="Close" data-activity-close autofocus>Close</button></div>
+      <div id="activity-body"></div>
+    </dialog>
     <aside id="sidebar-detail" aria-label="Project activity" data-t-label="Project activity" hidden></aside>
     <div id="alerts" class="alerts" aria-live="polite"></div>
 
@@ -353,7 +359,12 @@
           <div id="project-live-list"></div>
           <div id="live-body" class="live-session" hidden>
             <div id="live-head" class="live-head"></div>
+            <dialog class="confirm activity-sheet" id="live-options" aria-labelledby="live-options-title">
+              <div class="sheet-top"><h2 id="live-options-title" data-t="Conversation details">Conversation details</h2><button type="button" class="button secondary" data-t="Close" autofocus>Close</button></div>
+              <div id="live-option-body"></div>
+            </dialog>
             <div class="chat-column">
+              <div id="live-writing-to"></div>
               <div id="live-feed" class="chat" aria-live="polite"></div>
               <div id="live-asks"></div>
               <div id="live-queue" class="chat-queue" hidden></div>
