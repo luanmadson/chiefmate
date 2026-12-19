@@ -51,6 +51,21 @@ export function dependencies(waits, cards) {
   });
 }
 
+// A queued task is counted once, even when several deliveries hold it. Keep the
+// server's order. A task needing the owner may still have another wait after that.
+export function queueOverview(queue, cards, ownerDecides, otherWait) {
+  const counts = { ready: 0, decision: 0, blocked: 0 };
+  const rows = queue.map(run => {
+    const waits = dependencies(run.waitsAfter, cards);
+    const reason = otherWait(run);
+    const decision = waits.some(w => w.card && ownerDecides(w.card));
+    const kind = decision ? 'decision' : reason || run.waitsAfter?.length ? 'blocked' : 'ready';
+    counts[kind]++;
+    return { run, waits, reason, kind };
+  });
+  return { rows, counts };
+}
+
 // Never infer success, failure or approval from prose. An unverified result can
 // still say what the report found, including an uneventful scheduled run.
 export function resultOf(run, cards, managerSettles, t) {

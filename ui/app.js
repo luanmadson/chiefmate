@@ -1,5 +1,5 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
-import { agenda, dependencies, needsTotal, resultLine, resultOf, searchWords, suspendedMission, windowReading } from './workflow.js';
+import { agenda, dependencies, needsTotal, queueOverview, resultLine, resultOf, searchWords, suspendedMission, windowReading } from './workflow.js';
 import { appPath, offered, onThisComputer } from './afar.js';
 import { face as portrait, faceColor, faceStates, keepFaces } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
@@ -16,7 +16,7 @@ import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './t
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
-import { Sidebar, activeCount, activityTitle, projectActivity, sessionKind, shortActivity, stateWords } from './sidebar.js';
+import { Sidebar, activeCount, activityTitle, projectActivity, shortActivity, stateWords, turnGroups } from './sidebar.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
@@ -2609,7 +2609,7 @@ function activityNow() {
   const mine = x => !archived(x.project);
   const runs = going().filter(mine);
   const sessions = online ? state.sessions.open.filter(x => mine(x) && x.mode === 'app' && x.status !== 'ended') : [];
-  return { runs, sessions, active: activeCount(runs, sessions) };
+  return { runs, sessions };
 }
 
 function drawActivityAccess() {
@@ -2621,7 +2621,8 @@ function drawActivityAccess() {
   const button = $('#phone-now');
   button.hidden = !online;
   if (!online) return;
-  const { active } = activityNow();
+  const { runs, sessions } = activityNow();
+  const active = activeCount(runs, sessions);
   const label = active ? t('{count} active', { count: active }) : t('Now');
   button.setAttribute('aria-label', `${t('Activity and updates')} · ${label}`);
   draw('#phone-now', label, `${icon(active ? 'run' : 'clock', active ? 'spin' : '')}<span>${esc(label)}</span>`);
@@ -2691,12 +2692,16 @@ function drawNavAttention() {
 
 // ---------- Today (#decisions): what waits for you, and beside it what runs now, what ended since yesterday and the next missions ----------
 
-/** At most this many lines in each part of Today's side: the rest is in its section (In progress, its History). */
+/** Show this many queue entries before the expandable remainder. */
 const TODAY_ROWS = 6;
 document.addEventListener('click', event => {
   const tile = event.target.closest?.('[data-jump]');
   if (!tile) return;
-  document.getElementById(tile.dataset.jump)?.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' });
+  const part = document.getElementById(tile.dataset.jump);
+  if (!part) return;
+  part.tabIndex = -1;
+  part.focus({ preventScroll: true });
+  part.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' });
 });
 
 /** The cards whose why you opened whole (by their data-card): kept open when the cards are drawn again. */
@@ -2746,8 +2751,6 @@ function avatarHtml(id, project, cls = '') {
 
 /** The task a run does, from the board (by its run). */
 const runItem = r => planItemsNow().find(i => i.run === r.id) ?? null;
-/** Where a run is: its project › its task's matter. */
-const runWhere = (r, item = runItem(r)) => [projectName(r.project), item?.matter ?? ''].filter(Boolean).join(' › ');
 /** A run's steps as the design's track (ui/marks.js). */
 const runSteps = r => stepsHtml(r.steps, { esc, t, name: agent => agentName(agent, r.project) });
 /** A title in its project's place (a card, a row under its project): without the project's name before it. */
@@ -2757,28 +2760,35 @@ const titleIn = (title, project) => bareTitle(title, project ? projectName(proje
  * A run going on, on Today: who does its step and what, its step of how many, its task and title, where it is and
  * since when, and its steps' track. It opens the run.
  */
-function nowCardHtml(r) {
+function nowCardHtml(r, kind) {
   const item = runItem(r);
   const at = r.steps?.findIndex(s => s.status === 'running') ?? -1;
   const step = at >= 0 ? at + 1 : (r.steps?.filter(s => s.status === 'done').length ?? 0);
   const agent = r.steps?.[at]?.agent ?? r.agent ?? null;
   const who = agent ? shortName(agentName(agent, r.project)) : t('The crew');
-  const doing = r.doing ? r.doing : t('working');
-  const state = r.steps?.length ? stateMark('run', t('Step {step} of {count}', { step, count: r.steps.length }), esc) : stateMark('run', t('Running'), esc);
+  const active = kind === 'active';
+  const doing = active ? r.doing : '';
+  const label = active && step && r.steps?.length ? t('Step {step} of {count}', { step, count: r.steps.length }) : stateWords(kind, t);
+  const since = r.started ? t('started {when}', { when: whenShort(r.started) }) : '';
   return `<a class="now" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}>
-      <div class="who">${avatarHtml(agent, r.project)}<span><b>${esc(who)}</b>, ${esc(doing)}</span>${state}</div>
+      <span class="now-meta">${r.project ? projectTile(r.project, 'sm') : icon('run')}<strong>${esc(projectName(r.project) || t('No project'))}</strong>
+        <span class="watch-${kind}">${active ? icon('run', 'spin') : ''}${esc(label)}</span></span>
       <p class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</p>
-      <div class="ctx">${projectTile(r.project, 'sm')}<span>${esc(runWhere(r, item))}</span><span class="w">${esc(r.started ? t('started {when}', { when: whenShort(r.started) }) : '')}</span></div>
-      ${runSteps(r)}
+      <div class="who">${avatarHtml(agent, r.project)}<span><b>${esc(who)}</b>${doing ? ` · ${esc(doing)}` : ''}</span></div>
+      ${item?.matter || since ? `<div class="ctx">${esc(item?.matter ?? '')}<span class="w">${esc(since)}</span></div>` : ''}
+      ${active ? runSteps(r) : ''}
     </a>`;
 }
 
-/** A run in the queue, on Today: its task and title, where it is and since when. */
-function waitLinks(waits) {
-  return dependencies(waits, decisionsNow()).map(({ card, id, title, state: status }) => {
-    const linked = card && !card.hold && !managerSettles(card) && (!card.thirdParty || toSend(card));
+// A dependency belongs to the owner only if its delivery has a decision to open.
+const ownerDecides = card => !card.hold && !managerSettles(card) && (!card.thirdParty || toSend(card));
+const waitLinks = waits => dependencyLinks(dependencies(waits, decisionsNow()));
+
+function dependencyLinks(waits, compact = false) {
+  return waits.map(({ card, id, title, state: status }) => {
+    const linked = card && ownerDecides(card);
     const where = linked ? `href="#decisions" data-prerequisite="${esc(card.id)}"` : `href="#log/${encodeURIComponent(id)}"`;
-    const label = linked ? t('Waiting for your decision · See delivery') : status === 'failed' ? t('Previous run failed')
+    const label = linked ? (compact ? t('See the delivery') : t('Waiting for your decision · See delivery')) : status === 'failed' ? t('Previous run failed')
       : card && managerSettles(card) ? t('With the manager')
         : card?.thirdParty ? t('Waiting for a third-party review') : t('Waiting for earlier work');
     const item = planItemsNow().find(i => i.run === id);
@@ -2786,11 +2796,46 @@ function waitLinks(waits) {
   }).join('');
 }
 
-function queueRowHtml(r) {
+// Report the other constraint alongside the delivery, when both apply. Ready
+// means no visible wait, never a guarantee that the scheduler will start it.
+function otherQueueWait(r) {
+  return queueStart(r, () => {
+    if (r.needsYou) return t('Waiting for your action');
+    if (state.update?.installing) return t('Updating Chiefmate');
+    if (state.power?.mode === 'standby') return t('On standby');
+    if (state.power?.mode === 'stopping') return t('Stopping…');
+    const busy = going().filter(run => run.project === r.project).length;
+    if (r.frontWait || (busy && !joinsProject(r, busy))) return t('when the run of its project ends');
+    if (going().length >= (state.parallel?.max ?? 1)) return t('when a run ends');
+    return '';
+  }, { includeDelivery: false });
+}
+
+function queueRowHtml({ run: r, waits, kind, reason }) {
   const item = runItem(r);
-  const reason = queueStart(r, () => '');
-  const links = waitLinks(r.waitsAfter);
-  return `<div class="queue-entry"><a class="row" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}><span class="lead">${icon('clock')}</span><span class="main"><span class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</span><span class="d">${projectTile(r.project, 'sm')} ${esc([runWhere(r, item), r.created ? t('in the queue since {when}', { when: whenShort(r.created) }) : ''].filter(Boolean).join(', '))}</span></span>${stateMark('queue', reason ? t('Waiting') : t('In the queue'), esc)}</a>${links || (reason ? `<p class="hint">${esc(reason)}</p>` : '')}</div>`;
+  const label = kind === 'decision' ? t('Needs your decision') : kind === 'ready' ? t('Ready in queue') : t('Blocked');
+  const since = r.created ? t('in the queue since {when}', { when: whenShort(r.created) }) : '';
+  return `<div class="queue-entry">
+    <a class="now-queue" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}>
+      <span class="now-meta">${r.project ? projectTile(r.project, 'sm') : icon('clock')}<strong>${esc(projectName(r.project) || t('No project'))}</strong><span class="queue-${kind}">${esc(label)}</span></span>
+      <span class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</span>
+      <span class="d">${esc([item?.matter, since].filter(Boolean).join(' · '))}</span>
+      ${reason ? `<span class="queue-reason">${esc(reason)}</span>` : ''}
+    </a>${dependencyLinks(waits, true)}
+  </div>`;
+}
+
+function turnHtml({ run, session: s, kind }) {
+  if (run) return nowCardHtml(run, kind);
+  const active = kind === 'active';
+  const time = active ? s.turn?.since : s.lastTurn?.at;
+  const detail = [s.consulting?.name, TOOL_LABELS[s.tool] ?? s.tool, time && (active ? t('started {when}', { when: whenShort(time) }) : whenShort(time))];
+  const title = s.subject || s.name || t('Live conversation open');
+  return `<a class="now-session" data-row href="${esc(sessionHash(s))}">
+    <span class="now-meta">${s.project ? projectTile(s.project, 'sm') : icon('msg')}<strong>${esc(projectName(s.project) || t('No project'))}</strong>
+      <span class="watch-${kind}">${active ? icon('run', 'spin') : ''}${esc(stateWords(kind, t))}</span></span>
+    <span class="now-topic">${esc(title)}<span class="d">${esc(detail.filter(Boolean).join(' · '))}</span></span>
+  </a>`;
 }
 
 /** A run that ended, in its project's group on Today: its mark (done, failed, canceled), its task and title, when. */
@@ -2808,37 +2853,96 @@ function todayTitle(selector, { icon: name, spin = false, title, count = null, h
   draw(selector, html, html);
 }
 
-/**
- * Today: four tiles (what waits for you, what runs, what waits in the queue, what ended since yesterday), each taking
- * you to its part; Now (each run going on with its steps' track, then the queue); Since yesterday, by project, each
- * project's latest three; the next missions. Needs you, beside them, is drawDecisions'.
- */
+// The counters jump to their own list, including on a narrow screen where
+// the activity column follows the cards. Keep focus on refresh.
+function drawStats({ working, opening, waiting }, { rows, counts }, ended) {
+  const needs = needsItems();
+  const urgent = needs.filter(n => n.urgent ?? n.level === 'urgent').length;
+  const deliveries = needs.filter(n => n.kind === 'merge').length;
+  const tasks = working.filter(x => x.run).length;
+  const chats = working.length - tasks;
+  const permissions = waiting.filter(x => x.kind === 'permission').length;
+  const login = waiting.some(x => x.kind === 'login');
+  const heldTasks = waiting.filter(x => x.run).length;
+  const heldChats = waiting.length - heldTasks;
+  const paused = waiting.filter(x => x.kind === 'paused').length;
+  const showSources = !permissions && !login && !paused;
+  const failed = ended.filter(x => x.status === 'failed').length;
+  const stat = (key, n, name, label, notes, target) => {
+    const note = notes.filter(Boolean).join(' · ');
+    const highlight = key === 'queue' && counts.decision ? ' has-decisions' : '';
+    return `<button type="button" class="stat ${key}${highlight}${n ? '' : ' zero'}" data-jump="${target}" aria-controls="${target}">
+      <span class="stat-title">${icon(name, key === 'run' && n ? 'spin' : '')}${esc(label)}</span>
+      <b>${n}</b>${note ? `<span class="stat-note">${esc(note)}</span>` : ''}
+    </button>`;
+  };
+  const stats = [
+    stat('you', needs.length, 'flag', t('Needs you'), [
+      urgent && t('{count} urgent', { count: urgent }), deliveries && t('{count} {count:delivery|deliveries}', { count: deliveries }),
+    ], 'today-you'),
+    stat('run', working.length, 'run', t('Active now'), [
+      tasks && t('{count} {count:task|tasks}', { count: tasks }), chats && t('{count} {count:conversation|conversations}', { count: chats }),
+      opening.length && t('{count} preparing', { count: opening.length }),
+    ], 'today-now-part'),
+    stat('queue', rows.length, 'clock', t('In the queue'), [
+      rows.length && t('{count} ready', { count: counts.ready }), counts.decision && t('{count} awaiting your decision', { count: counts.decision }),
+      counts.blocked && t('{count} blocked', { count: counts.blocked }),
+    ], rows.length ? 'today-queued' : 'today-now-part'),
+    stat('wait', waiting.length, 'pause', t('On hold'), [
+      permissions && (permissions === 1 ? t('1 permission') : t('{count} permissions', { count: permissions })),
+      login && t('Sign in'), paused && t('{count} paused turns', { count: paused }),
+      showSources && heldTasks && t('{count} {count:task|tasks}', { count: heldTasks }),
+      showSources && heldChats && t('{count} {count:conversation|conversations}', { count: heldChats }),
+    ], waiting.length ? 'today-waiting' : 'today-now-part'),
+    stat('ok', ended.length, 'hoje', t('Since yesterday'), [
+      failed ? t('{count} {count:failure|failures}', { count: failed }) : t('Last 24 hours'),
+    ], 'today-done-part'),
+  ].join('');
+  const index = [...$('#today-stats').children].indexOf(document.activeElement);
+  if (draw('#today-stats', stats, stats) && index >= 0) $('#today-stats').children[index]?.focus({ preventScroll: true });
+  draw('#needs-count', String(needs.length), needs.length ? String(needs.length) : '');
+}
+
+/** Today: Needs you beside current work, the queue, waiting turns and recent results. */
 function drawToday() {
   if (!state) return;
   const day = new Date(Date.now() + skew).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
   draw('#today-date', day, esc(day.charAt(0).toLocaleUpperCase(locale()) + day.slice(1)));
   const mine = r => !archived(r.project);
   const empty = text => `<p class="panel empty">${esc(text)}</p>`;
-  // Now shows live conversations alongside crew work. Only working turns count as active.
-  const { runs: running, sessions, active } = activityNow();
-  const queued = online ? (state.queue ?? []).filter(mine) : [];
-  todayTitle('#today-now-title', { icon: 'run', spin: active > 0, title: t('Now'), href: '#operations', more: t('In progress') });
-  const live = sessions.sort((x, y) => Number(sessionKind(y) === 'active') - Number(sessionKind(x) === 'active')).map(x => {
-    const kind = sessionKind(x);
-    const label = stateWords(kind, t);
-    return `<a class="row now-session" data-row href="${esc(sessionHash(x))}">
-      <span class="lead">${x.project ? projectTile(x.project, 'sm') : icon('msg')}</span>
-      <span class="main"><span class="t">${esc([x.project && projectName(x.project), x.subject || x.name].filter(Boolean).join(' · '))}</span>
-      <span class="d"><span class="watch-${kind}">${esc(label)}</span> · ${esc(TOOL_LABELS[x.tool] ?? x.tool)}</span></span></a>`;
-  });
-  const now = [...running.map(nowCardHtml), ...live];
-  if (queued.length) now.push(`<div id="today-queued">${queued.slice(0, TODAY_ROWS).map(queueRowHtml).join('')}</div>`);
-  const moreQueued = queued.length > TODAY_ROWS ? `<a class="more-row" href="#operations">${esc(t('and {count} more', { count: queued.length - TODAY_ROWS }))}</a>` : '';
-  const nowHtml = now.length ? `<div class="panel flush">${now.join('')}${moreQueued}</div>` : empty(t('Nothing running nor in the queue.'));
-  draw('#today-now', nowHtml, nowHtml);
+  if (!online) {
+    const message = t('No connection to Chiefmate. Trying again…');
+    draw('#today-stats', message, `<p class="stats-offline" role="status">${esc(message)}</p>`);
+    draw('#today-now', message, empty(message));
+    draw('#needs-count', '', '');
+    return;
+  }
+  const { runs, sessions } = activityNow();
+  const turns = turnGroups(runs, sessions);
+  const { working, opening, waiting } = turns;
+  const queue = queueOverview(queueOrder().filter(mine), decisionsNow(), ownerDecides, otherQueueWait);
+  const { rows } = queue;
+  todayTitle('#today-now-title', { icon: 'run', spin: !!working.length, title: t('Now'), href: '#operations', more: t('In progress') });
+  const groupHtml = (id, title, count, html) => `<div id="${id}" class="now-group" tabindex="-1" role="group" aria-label="${esc(title)}">
+    <h3>${esc(title)} <span>${count}</span><button type="button" class="to-stats" data-jump="today-stats" aria-controls="today-stats">↑ ${esc(t('Back to top'))}</button></h3>${html}</div>`;
+  const current = [...working, ...opening].map(turnHtml).join('');
+  const queued = rows.slice(0, TODAY_ROWS).map(queueRowHtml).join('');
+  const more = rows.length > TODAY_ROWS ? `<details class="fold" data-keep-open="today-queue">
+    <summary>${esc(t('and {count} more', { count: rows.length - TODAY_ROWS }))}</summary>
+    ${rows.slice(TODAY_ROWS).map(queueRowHtml).join('')}</details>` : '';
+  const now = current + (queued ? groupHtml('today-queued', t('Queue'), rows.length, queued + more) : '')
+    + (waiting.length ? groupHtml('today-waiting', t('On hold'), waiting.length, waiting.map(turnHtml).join('')) : '');
+  const nowHtml = now ? `<div class="panel flush">${now}</div>` : empty(t('Nothing running nor in the queue.'));
+  const focused = $('#today-now').contains(document.activeElement) && document.activeElement;
+  if (draw('#today-now', nowHtml, nowHtml) && focused) {
+    const next = [...document.querySelectorAll('#today-now a, #today-now summary, #today-now button')].find(a =>
+      a.tagName === focused.tagName && a.href === focused.href && a.dataset.prerequisite === focused.dataset.prerequisite
+        && (a.href || a.closest('.now-group')?.id === focused.closest('.now-group')?.id));
+    (next ?? document.getElementById(focused.id))?.focus({ preventScroll: true });
+  }
   // Since yesterday: what ended in the last day, by project (in the settings' order), each project's latest three.
   const since = Date.now() + skew - 86_400_000;
-  const ended = (online ? state.history ?? [] : []).filter(r => mine(r) && r.ended && Date.parse(r.ended) >= since).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended));
+  const ended = (state.history ?? []).filter(r => mine(r) && r.ended && Date.parse(r.ended) >= since).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended));
   todayTitle('#today-done-title', { icon: 'clock', title: t('Since yesterday'), count: ended.length, href: '#log', more: t('History') });
   const order = (state.projects ?? []).map(p => p.id);
   const groups = [...new Set(ended.map(r => r.project))].sort((a, b) => (order.indexOf(a) + 1 || 1e3) - (order.indexOf(b) + 1 || 1e3));
@@ -2858,19 +2962,7 @@ function drawToday() {
   const mission = m => `<a class="row" data-row href="#missions"${projectStyle(m.project)}><span class="lead">${icon('rep')}</span><span class="main"><span class="t">${esc(m.name)}</span><span class="d">${m.project ? `${projectTile(m.project, 'sm')} ${esc(projectName(m.project))}` : ''}${m.schedule ? esc(`${m.project ? ', ' : ''}${String(m.schedule).toLocaleLowerCase(locale())}`) : ''}</span></span><span class="w">${esc(whenShort(m.next))}</span></a>`;
   const missionsHtml = missions.length ? `<div class="panel flush rows">${missions.slice(0, 5).map(mission).join('')}</div>` : '';
   draw('#today-missions', missionsHtml, missionsHtml);
-  // The four tiles: what waits for you, what runs now, what waits in the queue, what ended since yesterday; each one
-  // takes you to its part.
-  const yours = needsItems().length;
-  const short = { run: t('{count:active agent|active agents}', { count: active }), queue: t('In the queue'), ok: t('Since yesterday') };
-  const tile = (kind, n, label, to, hot = false) => `<button type="button" title="${esc(label)}" class="stat ${kind}${hot ? ' hot' : ''}${n ? '' : ' zero'}" data-jump="${to}"><b>${n}</b><span>${icon({ you: 'flag', run: 'run', queue: 'clock', ok: 'clock' }[kind], kind === 'run' && n ? 'spin' : '')}${esc(phoneQuery.matches && short[kind] || label)}</span></button>`;
-  const stats = [
-    tile('you', yours, t('your turn'), 'today-you', yours > 0),
-    tile('run', active, t('{count:active agent|active agents}', { count: active }), 'today-now-part'),
-    tile('queue', queued.length, t('{count:task|tasks} in the queue', { count: queued.length }), queued.length ? 'today-queued' : 'today-now-part'),
-    tile('ok', ended.length, t('ended since yesterday'), 'today-done-part'),
-  ].join('');
-  draw('#today-stats', stats, stats);
-  draw('#needs-count', String(yours), yours ? String(yours) : '');
+  drawStats(turns, queue, ended);
 }
 
 function drawStatusbar() {
@@ -4306,11 +4398,11 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
 const shelfLoss = () => t('What its agent had not committed yet is deleted; its commits stay.');
 
 /** When a queued run is expected to start, given what holds it (the owner, the manager, a "Do now", the focus). */
-function queueStart(r, expected) {
+function queueStart(r, expected, { includeDelivery = true } = {}) {
   const steer = state.steer?.projects.find(p => p.id === r.project)?.hold ?? null;
   if (r.hold) return r.hold.doNow ? t('after the “Do now” run') : r.hold.by === 'owner' ? t('when you release it') : t('when the manager releases it');
   if (r.waitsForCopy) return t('after the paused run of its project');
-  if (r.waitsAfter?.length) return t('After the previous delivery is resolved');
+  if (includeDelivery && r.waitsAfter?.length) return t('After the previous delivery is resolved');
   if (r.accountHold) return { signing_in: t('once the sign-in is checked'), signed_out: t('once someone signs in to it') }[r.accountHold.state] ?? t('when the manager confirms its account');
   if (steer) return { paused: t('when you resume its project'), all: t('when you resume the work'), focus: t('when the focus ends') }[steer];
   if (r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew) return `${shortDate(r.notBefore)} (${relative(r.notBefore)})`;
@@ -9918,6 +10010,7 @@ function drawOffline() {
     drawCounters();
     drawBridge();
     drawOperations();
+    if (currentView() === 'decisions') drawToday();
     $('#send').disabled = true;
     $('#interrupt').hidden = true;
   }
