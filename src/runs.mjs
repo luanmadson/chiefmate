@@ -849,7 +849,7 @@ function endPass(run) {
  * switch (account-use) or a move (account-login --move) made while the run goes on counts from the next step; the
  * settings the run started with when the file can't be read now. A step going on keeps the account and folder it
  * started with (step.account, step.configDir) until it ends. A project on the Codex account (src/accounts.mjs): its
- * crew's steps go on it (codexStep), the others (the manager's final review, the team lead's) on the manager's Claude
+ * crew and lead default to Codex. The final review and mission steps explicitly set to Claude Code use the same Claude
  * account. In a project on a Claude account, a crew step on Codex (its task's tool or its member's, stepOnCodex) goes
  * on the Codex account too, so the limits of the plan it uses hold it. With no step given, the next one to run.
  */
@@ -862,16 +862,22 @@ export function stepAccount(run, config, load = loadConfig, step = undefined) {
   }
   const account = projectAccount(latest, run.project);
   const next = step === undefined ? stepsOf(run).find(s => s.status === 'pending' || s.status === 'running') : step;
-  if (account.codex) return { account: codexStep(next) ? account : managerClaudeAccount(latest), config: latest };
-  const codex = codexStep(next) && next.agent !== LEAD && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
+  if (account.codex) return { account: codexStep(next, run) ? account : managerClaudeAccount(latest), config: latest };
+  const codex = codexStep(next, run) && next.agent !== LEAD && stepOnCodex(run, next, latest) ? codexAccount(latest) : null;
   return { account: codex ?? account, config: latest };
 }
 
 /**
- * Whether a step of a project on the Codex account runs on Codex: a crew member's or its team lead's, never the
- * manager's (its final review). In a project on another account, only a crew member's goes there (stepOnCodex).
+ * A mission step can require Claude Code for local tools that need its signed-in environment. Keep that exception
+ * specific to the step, never inferred from a member's default or from the text of a task. A paused thread keeps
+ * the tool it actually used, including one started before the exception was honored.
  */
-export const codexStep = step => !!step && step.agent !== 'manager';
+export function codexStep(step, run) {
+  if (!step || step.agent === 'manager' || step === run?.review) return false;
+  if (step.agent === LEAD) return true;
+  if ((step.status === 'running' || step.paused) && step.tool) return step.tool !== 'claude';
+  return run?.kind !== 'mission' || step.toolAsked !== 'claude';
+}
 
 /**
  * Whether a crew step goes on Codex: the tool it runs on, while it goes on or stays paused; else the one chosen for its
@@ -1659,8 +1665,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const visits = finalReview ? crewVisits(run) : null;
   // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
   const { account: given, config: latest } = stepAccount(run, config, undefined, step);
-  // On a project on the Codex account (src/accounts.mjs), a crew member's step runs on Codex, whatever its own tool or
-  // its task's.
+  // Use the same routing as the sign-in and usage checks. A mission step reserved for Claude already has its
+  // Claude account here, even when the rest of the project runs on Codex.
   const onCodexAccount = given.codex && projectAccount(latest, run.project).codex;
   const choice = onCodexAccount ? { tool: 'codex', asked: 'codex', until: null, reason: null, task: false } : stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
