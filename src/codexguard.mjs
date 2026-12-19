@@ -226,6 +226,16 @@ export function shellPauseFile(rulesFile, turn) {
   return rulesFile && /^[a-f0-9-]{36}$/.test(turn) ? rulesFile + '.' + turn + '.paused' : null;
 }
 
+// A host refusal can reject a whole PowerShell call before the first line executes.
+// Keep a result write out of the same call as a scratch deletion. Do not split or replay it.
+function mixesTestCleanup(given) {
+  const text = Array.isArray(given) ? given.join(' ') : given;
+  if (!/(?:^|[\s"'\\/=(])\.tmp[\\/]/i.test(text)) return false;
+  const actions = text.split(/[\r\n;|&{}]+/).map(s => s.trimStart());
+  return actions.some(s => /^(?:Set-Content|Add-Content|Out-File)\b|^\[(?:System\.)?IO\.File\]::(?:Write|Append)/i.test(s)) &&
+    actions.some(s => /^(?:Remove-Item|git(?:\.exe)?\s+worktree\s+remove)\b/i.test(s));
+}
+
 /** The hook itself: reads the call, says no on standard error with exit code 2, or lets it run (exit code 0). */
 export function guard(rulesFile, input, home = os.homedir(), { reads = process.env.CHIEFMATE_READS, platform = process.platform, exec, turn = process.env.CHIEFMATE_SHELL_TURN } = {}) {
   let rules = null;
@@ -239,6 +249,9 @@ export function guard(rulesFile, input, home = os.homedir(), { reads = process.e
     return { code: 2, reason: "Chiefmate's guard couldn't read this call, so it refuses it." };
   }
   const reason = guardVerdict(call, rules, home, platform);
+  if (!reason && rules.session && platform === 'win32' && mixesTestCleanup(call.tool_input.command)) {
+    return { code: 2, reason: 'Chiefmate refused this entire call before it started. Save and verify the results separately from test cleanup. No approval card was created.' };
+  }
   const pause = shellPauseFile(rulesFile, turn);
   if (pause && (existsSync(pause) || existsSync(pause + '.checking'))) {
     // No permission card or GitHub request while paused. The probe still needs the usual permissions.

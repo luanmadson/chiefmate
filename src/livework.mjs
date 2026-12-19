@@ -1,8 +1,8 @@
 // One additional live conversation, one private checkout of a local commit. The server
 // chooses every path and identifier. A subject supplied by a person is only a display label.
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { t } from './i18n.mjs';
@@ -14,6 +14,72 @@ const oid = value => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 const folder = (root, key) => path.join(root, '.live', key);
 const badCopy = () => new Error(t('The separate folder could not be verified. Your files were left in place.'));
 const fields = text => text.split('\0').filter(Boolean);
+
+// Keep a conversation's test files together across interruptions. A short name also leaves
+// room for a linked checkout on Windows. Never derive a directory from a subject or a message.
+export function testFolders(id) {
+  const key = createHash('sha256').update(id).digest('hex').slice(0, 20);
+  const home = '.tmp/test-' + key;
+  return { drafts: home + '/drafts', final: home + '/final' };
+}
+
+export function testInstructions(id) {
+  const { drafts, final } = testFolders(id);
+  return [
+    'For local tests use a new subfolder per job in ' + drafts + '/ for disposable files and test worktrees only. Keep deliverables, notes and all sources needed to reproduce them in ' + final + '/ or the requested destination.',
+    'Save and verify results first, in a separate action from cleanup. Remove only your own confirmed disposable files. Check the folder and git worktree list after removal, including after an interruption.',
+    'If cleanup is refused, stop cleanup, check what was actually saved and report any leftovers separately. Never bypass a refusal or assume there is an approval card.',
+  ].join(' ');
+}
+
+// Observe only. An incomplete removal can leave files, a Git registration, or both.
+// Do not enumerate a shared scratch folder or follow a link supplied by a project.
+export async function testRemainder(session) {
+  if (!session.work || !session.id || !session.cwd) return null;
+  const { drafts } = testFolders(session.id);
+  try {
+    let dir = session.cwd;
+    let present = true;
+    for (const part of drafts.split('/')) {
+      dir = path.join(dir, part);
+      const info = lstatSync(dir, { throwIfNoEntry: false });
+      if (!info) {
+        present = false;
+        break;
+      }
+      if (info.isSymbolicLink() || !info.isDirectory()) return 'unknown';
+    }
+    const files = present && readdirSync(dir).length > 0;
+    if (existsSync(path.join(session.cwd, '.git'))) {
+      const { stdout } = await exec('git', ['worktree', 'list', '--porcelain', '-z'], {
+        cwd: session.cwd, windowsHide: true, timeout: 4000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+      });
+      const root = path.join(realpathSync(session.cwd), drafts);
+      let linked = false;
+      for (const entry of stdout.split('\0\0')) {
+        const [first, ...flags] = fields(entry);
+        if (!first?.startsWith('worktree ')) continue;
+        const relative = path.relative(root, first.slice(9));
+        if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) continue;
+        if (flags.some(flag => /^prunable(?: |$)/.test(flag))) return 'incomplete';
+        linked = true;
+      }
+      if (linked) return 'linked';
+    }
+    return files ? 'drafts' : null;
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function testNotice(id, state) {
+  const folder = testFolders(id).drafts;
+  if (state === 'incomplete') return t('Git still lists a broken test checkout in {folder}. Check the files and the registration before cleanup.', { folder });
+  if (state === 'linked') return t('Git still lists a test checkout in {folder}. Check it before cleanup.', { folder });
+  if (state === 'drafts') return t('Test files remain in {folder}. Keep them until the results and sources are verified.', { folder });
+  if (state === 'unknown') return t('Could not verify the test folder {folder}. No automatic cleanup was attempted.', { folder });
+  return null;
+}
 
 async function git(cwd, ...args) {
   const { stdout } = await exec('git', args, {

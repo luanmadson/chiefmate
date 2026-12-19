@@ -231,6 +231,31 @@ test("a live session on Codex: its guard holds a push for the owner's card, a ye
   assert.equal(openAsks(s.id).length, 0);
 });
 
+test('work turns keep separate test paths, report leftover drafts once and preserve the final notes', async () => {
+  const { testFolders } = await import('../src/livework.mjs');
+  const a = session({ tool: 'codex', toolSession: null, work: {} });
+  const b = session({ work: {} });
+  const { drafts, final } = testFolders(a.id);
+  const directory = path.join(work, drafts);
+  const notesFile = path.join(work, final, 'notes.md');
+  mkdirSync(directory, { recursive: true });
+  mkdirSync(path.dirname(notesFile), { recursive: true });
+  writeFileSync(notesFile, 'Ready');
+  writeFileSync(path.join(directory, 'first.log'), 'temporary');
+  await Promise.all([turn(a.id, 'Check one'), turn(b.id, 'Check two')]);
+  assert.ok(turnsOf(a.id)[0].prompt.includes(drafts));
+  assert.ok(turnsOf(b.id)[0].prompt.includes(testFolders(b.id).drafts));
+  assert.ok(!turnsOf(b.id)[0].prompt.includes(drafts));
+  assert.equal(notes(a.id).filter(n => n.includes(drafts)).length, 1);
+  assert.ok(!notes(b.id).some(n => n.includes(drafts)));
+  await turn(a.id, 'Continue');
+  assert.equal(notes(a.id).filter(n => n.includes(drafts)).length, 1);
+  rmSync(path.join(directory, 'first.log'));
+  await turn(a.id, 'Check again');
+  assert.equal(sessions.readSession(a.id).testFiles, undefined);
+  assert.equal(readFileSync(notesFile, 'utf8'), 'Ready');
+});
+
 test('a live Codex turn reports Git write denials even if a following command succeeds', () => {
   const result = (command, output, code = 0) => sessions.codexItem({
     type: 'item.completed', item: { type: 'command_execution', command, aggregated_output: output, exit_code: code },

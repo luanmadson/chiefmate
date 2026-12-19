@@ -49,6 +49,7 @@ import { memoryChangeWords } from './memory.mjs';
 import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, releaseWorkTree, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
+import { testInstructions, testNotice, testRemainder } from './livework.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
 const held = () => updating() || stopping();
@@ -1125,6 +1126,8 @@ export function deliverSession(id) {
   const changes = projectChanges(config, session, turn);
   // News goes in the turn's own text: a resumed conversation reads nothing newer than its first instructions (see turnChanges).
   const withNews = (...news) => {
+    // Send the same test paths on resume, including conversations opened before an update.
+    if (session.work && !session.charge) news.unshift(testInstructions(id));
     // Resumed tools may retain the instructions from before the presentation was changed.
     const lead = assistantView(config) ? [assistantVoice, ...news] : news;
     return lead.some(Boolean) ? `${lead.filter(Boolean).join('\n\n')}\n\n## This turn\n\n${prompt}` : prompt;
@@ -1169,7 +1172,10 @@ export function deliverSession(id) {
   } catch (error) {
     promise = Promise.resolve({ ok: false, error: error.message });
   }
-  promise.then(r => finishTurn(id, turn, r)).catch(error => finishTurn(id, turn, { ok: false, error: error.message }));
+  promise.catch(error => ({ ok: false, error: error.message })).then(async result => {
+    if (session.work && !session.charge) turn.testFiles = await testRemainder(session);
+    finishTurn(id, turn, result);
+  }).catch(error => console.error('Session finish:', error.message));
   return true;
 }
 
@@ -1323,6 +1329,12 @@ function finishTurn(id, turn, r) {
   }
   // What Claude Code refused for lack of permission: those not asked yet as the turn went on (askPermissions).
   const refused = r.denials ?? [];
+  if (turn.testFiles !== undefined && turn.testFiles !== (session.testFiles ?? null)) {
+    const message = testNotice(id, turn.testFiles);
+    if (message) note(id, message, { notice: true });
+    if (turn.testFiles) session.testFiles = turn.testFiles;
+    else delete session.testFiles;
+  }
   if (session.charge && refused.length) note(id, t('The agent in charge tried to change something, which it never does: what is to be done goes to the manager as a request.'));
   addPermissions(id, session, refused);
   saveSession(session);

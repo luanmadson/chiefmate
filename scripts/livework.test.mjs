@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -71,6 +71,41 @@ async function settled(id) {
 after(async () => {
   await sleep(400);
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+});
+
+test('a partial test checkout removal is reported only to its own conversation, even after the folder is gone', async () => {
+  const cwd = path.join(root, 'scratch verification');
+  init(cwd);
+  const a = { id: 'first', cwd, work: {} };
+  const b = { id: 'second', cwd, work: {} };
+  const { drafts, final } = trees.testFolders(a.id);
+  assert.notEqual(drafts, trees.testFolders(b.id).drafts);
+  assert.ok(trees.testInstructions(a.id).includes(drafts));
+  assert.match(trees.testInstructions(a.id), /Save and verify results first/);
+  const dest = path.join(cwd, final);
+  mkdirSync(dest, { recursive: true });
+  writeFileSync(path.join(dest, 'result.pdf'), 'keep');
+  assert.equal(await trees.testRemainder(a), null);
+  const tmp = path.join(cwd, drafts);
+  mkdirSync(tmp);
+  writeFileSync(path.join(tmp, 'log'), 'draft');
+  assert.equal(await trees.testRemainder(a), 'drafts');
+  const copy = path.join(tmp, 'checkout');
+  git(cwd, 'worktree', 'add', '-q', '--detach', path.join(tmp, 'active'), 'HEAD');
+  git(cwd, 'worktree', 'add', '-q', '--detach', copy, 'HEAD');
+  assert.equal(await trees.testRemainder(a), 'linked');
+  rmSync(path.join(copy, '.git'));
+  assert.equal(await trees.testRemainder(a), 'incomplete');
+  assert.match(trees.testNotice(a.id, 'incomplete'), /broken test checkout/);
+  assert.ok(existsSync(path.join(copy, 'shared file.txt')));
+  assert.equal(await trees.testRemainder(b), null);
+  rmSync(tmp, { recursive: true });
+  assert.equal(await trees.testRemainder(a), 'incomplete');
+  git(cwd, 'worktree', 'prune', '--expire', 'now');
+  assert.equal(await trees.testRemainder(a), null);
+  symlinkSync(dest, tmp, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(await trees.testRemainder(a), 'unknown');
+  assert.equal(readFileSync(path.join(dest, 'result.pdf'), 'utf8'), 'keep');
 });
 
 test('uncommitted edits and ignored files stay private, invalid projects and paths fail closed', async () => {

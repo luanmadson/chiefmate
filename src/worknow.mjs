@@ -217,7 +217,7 @@ function workRules(config, project) {
       : []),
     ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    `When an action is refused, say in a line what it was for and end your turn: Chiefmate shows ${owner} a card with it and tells you when they allow it.`,
+    `When an action is refused, say what it was for. Wait for ${owner} only when Chiefmate offers an approval card. A refusal by the execution environment has no such card. Do not bypass it.`,
   ];
 }
 
