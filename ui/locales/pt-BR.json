@@ -1409,6 +1409,7 @@
   "The agent asks to: {what}": "O agente pede para: {what}",
   "Refused, and no permission given in the app releases it: {what}. Claude Code protects some folders (such as .claude and .git), and Chiefmate keeps some files and tools out of every session, whatever is allowed.": "Recusado, e nenhuma permissão dada no app o libera: {what}. O Claude Code protege algumas pastas (como .claude e .git), e o Chiefmate deixa alguns arquivos e ferramentas fora de toda sessão, seja qual for a permissão.",
   "Failed: {command} ({output})": "Falhou: {command} ({output})",
+  "Windows blocked PowerShell before this command started. Check earlier results before continuing. If the block persists, check Windows security notifications.": "O Windows bloqueou o PowerShell antes de iniciar este comando. Confira os resultados anteriores antes de continuar. Se o bloqueio persistir, consulte os avisos de segurança do Windows.",
   "Git could not write to this repository. Check which changes were saved before continuing. A separate working copy can help.": "O Git não conseguiu gravar neste repositório. Confira quais alterações foram salvas antes de continuar. Uma cópia separada pode ajudar.",
   "Deleted {file}": "Apagou {file}",
   "Edited files": "Editou arquivos",
