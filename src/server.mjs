@@ -43,6 +43,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { activeManagerTurn, activePrTurn, managerBoxAnswer } from './managercodex.mjs';
 import { managerPrStatus } from './managerprs.mjs';
+import { activeReader } from './missionreader.mjs';
 import { changeManagerRecord, reviewRecord } from './managerrecords.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
@@ -1271,6 +1272,19 @@ export function startServer() {
       // An image is a raw body of up to 10 MB, past readBody's cap for JSON: read on its own, with the same checks.
       if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
       if (url.pathname === '/api/returns/upload') return await uploadReturn(req, res, url, remote);
+      if (url.pathname === '/api/mission/reader') {
+        const reader = activeReader(req.headers['x-chiefmate-reader-turn']);
+        if (remote || !reader) return reply(res, 403, { error: 'request refused' });
+        try {
+          const raw = await readRaw(req, 12_100_000);
+          if (!raw) return reply(res, 413, { error: 'request too large' });
+          const result = await reader.call(JSON.parse(raw.toString('utf8')));
+          return reply(res, 200, result);
+        } catch {
+          // A feed URL, a local path or part of the input can be in an exception.
+          return reply(res, 400, { error: 'Mission operation unavailable. Check its status before retrying.' });
+        }
+      }
       let body = await readBody(req, url.pathname === '/api/open-pr' ? 800_000 : 200_000);
       // The status lookup also accepts the local owner's key. A manager uses a dedicated read grant.
       if (url.pathname === '/api/manager/pr-status') {
