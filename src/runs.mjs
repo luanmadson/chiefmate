@@ -30,6 +30,7 @@ import {
   leadReviewStep, markReview, MAX_ROUNDS, memberLines, openInbox, readMemory, reviewedBy, saveMemory, SCRATCH_NOT_WORK, settleDelegation, takeAnswers, takeMemory,
 } from './leads.mjs';
 import { prAsk } from './messagebox.mjs';
+import { openReader, readerSettings } from './missionreader.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { refreshProcesses, startedSince, stopLeftovers, SUPPORTED as PROCESSES_READABLE } from './machine.mjs';
@@ -1759,9 +1760,19 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // A tool chosen for the task but not signed in here: the step runs on Claude Code (the member's own tool asks for the sign-in).
   // A step paused for an update (or cut off in its kept session) resumes on the tool it ran on.
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
-  const unsigned = !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
+  const reader = readerSettings(latest, run, step, index);
+  const unsigned = !reader && !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
   const codexReview = finalReview && tool === 'codex';
+  if (reader && (tool !== 'codex' || !given.codex || given.codex.standby || !toolAvailable(latest, 'codex'))) {
+    throw new Error(t('The mission reader requires an active Codex account. Check the settings and resume.'));
+  }
+  if (reader && !step.paused) {
+    delete step.readerDone;
+    delete step.readerFeed;
+    delete step.readerPdf;
+    delete step.readerCalls;
+  }
   if (codexReview && (step !== run.review || step.agent !== 'manager' || !given.codex || given.codex.standby || !toolAvailable(latest, 'codex'))) {
     throw new Error(t('Codex is unavailable for the final review. Check the project settings and the Codex account, then resume.'));
   }
@@ -1989,6 +2000,22 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
       }
     },
   };
+  function readerTurn(options, spec) {
+    const access = openReader({
+      run, step, index, config: latest, account, model, effort, spec,
+      valid: () => liveOf(run.id) === l && !l.cancelRequest && !l.pauseRequest && step.status === 'running' && run.steps[index] === step,
+      hasRoom: () => !checkLimits(run, latest, step),
+    });
+    try {
+      const child = runTool('codex', {
+        ...options, env: { ...options.env, ...access.env }, hideEnv: spec.feed_env,
+      });
+      return { ...child, promise: child.promise.finally(access.close) };
+    } catch (error) {
+      access.close();
+      throw error;
+    }
+  }
   let turn = prompt;
   let spentMs = paused?.spentMs ?? 0;
   const total = paused?.total ?? { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, turns: 0, durationMs: 0, subagents: 0 };
@@ -2055,6 +2082,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // Claude Code's process stays alive between turns: a message reaches the agent with its browser and its commands in
     // the background still running (liveTurn).
     const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) })
+      : reader ? readerTurn({ ...common, prompt: turn, session, spentMs }, reader)
       : codexReview ? runReviewTurn(run, { ...common, prompt: turn, session, spentMs })
         : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume || continuing) {
@@ -2206,6 +2234,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // The final summary at the top of the report is kept apart (step.outcome): the app shows it first, the rest folded.
   const reportLang = finalReview || step.final ? project.language || config.language || 'en' : config.language || 'en';
   const { outcome, rest } = parseOutcome(said, [reportLang, config.language]);
+  if (reader && r.ok && !waitUntil && reader.required.some(name => !step.readerDone?.includes(name))) {
+    r.ok = false;
+    r.error = t('The mission did not confirm all required reader operations. Check the results and resume.');
+  }
   if (codexReview && r.ok && !waitUntil && verdictIn(rest)?.by !== 'manager') {
     r.ok = false;
     r.error = t('Codex finished without a manager verdict. Resume to repeat the review.');
@@ -2247,16 +2279,16 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const committed = await commitPending(dir, message, { concludeMerge: step.status === 'done' }).catch(async e => {
       blocked = await quarantinedBy(e, dir, { cleared }).catch(() => null);
       if (!blocked) step.error = `${step.error ?? ''} Commit: ${e.message}`.trim();
-      if (codexReview && !blocked && !waitUntil) step.status = 'failed';
+      if ((reader || codexReview) && !blocked && !waitUntil) step.status = 'failed';
     });
     if (committed) await noteAuto(step, dir);
     if (blocked && !waitUntil) return quarantined(blocked);
     // In the middle of a merge, a rebase or a cherry-pick, or with files in conflict: nothing was committed (the commit
     // would conclude it, conflict markers and all), and the run keeps the copy as it is until it resumes (holdsCopy).
     const unfinished = await keepHalfway(run, dir, waitUntil ? step : null, text => logAction(l, { type: 'action', text }));
-    if (codexReview && step.status === 'done' && (unfinished || (await pendingChanges(dir)).length)) {
+    if ((reader || codexReview) && step.status === 'done' && (unfinished || (await pendingChanges(dir)).length)) {
       step.status = 'failed';
-      step.error = t('The review left changes outside the commit. Check the working copy and resume.');
+      step.error = reader ? t('The mission left uncommitted changes. Check the working copy and resume.') : t('The review left changes outside the commit. Check the working copy and resume.');
     }
   }
   // The pages the browser saved go with the step; one cut by the account's limit keeps them for its session.
@@ -2915,6 +2947,9 @@ export async function execute(run, { front = false } = {}) {
       // the run: nothing is delivered as done (the steps after it keep their place).
       const stop = !l.cancelRequest && stopAfterStep(step, { name: t(agents[step.agent]?.name ?? step.agent), finalReview });
       if (stop) throw new Error(stop);
+      if (!l.cancelRequest && step.status === 'failed' && config.missions?.[run.mission]?.steps?.[index]?.codex_reader) {
+        throw new Error(step.error || t('The mission did not confirm all required reader operations. Check the results and resume.'));
+      }
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     // The steps are over: the files they left in .tmp/ are kept in the run's own folder first.

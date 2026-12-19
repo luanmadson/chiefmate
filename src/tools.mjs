@@ -870,13 +870,17 @@ export async function guardWorks(rulesFile, env = process.env, { summary = false
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, windows = codexWindowsSandbox() }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
   const common = [
     // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
     ...images.flatMap(file => ['-i', file]),
     '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
+    ...(reader ? [
+      ...(ephemeral ? ['--ephemeral'] : []),
+      ...['shell_tool', 'apps', 'plugins', 'browser_use', 'multi_agent_v2', 'view_image', 'image_generation', 'goals'].flatMap(f => ['-c', 'features.' + f + '=false']),
+    ] : []),
     ...(windows ? ['-c', windows === 'elevated' ? 'windows.sandbox="elevated"' : 'windows.sandbox="unelevated"'] : []),
     ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: windows && !push && !readOnly ? 150 : 30 }] }])}`] : []),
     // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway
@@ -1089,9 +1093,12 @@ export function runTool(tool, options) {
   const servers = tool === 'codex' ? options.codexServers ?? null : null;
   const args = tool === 'codex'
     ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows,
-        manager: !!options.manager, review: !!options.review, images: options.images, instructions: options.instructions })
+        manager: !!options.manager, review: !!options.review, reader: !!options.reader, ephemeral: !!options.ephemeral, images: options.images, instructions: options.instructions })
     : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment({ ...env, ...(servers?.env ?? {}) }) : environment({ ...GROK_NO_COMPAT, ...env });
+  if (options.hideEnv) {
+    for (const key of Object.keys(childEnv)) if (key.toUpperCase() === options.hideEnv) delete childEnv[key];
+  }
   let program;
   try {
     program = spawnable(tool);
