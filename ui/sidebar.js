@@ -1,4 +1,4 @@
-// The desktop sidebar reads the same state as the rest of the app. A project can be
+// The desktop sidebar and activity sheets share one reading of the app state. A project can be
 // running, waiting for the owner and blocked on an earlier delivery at the same time.
 import { sectionBlocks } from './tabs.js';
 import { icon } from './marks.js';
@@ -10,7 +10,7 @@ export function sidebarProjects(state) {
   return sectionBlocks(ordered, { within: 'setting' });
 }
 
-function sessionKind(s) {
+export function sessionKind(s) {
   if (s.status === 'login' || s.phase === 'login') return 'login';
   if (s.status === 'starting') return 'opening';
   if (s.mode !== 'app') return 'window';
@@ -102,7 +102,7 @@ function save(value) {
   try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* Keep it in memory for this visit. */ }
 }
 
-function stateWords(kind, t) {
+export function stateWords(kind, t) {
   switch (kind) {
     case 'active': return t('Working');
     case 'owner': return t('Waiting for you');
@@ -127,7 +127,7 @@ function resultWords(kind, t) {
   }
 }
 
-function shortActivity(p, { counts: c, queue, held }, t) {
+export function shortActivity(p, { counts: c, queue, held }, t) {
   const action = (c.permission ?? 0) + (c.login ?? 0);
   const readings = [
     c.active && ['active', t('{count} active', { count: c.active })],
@@ -141,6 +141,18 @@ function shortActivity(p, { counts: c, queue, held }, t) {
     p.hold && !queue.length && ['other', t('Paused')],
   ].filter(Boolean);
   return readings;
+}
+
+// Count turns doing work, not all open windows, sessions or jobs waiting in the queue.
+export function activeCount(runs, sessions) {
+  return runs.filter(r => runKind(r) === 'active').length
+    + sessions.filter(s => s.status !== 'ended' && sessionKind(s) === 'active').length;
+}
+
+export function activityTitle(activity, t) {
+  const tasks = activity.runs.filter(r => r.kind === 'active').map(r => r.run.title);
+  const live = activity.sessions.filter(r => r.kind === 'active').map(r => sessionTitle(r.session, t));
+  return tasks.concat(live).join(' · ');
 }
 
 const sessionTitle = (s, t) => s.subject || s.name || t('Live conversation open');
@@ -167,7 +179,7 @@ function detailHtml(p, a, news, state, ui) {
       join([r.step && r.steps?.length && t('Step {n} of {total}', { n: r.step, total: r.steps.length }),
         r.doing || r.actions?.at(-1)?.text, r.started && t('started {when}', { when: shortDate(r.started) })]));
   });
-  const turns = a.sessions.map(({ session: s, kind }) => {
+  const turns = [...a.sessions].sort((x, y) => Number(y.kind === 'active') - Number(x.kind === 'active')).map(({ session: s, kind }) => {
     const agent = s.consulting?.name ?? s.memberName;
     const since = s.turn?.last?.at ?? s.turn?.since ?? s.lastTurn?.at ?? s.started;
     return row(sessionHash(s), kind, join([stateWords(kind, t), agent && t(agent), toolName(s.tool)]), sessionTitle(s, t),
@@ -193,6 +205,29 @@ export class Sidebar {
     this.ui = ui;
     this.list = document.getElementById('nav-projects');
     this.panel = document.getElementById('sidebar-detail');
+    this.sheet = document.getElementById('project-activity');
+    if (this.sheet) {
+      document.addEventListener('click', event => {
+        const button = event.target.closest('[data-activity]');
+        if (!button || !this.data) return;
+        this.hide();
+        this.sheet.dataset.project = button.dataset.activity;
+        this.renderSheet();
+        this.sheet.showModal();
+        this.sheet.scrollTop = 0;
+      });
+      this.sheet.addEventListener('click', event => {
+        const target = event.target.closest('a, button');
+        if (!target) return;
+        if (target.hasAttribute('data-watch-read')) {
+          const changes = target.closest('.activity-group').querySelectorAll('[data-update]');
+          this.mark(new Set([...changes].map(link => link.dataset.update)));
+          return;
+        }
+        this.sheet.close();
+        if (target.dataset.update) this.mark(new Set([target.dataset.update]));
+      });
+    }
     this.desktop = matchMedia('(min-width: 901px)');
     this.snapshot = load();
     this.rows = new Map();
@@ -201,6 +236,7 @@ export class Sidebar {
       if (event.key !== KEY) return;
       this.snapshot = load();
       this.paint();
+      this.ui.changed?.();
     });
     const rowOf = node => node?.closest?.('[data-watch]');
     const hideLater = () => {
@@ -261,7 +297,8 @@ export class Sidebar {
       this.hide();
       // Opening the exact report or conversation elsewhere counts too. Hovering
       // over the project or opening its overview leaves the updates intact.
-      if (!this.desktop.matches || !this.snapshot?.pending.length || !this.data) return;
+      if (this.sheet?.open) this.sheet.close();
+      if (!this.snapshot?.pending.length || !this.data) return;
       const opened = this.snapshot.pending.filter(e => location.hash ===
         (e.type === 'session' ? this.ui.sessionHash(e) : runUrl(e.id)));
       if (opened.length) this.mark(new Set(opened.map(eventKey)));
@@ -329,8 +366,38 @@ export class Sidebar {
     this.snapshot = readUpdates(this.snapshot, keys);
     save(this.snapshot);
     this.paint();
+    this.ui.changed?.();
   }
 
+  news(id) {
+    return (this.snapshot?.pending ?? []).filter(e => !id || e.project === id);
+  }
+
+  renderSheet() {
+    const { data, sheet, ui } = this;
+    const { t, esc } = ui;
+    const id = sheet.dataset.project;
+    const groups = [];
+    for (const p of sidebarProjects(data).flatMap(block => block.projects)) {
+      if (id && id !== p.id) continue;
+      const news = this.news(p.id);
+      const activity = projectActivity(data, p);
+      if (!id && !news.length && !activity.runs.length && !activity.sessions.length && !activity.queue.length) continue;
+      const rank = news.length || p.needs.urgent ? 0 : activity.counts.active ? 1 : 2;
+      groups.push({ rank, html: `<section class="activity-group">${detailHtml(p, activity, news, data, ui)}</section>` });
+    }
+    const html = groups.sort((a, b) => a.rank - b.rank).map(x => x.html).join('')
+      || `<p>${esc(t('Nothing active or waiting.'))}</p>`;
+    const body = document.getElementById('activity-body');
+    if (this.sheetKey === html) return;
+    this.sheetKey = html;
+    const focused = body.contains(document.activeElement) && document.activeElement.getAttribute('href');
+    body.innerHTML = html;
+    if (focused) [...body.querySelectorAll('a')].find(a => a.getAttribute('href') === focused)?.focus({ preventScroll: true });
+  }
+
+  // The update record belongs to the browser, including narrow layouts that
+  // have no sidebar. Only its presentation depends on the window width.
   draw(data, current) {
     this.data = data;
     this.current = current;
@@ -339,6 +406,9 @@ export class Sidebar {
       this.list.replaceChildren();
       this.structure = null;
       this.rows.clear();
+    }
+    if (!data) {
+      if (this.sheet?.open) this.sheet.close();
       return;
     }
     if (this.last !== data) {
@@ -356,6 +426,7 @@ export class Sidebar {
 
   paint() {
     const { data: s, list, ui } = this;
+    if (s && this.sheet?.open) this.renderSheet();
     if (!s || !this.desktop.matches) return;
     const { esc, t, projectTile, projectHash } = ui;
     const blocks = sidebarProjects(s);
@@ -379,7 +450,7 @@ export class Sidebar {
       const button = row.querySelector('button');
       const status = row.querySelector('.watch-status');
       const a = projectActivity(s, p);
-      const news = this.snapshot?.pending.filter(e => e.project === p.id) ?? [];
+      const news = this.news(p.id);
       Object.assign(item, { p, activity: a, news });
       const words = shortActivity(p, a, t);
       // Keep both kinds of turn in sight even when a queue or a hold is present too.
