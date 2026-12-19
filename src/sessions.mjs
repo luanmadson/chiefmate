@@ -24,6 +24,7 @@ import { describeAction, environment, runClaude } from './claude.mjs';
 import { allowedIn, checkBeforeStating, commandParts, commandWords, GH_API_WRITES, GH_READS, GH_WRITES, ruleCovers } from './ghrules.mjs';
 import { askedRule, deniedPaths } from './codexguard.mjs';
 import { fileRule } from './needs.mjs';
+import { assistantView, assistantVoice, conversationLabel } from './assistant.mjs';
 import { loadConfig } from './config.mjs';
 import { cancelConsults, consultable, consultAddress, consulting, consultNewsText } from './consult.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -506,7 +507,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // In a window, the first message always goes: it carries the manager's line (in the app, it goes with the owner's first message).
     firstMessage: prompt.blocksGiven || (mode === 'window' && !profile.charge),
     origin, created: now(), status: 'starting', requests: [], mode, ...(account ? { account: account.id } : {}), ...(profile.charge ? { charge: true, member: profile.member } : {}),
-    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
+    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { ...(work.subject ? { subject: work.subject } : {}), copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
@@ -1099,7 +1100,11 @@ export function deliverSession(id) {
   }
   const changes = projectChanges(config, session, turn);
   // News goes in the turn's own text: a resumed conversation reads nothing newer than its first instructions (see turnChanges).
-  const withNews = (...lead) => (lead.some(Boolean) ? `${lead.filter(Boolean).join('\n\n')}\n\n## This turn\n\n${prompt}` : prompt);
+  const withNews = (...news) => {
+    // Resumed tools may retain the instructions from before the presentation was changed.
+    const lead = assistantView(config) ? [assistantVoice, ...news] : news;
+    return lead.some(Boolean) ? `${lead.filter(Boolean).join('\n\n')}\n\n## This turn\n\n${prompt}` : prompt;
+  };
   // One call of Claude Code; when its session is not where the turn count says (see SESSION_EXISTS), once more the other way.
   const claudeTurn = (resume, retried = false) => {
     if (charge?.error) throw new Error(charge.error);
@@ -1954,6 +1959,7 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile; stale: quiet
       // for a day, the owner's next message starts a new conversation (src/worknow.mjs).
       ...(s.work ? { work: true, member: s.member ?? null, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
+      ...conversationLabel(config, s),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,
@@ -1991,7 +1997,7 @@ export function sessionView(id, from = null, config = loadConfig()) {
     // the crew is a convenience: the conversation shows without it
   }
   return {
-    session: { ...session, cwd: record.cwd, model: record.model, blocks: record.blocks ?? [] },
+    session: { ...session, ...conversationLabel(config, record), cwd: record.cwd, model: record.model, blocks: record.blocks ?? [] },
     crew,
     queue: record.queue ?? [],
     requests: (record.requests ?? []).filter(r => r.status === 'open'),

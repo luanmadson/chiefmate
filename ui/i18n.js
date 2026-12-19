@@ -1,8 +1,12 @@
 // The app's translations. English is the source; ui/locales/<language>.json holds the other languages.
+import { assistantLabels } from './assistant.js';
+
+let labels = null;
 let dictionary = {};
 let current = 'en';
 
-export async function setLanguage(code) {
+export async function setLanguage(code, assistant = false) {
+  labels = null;
   current = code || 'en';
   dictionary = {};
   if (!current.startsWith('en')) {
@@ -12,6 +16,7 @@ export async function setLanguage(code) {
       dictionary = {};
     }
   }
+  labels = assistant ? assistantLabels(t) : null;
   document.documentElement.lang = current;
 }
 
@@ -36,7 +41,7 @@ export function fill(template, values = {}) {
 
 /** t('Send'), or with values: t('On duty: {title}', { title }); a count picks its word as fill says. */
 export function t(text, values = {}) {
-  return fill(dictionary[text] ?? text, values);
+  return fill(labels?.get(text) ?? dictionary[text] ?? text, values);
 }
 
 /**

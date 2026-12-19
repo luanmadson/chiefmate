@@ -1,6 +1,7 @@
 // The settings (config/chiefmate.json, created from config/example.json on the first run) and the crew (agents/*.md).
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { assistantView, assistantVoice, customLabel, functionLabel, reviewLabel } from './assistant.mjs';
 import { DATA, languageName, now, readJson, ROOT, writeJson } from './util.mjs';
 
 export const CONFIG_FILE = path.join(ROOT, 'config', 'chiefmate.json');
@@ -283,8 +284,13 @@ function readAgent(file, config) {
   // the instructions, as they are sent.
   const instructionParts = [{ key: 'agent', source: `agents/${file}`, text: fill(parts[2].trim()) }];
   if (extra) instructionParts.push({ key: 'installation', source: `crew.${id}.extra_instructions`, text: `\n\n## Notes for this installation\n\n${fill(extra)}` });
+  const header = parseHeader(parts[1]);
+  if (assistantView(config)) {
+    settings.name = id === 'manager' ? 'Chiefmate' : functionLabel(settings, header.name ?? header.title);
+    instructionParts.push({ key: 'assistant', source: 'ui.assistant_view', text: `\n\n${assistantVoice}` });
+  }
   return {
-    id, ...parseHeader(parts[1]), ...settings, instructions: joinParts(instructionParts), instructionParts, file: `agents/${file}`,
+    id, ...header, ...settings, instructions: joinParts(instructionParts), instructionParts, file: `agents/${file}`,
     ...(typeof live === 'string' && live.trim() ? { liveInstructions: fill(live.trim()) } : {}),
   };
 }
@@ -365,6 +371,7 @@ export function projectCrew(config = loadConfig(), projectId, agents = loadAgent
         ...partsOf(base),
         ...(extra ? [{ key: 'project-member', source: `projects.${projectId}.crew.${id}.extra_instructions`, text: `\n\n## Notes for this project's crew (${project.name ?? projectId})\n\n${extra}` }] : []),
       ];
+      if (assistantView(config)) settings.name = functionLabel(settings, base.name);
       team[id] = { ...baseOf(base), ...settings, id, base: baseId, project: projectId, instructions: joinParts(instructionParts), instructionParts };
     }
   }
@@ -401,7 +408,9 @@ export function explicitAgent(config, id, agents = loadAgents(config), projectId
   const { base: baseId, projects, instructions, extra_instructions: extra, specialty, name, rank: _rank, status, hired_at: hired, ...settings } = spec;
   const base = agents[baseId];
   if (!base || baseId === 'manager') return null;
-  const shown = name || id;
+  const shown = assistantView(config)
+    ? customLabel(config, id, spec)
+    : name || id;
   const who = [`In this crew you are ${shown} (\`${id}\`): the role above is your base.`];
   if (specialty) who.push(`Your specialty: ${specialty}.`);
   const instructionParts = [
@@ -458,7 +467,7 @@ ${review}
     ...baseOf(base),
     ...settings,
     id: 'lead',
-    name: name || 'Team lead',
+    name: assistantView(config) ? reviewLabel(config, spec) : name || 'Team lead',
     title: 'Team lead',
     role: delegated === false
       ? "Keeps the project's memory, plans each request into tasks for the crew, reviews their work first and hears them first."

@@ -17,6 +17,7 @@ import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mj
 import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
 import { creditText } from './credit.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
+import { assistantView, assistantVoice } from './assistant.mjs';
 import { identityLines } from './identity.mjs';
 import { noteManagerTurn } from './instructions.mjs';
 import { accountFor, outOfUsage, outReason, switchLines } from './switch.mjs';
@@ -1235,7 +1236,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
         dir: ROOT,
         images: prepared ? messages.flatMap(m => imageFiles('manager', m.images)) : undefined,
         // A conversation renewed for its size starts with the summary of the previous one and the manager's notes.
-        prompt: !session.resume && state.manager.handoff ? `${handoff()}${turn}` : turn,
+        prompt: [assistantView(config) && session.resume ? assistantVoice : '', !session.resume && state.manager.handoff ? `${handoff()}${turn}` : turn].filter(Boolean).join('\n\n'),
         system: manager.instructions,
         model,
         effort,
