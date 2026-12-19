@@ -24,6 +24,7 @@ const { codexStatus, codexUsage, refreshCodexUsage } = await import('../src/code
 const { readUsage } = await import('../src/store.mjs');
 const { switchAccount } = await import('../src/switch.mjs');
 const { codexStep, stepAccount, stepLevels, stepOnCodex } = await import('../src/runs.mjs');
+const { accountHoldOf, withinAccounts } = await import('../src/queue.mjs');
 const { accountsParallel, configuredParallel, sessionNow } = await import('../src/spending.mjs');
 const { codexLevels, codexStepArgs, toolEffort } = await import('../src/tools.mjs');
 
@@ -155,6 +156,42 @@ test("a project on the Codex account: its crew's and team lead's steps there, th
   assert.equal(codexStep(null), false);
   const other = settings({ standby: false });
   assert.equal(stepAccount(run('site'), other, () => other, { agent: 'manager' }).account.id, 'max', "a project on a Claude account changed accounts");
+});
+
+test('a mission can reserve a crew step for Claude Code inside a Codex project', () => {
+  const config = settings({ standby: false }, { site: { account: 'codex', sensitive: true } });
+  const first = { agent: 'generalist', status: 'pending', toolAsked: 'claude' };
+  const second = { agent: 'generalist', status: 'pending' };
+  const run = { kind: 'mission', project: 'site', tool: 'codex', steps: [first, second] };
+  const account = (step, latest = config) => stepAccount(run, config, () => latest, step).account.id;
+  assert.equal(account(), 'team');
+  assert.equal(account(first, { ...config, manager_account: 'codex' }), 'max');
+  assert.equal(account(first, { ...config, projects: { site: { account: 'max' } } }), 'max');
+  assert.equal(account({ ...first, tool: 'codex', paused: {} }), 'codex', 'a paused thread must keep its tool');
+  assert.equal(account({ ...first, tool: 'codex', status: 'running' }), 'codex');
+  assert.equal(account({ ...first, tool: 'codex', attempt: { retry: true } }), 'team', 'a retry starts fresh');
+  first.status = 'done';
+  assert.equal(account(), 'codex');
+  assert.equal(account({ agent: 'lead', status: 'pending' }), 'codex');
+  assert.equal(account({ agent: 'manager', status: 'pending' }), 'team');
+  assert.equal(account(second, { ...config, crew: { generalist: { tool: 'claude' } } }), 'codex');
+});
+
+test('a Claude mission in a Codex project waits for Claude sign-in and takes a Claude slot', () => {
+  const config = { ...settings({ standby: false }, { site: { account: 'codex' }, other: { account: 'codex' } }), max_parallel: 1, manager_account: 'codex' };
+  const step = { agent: 'generalist', status: 'pending', toolAsked: 'claude' };
+  const mission = { kind: 'mission', project: 'site', steps: [step] };
+  const other = { project: 'other', steps: [{ agent: 'generalist', status: 'pending' }] };
+  const local = { project: 'notes' };
+  const hold = { account: 'max', state: 'signed_out' };
+  const holds = new Map([['max', hold]]);
+  assert.equal(accountHoldOf(mission, holds, config), hold);
+  assert.equal(accountHoldOf(other, holds, config), null);
+  assert.deepEqual(withinAccounts([mission, other], ['notes'], config), [other]);
+  assert.deepEqual(withinAccounts([mission, other], ['other'], config), [mission]);
+  assert.deepEqual(withinAccounts([mission, local, other], [], config), [mission, other]);
+  const busy = { ...mission, steps: [{ ...step, status: 'running', tool: 'claude', account: 'max' }] };
+  assert.deepEqual(withinAccounts([local, other], [busy], config), [other]);
 });
 
 test("a task chosen for Codex in a project on a Claude account: its crew's steps on the Codex plan, the rest where they were", () => {

@@ -5,7 +5,9 @@
 // a project with no trace shows on GitHub (publicPullRequest), how a crew step asks the owner to choose (crewRules,
 // the context first), and a step's fronts read with where the board items they name stand now (CH-876). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -21,6 +23,99 @@ const { cancel } = await import('../src/queue.mjs');
 
 after(() => {
   if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true, maxRetries: 5 });
+});
+
+test('scheduled Claude steps on a Codex project check the Claude limit and run with the right local tools', async t => {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-mission-tools-'));
+  const repo = path.join(folder, 'repo');
+  const home = path.join(folder, 'plan');
+  const fake = path.join(folder, 'fake.mjs');
+  const env = { CHIEFMATE_DATA: path.join(folder, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake,
+    CHIEFMATE_CODEX: fake, CODEX_HOME: path.join(folder, 'codex'), SAMPLE_FEED: 'private-fixture-value' };
+  const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  t.after(() => {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  });
+  Object.assign(process.env, env);
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  for (const name of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, name), path.join(folder, name), { recursive: true });
+  for (const dir of [home, repo, env.CODEX_HOME]) mkdirSync(dir);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+  // Stand-ins for both tools. No account, network, private files or actual model calls.
+  writeFileSync(fake, `
+    import { createInterface } from 'node:readline';
+    import { existsSync } from 'node:fs';
+    import path from 'node:path';
+    const say = value => console.log(JSON.stringify(value));
+    if (process.argv[2] === 'login') process.exit(0);
+    if (process.argv[2] === 'exec') {
+      for await (const part of process.stdin) {}
+      say({ type: 'thread.started', thread_id: 'test' });
+      say({ type: 'item.completed', item: { type: 'agent_message', text: 'Regular step' } });
+      say({ type: 'turn.completed' });
+    } else {
+      const lines = createInterface({ input: process.stdin });
+      for await (const line of lines) {
+        const ready = existsSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'reader')) && process.env.SAMPLE_FEED === 'private-fixture-value';
+        say({ type: 'result', subtype: 'success', result: ready ? 'Reader ready' : 'Reader unavailable', num_turns: 1 });
+        break;
+      }
+    }
+  `);
+  writeFileSync(path.join(home, 'reader'), '');
+  const load = name => import(pathToFileURL(path.join(folder, 'src', name + '.mjs')).href);
+  const { saveConfig } = await load('config');
+  const project = { repository: repo, main_branch: 'main', deliver: 'local', account: 'cx' };
+  const required = { agent: 'generalist', tool: 'claude', part: 'Use a local reader.' };
+  const config = {
+    quick_model: false, manager_account: 'cx', default_account: 'plan', limits: { pause_at_plan_week: 0.9 },
+    accounts: [{ id: 'plan', config_dir: home }, { id: 'cx', kind: 'codex', config_dir: env.CODEX_HOME }],
+    projects: { private: { ...project, sensitive: true }, public: project },
+    missions: {
+      report: { project: 'private', name: 'Report', description: 'Daily report', steps: [required] },
+      collect: { project: 'public', name: 'Collect', description: 'Daily feed', steps: [required, { agent: 'writer', part: 'Summarize.' }], review: { agent: 'manager', part: 'Review.' } },
+    },
+  };
+  saveConfig(config);
+  const { createRun, execute } = await load('runs');
+  const { keepUsage, readRun } = await load('store');
+  const { findAccount } = await load('accounts');
+  const limit = { seven_day: { used: 0.95, resets: new Date(Date.now() + 3600000).toISOString() } };
+  const plan = findAccount(config, 'plan');
+  const cx = findAccount(config, 'cx');
+  const report = createRun({ kind: 'mission', missionId: 'report', origin: 'schedule' });
+  assert.equal(report.steps[0].toolAsked, 'claude');
+  keepUsage(limit, plan);
+  await execute(report);
+  assert.equal(readRun(report.id).limitWait?.account, 'plan');
+  assert.equal(report.prepared, undefined);
+  keepUsage({}, plan);
+  keepUsage(limit, cx);
+  await execute(report);
+  assert.equal(report.status, 'done', report.result);
+  assert.equal(report.steps[0].tool, 'claude');
+  assert.equal(report.steps[0].account, 'plan');
+  assert.match(report.steps[0].report, /Reader ready/);
+  keepUsage({}, cx);
+  const collect = createRun({ kind: 'mission', missionId: 'collect', origin: 'schedule-late' });
+  await execute(collect);
+  assert.equal(collect.status, 'done', collect.result);
+  assert.deepEqual([...collect.steps, collect.review].map(s => [s.status, s.tool, s.account]), [
+    ['done', 'claude', 'plan'], ['done', 'codex', 'cx'], ['done', 'claude', 'plan'],
+  ]);
+  assert.match(collect.steps[0].report, /Reader ready/);
+  for (const run of [report, collect]) {
+    assert.ok(!JSON.stringify(readRun(run.id)).includes(env.SAMPLE_FEED));
+    const context = readFileSync(path.join(env.CHIEFMATE_DATA, 'runs', run.id, '01-generalist.context.md'), 'utf8');
+    assert.ok(!context.includes(env.SAMPLE_FEED));
+    assert.match(context, /Tool: Claude Code/);
+  }
 });
 
 const at = Date.parse('2026-12-08T03:00:00Z');

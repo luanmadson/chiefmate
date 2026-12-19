@@ -33,19 +33,28 @@ import { dropShelf, projectDir, runCopy } from './workspace.mjs';
  */
 export const maxParallel = (config = loadConfig()) => accountsParallel(config).total;
 
+// A Codex project can need a Claude slot for the next step. Count a running step where it actually started,
+// including while a switch waits to take effect. Keep the project's reservation when no step is left.
+function queueAccount(run, config) {
+  if (typeof run === 'string') return projectAccount(config, run);
+  const current = stepsOf(run).find(s => s.status === 'running' || s.status === 'pending');
+  if (current?.status === 'running' && current.account) return findAccount(config, current.account);
+  const project = projectAccount(config, run.project);
+  return project.codex && current ? stepAccount(run, config, () => config, current).account : project;
+}
+
 /**
- * The runs to start now, in turn order (picked), each only while its project's account has room: an account's runs at
- * once never pass its own session's (so an account spending all may run more while another keeps its margin).
- * going: the projects of the runs going on or starting.
+ * The runs to start now, in turn order (picked), while their accounts have room.
+ * going: the runs going on or starting, or just their project ids when no steps are known.
  */
 export function withinAccounts(picked, going, config = loadConfig(), at = Date.now()) {
   const room = new Map(accountsParallel(config, at).accounts.map(a => [a.account.id, a.parallel]));
-  for (const project of going.filter(Boolean)) {
-    const id = projectAccount(config, project).id;
+  for (const run of going.filter(Boolean)) {
+    const id = queueAccount(run, config).id;
     room.set(id, (room.get(id) ?? 0) - 1);
   }
   return picked.filter(run => {
-    const account = projectAccount(config, run.project);
+    const account = queueAccount(run, config);
     // an account missing from the settings has no room: its run starts anyway (within the total), and its first step
     // stops at once with the message that says what to fix (accountEnv), instead of waiting in the queue unseen
     if (account.missing) return true;
@@ -198,8 +207,8 @@ export function passMark(run) {
  */
 export const accountHolds = (config = loadConfig()) => new Map(listAccounts(config).map(a => [a.id, identityHold(a)]).filter(([, h]) => h));
 
-/** Why a run waits for its project's Claude account's sign-in (accountHolds), or null. */
-export const accountHoldOf = (run, holds, config = loadConfig()) => holds?.get(projectAccount(config, run.project).id) ?? null;
+/** Why a run waits for its account's sign-in (accountHolds), or null. */
+export const accountHoldOf = (run, holds, config = loadConfig()) => holds?.get(queueAccount(run, config).id) ?? null;
 
 /**
  * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
@@ -679,11 +688,11 @@ export function frontsFor(batch, runs = listRuns(), going = liveRuns(), holders 
   return own;
 }
 
-/** The projects with a run going on (or starting). */
-function busyProjects() {
-  const projects = liveRuns().map(l => l.project);
-  for (const id of starting) projects.push(readRun(id)?.project);
-  return projects.filter(Boolean);
+/** The runs going on or starting, with their steps for the account check. */
+function busyRuns() {
+  const runs = liveRuns().map(l => activeRun(l.run) ?? readRun(l.run) ?? { project: l.project });
+  for (const id of starting) runs.push(readRun(id));
+  return runs.filter(Boolean);
 }
 
 /**
@@ -779,7 +788,7 @@ function tick() {
 function startable(runs, queue, settled, config) {
   const free = maxParallel(config) - live.size - starting.size;
   if (free <= 0) return [];
-  const going = busyProjects();
+  const going = busyRuns();
   // The owner's focus (src/steer.mjs): a paused project, or one out of the focus, starts nothing; its runs wait in order.
   // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
   // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
@@ -791,7 +800,7 @@ function startable(runs, queue, settled, config) {
   // a "Do now" run that can't start now holds no other project's run (doNowBlock)
   const doing = settled ? doNowNow(runs, settled, { holds, config }) : null;
   // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs), config);
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going.map(r => r.project), Infinity, Date.now(), copyHolders(runs), lastRan(runs), config);
   return withinAccounts(picked, going, config).slice(0, free);
 }
 
