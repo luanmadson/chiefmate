@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { decisionFacts } from '../ui/needs.js';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cards-'));
@@ -350,6 +351,48 @@ test("the manager writes what the card says, and that merges nothing; level 1 st
   await read(h);
   assert.match(cardOf(n).recommend, /before its latest commits/);
   assert.deepEqual(h.changed(), []);
+});
+
+test('an external review keeps its final condition, and refuses oversized edits without changing the card', async () => {
+  const n = next();
+  const h = hub([made(n)]);
+  await read(h);
+  const summary = 'Details. '.repeat(75) + 'A separate charge applies.';
+  const recommend = 'Approve with caveats. ' + 'Check this. '.repeat(40) + 'Only after the refund.';
+  prs.describePr(key(n), { summary, recommend }, config);
+  assert.equal(cardOf(n).what, summary);
+  assert.equal(cardOf(n).recommend, recommend);
+  assert.throws(() => prs.describePr(key(n), { summary: 'New', recommend: 'x'.repeat(4001) }, config), /4000/);
+  assert.throws(() => prs.describePr(key(n), { summary: 'x'.repeat(4001) }, config), /4000/);
+  assert.equal(cardOf(n).what, summary);
+  assert.equal(cardOf(n).recommend, recommend);
+  h.list[0].headRefOid = sha(next());
+  await read(h);
+  prs.describePr(key(n), { level: '2' }, config);
+  const facts = decisionFacts(cardOf(n), s => s);
+  assert.equal(facts.recommendation, recommend);
+  assert.match(facts.stale, /before its latest commits/);
+  assert.deepEqual(h.changed(), []);
+});
+
+test('decision facts never replace a qualification with the short label or repeat a marked choice', () => {
+  const read = c => decisionFacts(c, s => s);
+  const sample = { change: 'Queue the task.', risk: 'Pay once. Check the receipt.', brief: { needs: 'Check the receipt.' },
+    recommendShort: 'Approve', recommend: 'Approve only after the trial.' };
+  assert.equal(read(sample).recommendation, sample.recommend);
+  const queued = decisionFacts({ ...sample, kind: 'decision', advice: 'now', recommendShort: 'Do now', recommend: 'Do now: check the price.' }, s => s, true);
+  assert.equal(queued.recommendation, 'Approve for the queue: check the price.');
+  assert.match(queued.change, /waits for the earlier work/);
+  assert.equal(queued.risk, sample.risk);
+  assert.equal(read(sample).risk, sample.risk);
+  assert.equal(read(sample).needs, '');
+  assert.equal(read({ ...sample, risk: 'Pay once.' }).needs, sample.brief.needs);
+  assert.equal(read({ kind: 'question', options: ['Wait'], recommend: 'Wait' }).recommendation, '');
+  assert.equal(read({ ...sample, signs: [{ text: sample.risk }] }).risk, '');
+  assert.equal(read({ ...sample, signs: [{ text: 'Pay once.' }] }).risk, sample.risk);
+  assert.equal(read({ sessionPr: true, recommend: 'x'.repeat(399) + '…' }).incomplete, true);
+  assert.equal(read({ sessionPr: true, what: 'x'.repeat(599) + '…' }).incomplete, true);
+  assert.equal(read({ sessionPr: true, recommend: 'x'.repeat(400) }).incomplete, false);
 });
 
 test('the session that opened it: the one that spoke of its address right then, else unknown', () => {

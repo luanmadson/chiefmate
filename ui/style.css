@@ -3639,9 +3639,7 @@ a.now:hover { background: var(--hover); text-decoration: none; }
 .pg-h .n { margin-left: auto; color: var(--muted); font-size: 0.93rem; }
 .pg .row { border-bottom: 0; padding: 0.32rem 0.85rem; }
 
-/* What waits for you, a card each: where (the project's tile, the project › the matter, when), the question with its
-   kind and its task, why (two lines; a click opens it), the recommendation, what changes, and the buttons, the
-   recommended one in amber with its check */
+/* Needs you: project, question, conditions, supporting links and actions. */
 article.ask { scroll-margin-top: 8px; background: var(--you-bg); border: 1px solid var(--you-line); padding: 0.9rem 1rem 1rem; margin: 0 0 0.7rem; color: var(--text); }
 article.ask:focus { outline: none; }
 article.ask:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -3655,7 +3653,6 @@ article.ask .q.call-text { white-space: pre-line; }
 article.ask .kind { display: inline-flex; gap: 0.3rem; align-items: center; color: var(--you); margin-right: 0.45rem; white-space: nowrap; }
 article.ask .why { margin: 0.45rem 0 0; max-width: 56rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; overflow-wrap: anywhere; }
 article.ask .why.open { display: block; }
-article.ask .why:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 article.ask .rec { margin: 0.55rem 0 0; display: flex; gap: 0.45rem; align-items: baseline; color: var(--text); }
 article.ask .rec .ic { color: var(--you); }
 article.ask .rec b { color: var(--strong); }
@@ -3664,7 +3661,61 @@ article.ask .eff { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.93rem;
 article.ask .eff b { color: var(--text); font-weight: 600; }
 article.ask.fail { background: color-mix(in oklab, var(--error) 9%, var(--panel)); border-color: color-mix(in oklab, var(--error) 42%, var(--panel)); }
 article.ask.fail .q > .ic, article.ask.fail .kind { color: var(--error); }
-/* A delivery's brief on its card (deliveredHtml in ui/app.js): its lines as the card's why, what it needs of you in amber */
+/* Decision cards share one structure on Today and in a project, matter or task. */
+article.decision-card { padding: .75rem .9rem .85rem; overflow-wrap: anywhere; container: decision / inline-size; }
+article.decision-card .where { margin-bottom: .32rem; gap: .12rem .4rem; }
+article.decision-card .where .age { font-variant-numeric: tabular-nums; }
+.decision-card .old-question, .decision-card .question-no { color: var(--you); font-weight: 600; }
+.decision-card .question-no { margin-right: .2rem; }
+.decision-facts { margin: .65rem 0 0; font-size: var(--fs-sm); }
+.decision-fact { display: grid; grid-template-columns: 8.3rem minmax(0,1fr); gap: .1rem .7rem; padding: .34rem 0; line-height: 1.42; }
+.decision-fact + .decision-fact { border-top: 1px solid var(--line); }
+.decision-fact dt { font-weight: 600; color: var(--strong); }
+.decision-fact dd { margin: 0; white-space: pre-line; color: var(--text); }
+.decision-fact.caution dt { color: var(--you); }
+.decision-fact.advice dd { color: var(--strong); }
+.decision-review, .decision-sources { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem 1rem; margin-top: .38rem; }
+.decision-review .need-signs, article.decision-card .brief-links, .decision-card details.fold { margin: 0; }
+.decision-review > span { color: var(--muted); font-size: var(--fs-sm); }
+.decision-sources > details[open] { flex: 1 0 100%; min-width: 0; }
+.decision-sources > * { min-width: 0; max-width: 100%; }
+.decision-card details.fold > summary { color: var(--strong); flex-wrap: wrap; gap: .35rem; }
+.decision-card details.fold > summary::after { order: -1; color: var(--muted); margin-left: 0; }
+.decision-card .decision-detail-body { background: var(--bg); }
+.decision-card .decision-changed { color: var(--strong); font-weight: 600; }
+.decision-card .decision-changed ul { font-weight: 400; margin-top: .12rem; }
+.decision-card .decision-moved, .decision-card .decision-hold { font-weight: 600; }
+.decision-card .decision-detail-body :is(pre,code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-card .decision-what, .decision-explanation { white-space: pre-line; line-height: 1.42; margin-top: .3rem; }
+.decision-explanation .clamp:not(.whole) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.decision-explanation .clamp-more:not([hidden]) { display: inline-flex; align-items: center; min-height: var(--control); padding: 0; background: none; border: 0; color: var(--strong); font: 600 var(--fs-sm) var(--font); cursor: pointer; }
+.decision-card .suggested { flex: none; white-space: nowrap; font-weight: 700; margin-right: .24rem; }
+.decision-card .opts .button { white-space: normal; text-align: left; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.decision-card .opts .button .ic { flex: none; }
+.decision-card .opts .button:has(.suggested) { display: block; line-height: 1.4; }
+.decision-card .opts .button:has(.suggested) .ic { vertical-align: -.12em; margin-right: .35rem; }
+.decision-card > .decision-detail.fold { margin-top: .35rem; }
+.decision-card .kind[href] { text-decoration: underline; text-underline-offset: .22rem; }
+@container decision (max-width: 28rem) {
+  .decision-fact { display: block; }
+  .decision-fact dt, .decision-fact dd { display: inline; }
+  .decision-fact dt::after { content: " — "; color: var(--muted); font-weight: 400; }
+  .decision-card .decision-review { gap: .15rem .8rem; }
+  .decision-card .decision-sources { gap: .2rem .72rem; }
+  .decision-card .decision-explanation .clamp:not(.whole) { -webkit-line-clamp: 3; }
+  .decision-card .opts { gap: .4rem; }
+  .decision-card .opts .button { justify-content: center; }
+}
+@media (max-width: 600px) {
+  article.decision-card { padding: .45rem .72rem .72rem; }
+  article.decision-card .where { font-size: max(11px,var(--fs-xs)); }
+  .decision-card .decision-facts { margin-top: .28rem; }
+  .decision-card .decision-explanation .clamp-more, .decision-card .brief-links .button, .decision-card details.fold summary { min-height: 44px; }
+  .decision-card .opts .button.you { width: 100%; }
+  .decision-card .opts .button:has(.suggested) { text-align: left; }
+}
+
+/* A delivery's brief, also used on the cards followed by another reviewer. */
 article.ask .brief { margin: 0.45rem 0 0; padding: 0; background: none; max-width: 56rem; }
 article.ask .brief p { margin: 0.15rem 0 0; }
 article.ask .brief p.needs { color: var(--you); }
@@ -4070,7 +4121,7 @@ html.assistant-view #live-head .primary { overflow-wrap: anywhere; }
 #view-decisions article.ask .kind { font-size: var(--fs-sm); white-space: normal; }
 #view-decisions article.ask .eff { color: var(--text); }
 #view-decisions article.ask .eff b { color: var(--strong); }
-#view-decisions article.ask .opts:not(:empty) { padding-top: .65rem; border-top: 1px solid var(--line); }
+#view-decisions article.ask .opts:not(:empty) { margin-top: .56rem; padding-top: .56rem; border-top: 1px solid var(--line); }
 @media (max-width: 600px) {
   .statusbar:not(.offline) { padding: 0 8px; }
   .statusbar .usage-shortcut { min-height: 44px; }
