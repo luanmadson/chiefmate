@@ -938,7 +938,8 @@ export async function sayToWork(id, text, { by = 'owner', images = null, replyTo
     member = null;
   }
   const opened = await openWork(session.project, { tool: session.tool, choice, message: { ...item, from: id }, member, config });
-  return { ...item, queued: false, position: 0, session: opened };
+  return { ...item, queued: !!opened.usageWait, position: opened.usageWait ? opened.queue.length : 0,
+    ...(opened.usageWait ? { usageWait: opened.usageWait } : {}), session: opened };
 }
 
 /**

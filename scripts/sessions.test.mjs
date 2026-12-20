@@ -8,10 +8,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-sessions-'));
@@ -83,6 +84,7 @@ writeFileSync(fakeCodex, [
   '});',
 ].join('\n'));
 process.env.CHIEFMATE_CODEX = fakeCodex;
+process.env.CODEX_HOME = path.join(work, 'codex-home');
 
 const sessions = await import('../src/sessions.mjs');
 
@@ -229,6 +231,185 @@ test("a live session on Codex: its guard holds a push for the owner's card, a ye
   assert.equal(sessions.sessionHistory(s.id).items.filter(e => e.kind === 'say').at(-1)?.text, 'Ran it.', 'the guard still held the push the owner allowed');
   assert.deepEqual(turnsOf(s.id).at(-1).args.slice(0, 2), ['exec', 'resume'], 'the second turn started a new Codex conversation');
   assert.equal(openAsks(s.id).length, 0);
+});
+
+// One synthetic installation per limit test. Never read the user's Codex
+// history or use their accounts, settings, work folders or manager.
+async function limitedChat(t) {
+  const app = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-live-usage-'));
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  for (const name of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, name), path.join(app, name), { recursive: true });
+  const project = path.join(app, 'project');
+  const home = path.join(app, 'codex');
+  const program = path.join(app, 'program.mjs');
+  const events = path.join(app, 'calls');
+  for (const dir of [project, home]) mkdirSync(dir);
+  const before = { CHIEFMATE_DATA: temp, CHIEFMATE_CODEX: fakeCodex, CODEX_HOME: process.env.CODEX_HOME };
+  Object.assign(process.env, { CHIEFMATE_DATA: path.join(app, 'records'), CHIEFMATE_CODEX: program, CODEX_HOME: home });
+  t.after(() => {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(app, { recursive: true, force: true, maxRetries: 5 });
+  });
+  writeFileSync(program, `
+    import { appendFileSync } from 'node:fs';
+    if (process.argv[2] === 'login') process.exit(0);
+    let prompt = '';
+    for await (const chunk of process.stdin) prompt += chunk;
+    appendFileSync(${JSON.stringify(events)}, JSON.stringify({ prompt, args: process.argv.slice(2) }) + '\\n');
+    const say = e => console.log(JSON.stringify(e));
+    say({ type: 'thread.started', thread_id: 'thread-live' });
+    if (prompt.includes('REJECT-AFTER-WORK')) say({type:'item.completed', item:{type:'command_execution',command:'sample',exit_code:0}});
+    if (prompt.includes('REJECT-')) {
+      say({ type: 'turn.failed', error: { message: 'You have hit your usage limit' } });
+      process.exitCode = 1;
+    } else {
+      say({ type: 'item.completed', item: { type: 'agent_message', text: 'Done.' } });
+      say({ type: 'turn.completed' });
+    }
+  `);
+  const load = name => import(pathToFileURL(path.join(app, 'src', name + '.mjs')).href);
+  const config = { owner: 'Test', quick_model: false, manager_updates: false, accounts: [{ id: 'cx', kind: 'codex', config_dir: home }],
+    projects: { demo: { name: 'Demo', account: 'cx', deliver: 'local', local_clone: project } }, missions: {},
+    limits: { pause_at_5h_window: 0.8, pause_at_plan_week: 0.9 } };
+  (await load('config')).saveConfig(config);
+  const live = await load('sessions');
+  const { openWork } = await load('worknow');
+  const { keepUsage } = await load('store');
+  const cx = (await load('accounts')).codexAccount(config);
+  const future = new Date(Date.now() + 3600000).toISOString();
+  const usage = (used, window = 'seven_day', resets = future) => keepUsage({
+    updated: new Date().toISOString(), status: used >= 1 ? 'rejected' : 'allowed',
+    [window]: { used, resets, status: used >= 1 ? 'rejected' : 'allowed' },
+  }, cx);
+  const open = () => openWork('demo', { config, tool: 'codex' });
+  const calls = () => existsSync(events) ? readFileSync(events, 'utf8').trim().split('\n').map(JSON.parse) : [];
+  const settle = async id => until(() => !live.turnOf(id), 'the Codex turn to finish', 30000);
+  return { app, live, config, open, calls, usage, settle, future, program, home };
+}
+
+test('a full Codex week holds Work now before the first turn and resumes the queue exactly once', async t => {
+  const { live, config, open, calls, usage, settle, future } = await limitedChat(t);
+  usage(1);
+  const s = await open();
+  await settle(s.id);
+  assert.equal(calls().length, 0, 'a known limit must not start a model call');
+  assert.equal(live.readSession(s.id).usageWait.until, future);
+  assert.equal(live.sessionsState(config).open.find(x => x.id === s.id).phase, 'usage');
+  assert.equal(live.sessionTurnsGoingOn(), false);
+  const one = live.sayToSession(s.id, 'FIRST-REQUEST');
+  const two = live.sayToSession(s.id, 'REMOVE-THIS');
+  assert.ok(one.queued && one.usageWait);
+  live.removeQueued(s.id, two.id);
+  live.sayToSession(s.id, 'NEXT-REQUEST');
+  live.resumeSessions();
+  assert.equal(live.sessionHistory(s.id).items.filter(e => e.kind === 'owner').length, 0);
+  assert.equal(calls().length, 0);
+  usage(0.95); // Over the crew's preventive threshold, still available for the owner.
+  live.resumeSessions();
+  assert.equal(live.deliverSession(s.id), false);
+  await settle(s.id);
+  assert.equal(calls().length, 1);
+  assert.match(calls()[0].prompt, /FIRST-REQUEST[\s\S]*NEXT-REQUEST/);
+  assert.doesNotMatch(calls()[0].prompt, /REMOVE-THIS/);
+  assert.equal(live.readSession(s.id).tool, 'codex');
+  assert.ok(!live.readSession(s.id).usageWait);
+  assert.equal(live.sessionHistory(s.id).items.filter(e => e.id === one.id).length, 1);
+});
+
+test('a full five-hour window holds an existing thread, removal or closing cancels its wait', async t => {
+  const { live, open, calls, usage, settle } = await limitedChat(t);
+  usage(1, 'five_hour', new Date(Date.now() - 60000).toISOString());
+  const s = await open();
+  await settle(s.id);
+  assert.equal(calls().length, 1);
+  usage(1, 'five_hour');
+  const one = live.sayToSession(s.id, 'Never deliver');
+  assert.equal(one.usageWait.window, 'five_hour');
+  live.removeQueued(s.id, one.id);
+  assert.ok(!live.readSession(s.id).usageWait);
+  live.sayToSession(s.id, 'Continue once');
+  usage(0.93, 'five_hour');
+  live.resumeSessions();
+  await settle(s.id);
+  assert.equal(calls().length, 2);
+  assert.ok(calls()[1].args.includes('resume') && calls()[1].args.includes('thread-live'));
+  assert.doesNotMatch(calls()[1].prompt, /Never deliver/);
+  usage(1);
+  live.sayToSession(s.id, 'Closing now');
+  await live.endSession(s.id, { fresh: true });
+  usage(0);
+  live.resumeSessions();
+  assert.equal(calls().length, 2);
+  assert.ok(!live.readSession(s.id).usageWait);
+});
+
+test('a refusal before activity waits for fresh usage and never records or retries a message twice', async t => {
+  const { live, open, usage, settle, calls } = await limitedChat(t);
+  usage(0.3);
+  const s = await open();
+  await settle(s.id);
+  const item = live.sayToSession(s.id, 'REJECT-FIRST');
+  await settle(s.id);
+  const waiting = live.readSession(s.id);
+  assert.ok(waiting.usageWait.rejected);
+  assert.equal(waiting.queue[0].id, item.id);
+  assert.equal(waiting.working, null);
+  assert.equal(waiting.turns, 1);
+  assert.equal(live.deliverSession(s.id), false, 'the reading before the refusal is stale');
+  assert.equal(calls().length, 2);
+  await sleep(5);
+  usage(0.05);
+  live.resumeSessions();
+  await settle(s.id);
+  assert.equal(calls().length, 3);
+  assert.ok(calls()[2].args.includes('thread-live'));
+  assert.equal(live.sessionHistory(s.id).items.filter(e => e.id === item.id).length, 1);
+  assert.equal(live.deliverSession(s.id), false, 'a second refusal must not loop');
+  assert.equal(live.readSession(s.id).lastTurn.ok, false);
+});
+
+test('a limit after a completed command cannot cause an automatic replay', async t => {
+  const { live, open, usage, settle, calls } = await limitedChat(t);
+  const s = await open();
+  await settle(s.id);
+  live.sayToSession(s.id, 'REJECT-AFTER-WORK');
+  await settle(s.id);
+  assert.equal(live.readSession(s.id).lastTurn.ok, false);
+  assert.ok(!live.readSession(s.id).usageWait);
+  assert.match(live.sessionHistory(s.id).items.at(-1).text, /not sent again/);
+  usage(0.01);
+  live.resumeSessions();
+  assert.equal(live.deliverSession(s.id), false);
+  assert.equal(calls().length, 2);
+  live.sayToSession(s.id, 'Check the result');
+  await settle(s.id);
+  assert.match(calls()[2].prompt, /Check what already took effect/);
+  assert.doesNotMatch(calls()[2].prompt, /REJECT-AFTER-WORK/);
+});
+
+test('newer Codex readings override the saved usage and the later reset wins', async t => {
+  const { live, open, usage, settle, calls, home } = await limitedChat(t);
+  usage(1);
+  const dir = path.join(home, 'sessions', '2026', '12', '19');
+  mkdirSync(dir, { recursive: true });
+  const stamp = Date.now() + 1000;
+  const reading = (at, percent) => {
+    const window = (minutes, seconds) => ({ window_minutes: minutes, used_percent: percent, resets_at: Math.floor(at / 1000) + seconds });
+    const event = { timestamp: new Date(at).toISOString(), payload: { rate_limits: { primary: window(300, 400), secondary: window(10080, 5000) } } };
+    writeFileSync(path.join(dir, 'rollout-' + at + '.jsonl'), JSON.stringify(event) + '\n');
+  };
+  reading(stamp, 100);
+  const s = await open();
+  assert.equal(live.readSession(s.id).usageWait.window, 'seven_day');
+  assert.equal(live.deliverSession(s.id), false);
+  reading(stamp + 1000, 50);
+  live.resumeSessions();
+  await settle(s.id);
+  assert.equal(calls().length, 1);
+  assert.equal(live.readSession(s.id).lastTurn.ok, true);
 });
 
 test('work turns keep separate test paths, report leftover drafts once and preserve the final notes', async () => {

@@ -920,7 +920,8 @@ async function chatCommand() {
       const [id, ...text] = words().slice(1);
       if (!id || !text.join(' ').trim()) throw new Error('Use: node src/cli.mjs chat reply <session id> "<your answer>"');
       const m = await api('/api/session/reply', { id, text: text.join(' '), by: 'manager' });
-      console.log(m.midTurn ? `Your answer reaches session ${id} at its next safe point, in the turn going on.` : m.queued ? `Queued in session ${id} (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent to session ${id}: the agent reads it now. Follow it with: node src/cli.mjs session log ${id}`);
+      if (m.usageWait) console.log(`Queued in session ${id}. Waiting for Codex usage. Next attempt by ${time(m.usageWait.until)}.`);
+      else console.log(m.midTurn ? `Your answer reaches session ${id} at its next safe point, in the turn going on.` : m.queued ? `Queued in session ${id} (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent to session ${id}: the agent reads it now. Follow it with: node src/cli.mjs session log ${id}`);
       return;
     }
     case 'edit':
@@ -1266,6 +1267,7 @@ async function sessionCommand() {
     const m = await api('/api/session/say', { id: second, text, by: manager ? 'manager' : 'owner' });
     // A "Work now" conversation quiet for a day started again clean with the message, in a new session.
     if (m.session) console.log(`That conversation had been quiet for over a day: it ended with its summary, and the message opened a new one [${m.session.id}]. Follow it with: node src/cli.mjs session log ${m.session.id}`);
+    else if (m.usageWait) console.log(`Queued. Waiting for Codex usage. Next attempt by ${time(m.usageWait.until)}.`);
     else console.log(m.midTurn ? `Queued (${m.position} waiting): it reaches the agent at its next safe point, in the turn going on.` : m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
     return;
   }
