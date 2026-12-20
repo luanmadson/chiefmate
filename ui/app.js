@@ -7872,7 +7872,7 @@ function drawTaskPage() {
     i.status === 'discarded' ? [t('Discarded'), esc([i.discarded_at ? relative(i.discarded_at) : '', i.discard_reason].filter(Boolean).join(' · '))] : null,
     i.agent ? [t('Who does it'), `${faceChip(i.agent, i.project)}${esc(agentName(i.agent, i.project))}`] : null,
   ].filter(Boolean);
-  const main = `<section class="part"><div class="sh"><h2>${esc(t('What it is'))}</h2></div><div class="prose">${i.description ? md(i.description) : `<p class="note">${esc(t('No description.'))}</p>`}</div></section>
+  const main = `${reservationPanel(i)}<section class="part"><div class="sh"><h2>${esc(t('What it is'))}</h2></div><div class="prose">${i.description ? md(i.description) : `<p class="note">${esc(t('No description.'))}</p>`}</div></section>
     ${kv.length ? `<section class="part"><div class="sh"><h2>${esc(t("The manager's assessment"))}</h2></div><dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl></section>` : ''}
     ${i.proposed_run ? `<p class="note">${icon('idea')}<span>${put(t('Proposed during a run: {link}.'), { link: `<a href="#log/${encodeURIComponent(i.proposed_run)}">${esc(t('See the run'))}</a>` })}</span></p>` : ''}`;
   draw('#task-main', main, main);
@@ -8045,7 +8045,7 @@ function aboutTag(about) {
 // waiting on a pull request someone else reviews ("waitsReview"), that review.
 const nextStep = (status, item = null) => (status === 'waiting_owner' && item?.waitsReview ? t('Next: someone else reviews its pull request; it closes by itself once merged') : {
   proposed: t('Next: the manager triages it'), triaged: t('Next: you decide'), approved: t('Next: the crew takes it in its turn'), future: t('Next: nothing for now'),
-  todo: t('Next: not started yet'), queued: t('Next: its run starts'), in_progress: t('Next: its run ends with a delivery'), waiting_owner: t('Next: you approve or act'),
+  todo: item?.claim ? maintenanceStage(item.claim.stage) : t('Next: not started yet'), queued: t('Next: its run starts'), in_progress: t('Next: its run ends with a delivery'), waiting_owner: t('Next: you approve or act'),
 }[status] ?? '');
 
 /**
@@ -9352,7 +9352,76 @@ function drawPlan() {
 // ---------- Planning ----------
 
 const priorityLabel = p => ({ high: t('High'), medium: t('Medium'), low: t('Low') })[p] ?? p;
+function maintenanceStage(stage) {
+  return ({
+    investigating: t('Investigating'), implementing: t('Implementing'), testing: t('Testing'),
+    reviewing: t('Reviewing'), installing: t('Installing'), recording: t('Recording the result'), waiting: t('Waiting'),
+  })[stage] ?? stage;
+}
+
+function reservationSummary(c) {
+  const idle = Date.now() + skew - Date.parse(c.updated) >= 30 * 60_000;
+  const dates = t('Reserved since {start} · last update {last}', { start: shortDate(c.started), last: shortDate(c.updated) });
+  return `<div class="reservation-summary"><strong>${esc(c.session)} · ${esc(maintenanceStage(c.stage))}</strong>
+    <div>${esc(dates)}</div>${c.worktree ? `<div>${esc(t('Working copy · {folder}', { folder: c.worktree }))}</div>` : ''}
+    ${idle ? `<strong class="board-warning">${esc(t('No update for at least 30 minutes. Still reserved.'))}</strong>` : ''}</div>`;
+}
+
+function reservationPanel(i) {
+  if (!i.claim && !i.claimHistory?.length) return '';
+  const c = i.claim;
+  const controls = c && onThisComputer() && localStorage.getItem(OWNER_KEY) ? `
+    <div class="reservation-actions" data-claim-id="${i.id}" data-number="${c.number}" data-updated="${esc(c.updated)}">
+      <button type="button" class="button secondary small" data-reservation="free">${esc(t('Release reservation'))}</button>
+      <details data-keep-open="transfer-${i.id}-${c.number}"><summary>${esc(t('Transfer reservation'))}</summary>
+        <label>${esc(t('Paste the ID shown by plan identity in the receiving terminal.'))}
+          <input type="text" data-target-session maxlength="23" autocomplete="off" spellcheck="false"></label>
+        <button type="button" class="button secondary small" data-reservation="transfer">${esc(t('Transfer reservation'))}</button>
+      </details>
+    </div>` : '';
+  const log = [...(i.claimHistory ?? []), ...(c ? [c] : [])].reverse().map(entry => {
+    const end = { finish: t('Completed'), release: t('Released by the session'), free: t('Released by you'), transfer: t('Transferred by you') }[entry.action];
+    return `<li><strong>#${entry.number} · ${esc(entry.session)}</strong>
+      ${entry.steps.map(s => `<div>${esc([shortDate(s.at), maintenanceStage(s.stage), s.worktree, s.note].filter(Boolean).join(' · '))}</div>`).join('')}
+      ${end ? `<div>${esc([shortDate(entry.ended), end, entry.target, entry.note].filter(Boolean).join(' · '))} ${prLink(entry.result)}</div>` : ''}</li>`;
+  }).join('');
+  return `<section class="part reservation"><div class="sh"><h2>${esc(t('Maintenance reservation'))}</h2></div>
+    ${c ? reservationSummary(c) : ''}${controls}
+    <details data-keep-open="reservations-${i.id}"><summary>${esc(t('Reservation history'))}</summary><ol>${log}</ol></details></section>`;
+}
+
+// Send the version actually shown when the owner clicked. A newer update,
+// even from the same terminal, invalidates the confirmation on the server.
+$('#task-main').addEventListener('click', async event => {
+  const button = event.target.closest('[data-reservation]');
+  if (!button || !onThisComputer()) return;
+  const box = button.closest('[data-claim-id]');
+  const { claimId, number, updated } = box.dataset;
+  const item = planItemsNow().find(i => i.id === Number(claimId));
+  if (item?.claim?.updated !== updated || item.claim.number !== Number(number)) return toast(t('This reservation changed. Check the current session before continuing.'));
+  const action = button.dataset.reservation;
+  const transfer = action === 'transfer';
+  const target = transfer ? box.querySelector('input').value.trim() : undefined;
+  if (transfer && (!/^(codex|claude)-[a-f0-9]{16}$/.test(target) || target === item.claim.session)) {
+    return toast(t('Enter a different session ID from the receiving terminal.'));
+  }
+  const text = transfer ? t('Transfer {item} from {session} to {target}?', { item: itemRef(item), session: item.claim.session, target })
+    : t('Release {item} held by {session}? It will be available again.', { item: itemRef(item), session: item.claim.session });
+  if (!await confirmDialog(item.title, text, button.textContent, t('Check that the previous session has stopped. This leaves its terminal and files untouched.'))) return;
+  button.disabled = true;
+  try {
+    await api('/api/planning/claim', { action, id: item.id, number: Number(number), updated, target });
+    toast(transfer ? t('Reservation transferred.') : t('Reservation released.'));
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    await refresh();
+  }
+});
+
 function planState(status, item = null) {
+  if (item?.claim) return [t('Reserved'), 'info'];
   // One waiting on a pull request someone else reviews ("waitsReview", src/pushes.mjs): theirs, not yours.
   const delivery = item && status === 'waiting_owner' && deliveryFor(item);
   if (delivery && managerSettles(delivery)) return [t('With the manager'), 'info'];
@@ -9499,15 +9568,15 @@ function planRow(i) {
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
     <td class="num">${tidHtml(i)}</td>
-    <td><a class="primary" href="${taskHash(i.id)}" data-row>${faceChip(i.agent, i.project)}${esc(i.title)}</a>${i.description ? `<span class="secondary plan-summary">${esc(firstLine(i.description))}</span>` : ''}
+    <td><a class="primary" href="${taskHash(i.id)}" data-row>${faceChip(i.agent, i.project)}${esc(i.title)}</a>${i.claim ? reservationSummary(i.claim) : ''}${i.description ? `<span class="secondary plan-summary">${esc(firstLine(i.description))}</span>` : ''}
       <details class="plan-notes" data-keep-open="plan:${i.id}"><summary>${esc(t('Details'))}</summary>
         ${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span>
       </details></td>
     <td>${projectLink(i.project)}${i.matter ? `<span class="secondary plan-matter">${esc(i.matter)}</span>` : ''}</td>
-    <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
-    <td><select class="inline-select state-${planState(i.status, i)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select><span class="secondary">${esc(approvalWords(i))}</span>${boardNote(i)}${decisionLink(i)}</td>
+    <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority"${i.claim ? ' disabled' : ''} aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
+    <td><select class="inline-select state-${planState(i.status, i)[1]}" data-plan-field="status"${i.claim ? ' disabled' : ''} aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select><span class="secondary">${esc(approvalWords(i))}</span>${boardNote(i)}${decisionLink(i)}</td>
     <td${i.run || i.pr ? '' : ' class="nothing"'}>${planLinks(i)}</td>
-    <td class="row-actions"><div class="plan-actions">${i.archived || i.status === 'discarded'
+    <td class="row-actions"><div class="plan-actions">${i.claim ? `<a href="${taskHash(i.id)}" class="board-decision">${esc(t('Reservation'))} →</a>` : i.archived || i.status === 'discarded'
       ? `<button type="button" class="button secondary small" data-plan-restore="${i.id}">${esc(t('Restore'))}</button>`
       : `<details class="plan-menu"><summary class="button secondary small">${esc(t('Actions'))} ▾</summary><button type="button" class="button secondary small" data-plan-edit="${i.id}">${esc(t('Edit'))}</button><button type="button" class="button secondary small" data-plan-archive="${i.id}">${esc(t('Archive'))}</button></details>`}</div></td>
   </tr>`;
@@ -9532,9 +9601,10 @@ function visibleItems() {
   const matches = searchWords(f.query);
   const codes = projectCodes();
   const list = planItemsNow().filter(i =>
-    matches([taskRef(i, codes), `#${i.id}`, i.title, i.matter, i.project, projectName(i.project), pullRequestLabel(i.pr)])
+    matches([taskRef(i, codes), `#${i.id}`, i.title, i.matter, i.project, projectName(i.project), pullRequestLabel(i.pr), i.claim?.session, i.claim?.worktree])
     && (f.status === 'archived' ? !!i.archived : !i.archived)
     && (f.status === 'open' ? !CLOSED_ITEMS.includes(i.status)
+      : f.status === 'reserved' ? !!i.claim
       : f.status === 'check' ? ['unlinked', 'ended', 'unknown'].includes(liveBoardSignal(i))
       : f.status === 'waiting' || f.status === 'board-only' ? ownerWaiting(i, f.status === 'board-only')
       // "Waiting for your action": not one waiting for someone else's review ("waitsReview")
@@ -9599,7 +9669,8 @@ function drawPlanning(force = false) {
   // Quick filters: the proposals, what waits for you and what was discarded, each with its count.
   const count = status => items.filter(i => !i.archived && !archived(i.project) && (status === 'waiting' ? ownerWaiting(i) : i.status === status)).length;
   const checkCount = items.filter(i => !archived(i.project) && ['unlinked', 'ended', 'unknown'].includes(liveBoardSignal(i))).length;
-  const quick = [['open', t('Open items')], ['waiting', t('Waiting for you'), count('waiting')], ['check', t('Check status'), checkCount], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
+  const reserved = items.filter(i => i.claim && !archived(i.project)).length;
+  const quick = [['open', t('Open items')], ...(reserved || planFilter.status === 'reserved' ? [['reserved', t('Reserved'), reserved]] : []), ['waiting', t('Waiting for you'), count('waiting')], ['check', t('Check status'), checkCount], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
     .map(([key, label, n]) => `<button type="button" aria-pressed="${planFilter.status === key}" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
   draw('#planning-quick', quick, quick);
 
@@ -9609,7 +9680,7 @@ function drawPlanning(force = false) {
   $('#board-search').disabled = editingItem !== null;
   const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')]], planFilter.project)}${projectOptions(projects, planFilter.project)}</select></label>
     <label><span>${esc(t('Priority'))}</span><select data-plan-filter="priority">${planOptions([['', t('All priorities')], ...state.planning.priorities.map(p => [p, priorityLabel(p)])], planFilter.priority)}</select></label>
-    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['board-only', t('Only on the board')], ['check', t('Check status')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
+    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['reserved', t('Reserved')], ['waiting', t('Waiting for your decision or action')], ['board-only', t('Only on the board')], ['check', t('Check status')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
     <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Recently updated')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 

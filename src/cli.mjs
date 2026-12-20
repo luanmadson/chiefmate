@@ -48,7 +48,7 @@ const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.dura
 async function api(route, body, { timeout = 0, managerTurn = null, boxTurn = null, prTurn = null, reviewTurn = null } = {}) {
   const auth = reviewTurn ? { 'x-chiefmate-review-turn': reviewTurn } : prTurn ? { 'x-chiefmate-pr-turn': prTurn } : boxTurn ? { 'x-chiefmate-box-turn': boxTurn }
     : managerTurn ? { 'x-chiefmate-manager-turn': managerTurn } : body ? ownerHeaders() : {};
-  const local = managerTurn || boxTurn || reviewTurn || route === '/api/manager/pr-status';
+  const local = managerTurn || boxTurn || reviewTurn || route === '/api/manager/pr-status' || route === '/api/planning/claim';
   const r = await fetch(
     `http://${local ? '127.0.0.1' : 'localhost'}:${port()}${route}`,
     {
@@ -190,7 +190,17 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 many open items have no matter yet
   node src/cli.mjs plan matters rename <project> "<matter>" "<new name>"
                                                 renames a matter of the project, or joins it to another of its matters
-  node src/cli.mjs plan done <n>                marks item n as done
+  node src/cli.mjs plan identity                public ID of this external session
+  node src/cli.mjs plan show <n> [--json]       an item including its reservation history
+  node src/cli.mjs plan claim <n>               reserve an open Chiefmate to-do before working on it
+  node src/cli.mjs plan progress <n> --claim <number> [--worktree <folder>] [--stage <stage>] [--note "..."] [--pr <url>]
+                                                check ownership and record activity. Stages: investigating, implementing,
+                                                testing, reviewing, installing, recording, waiting
+  node src/cli.mjs plan release <n> --claim <number> [--note "..."]
+                                                give the item back without closing it
+  node src/cli.mjs plan finish <n> --claim <number> [--note "..."] [--pr <url>]
+                                                close the reserved item and keep its history
+  node src/cli.mjs plan done <n>                marks an unreserved item as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
                             [--matter "<name>"]
                                                 for the crew: proposes an item (status "proposed", the author recorded);
@@ -1012,8 +1022,9 @@ async function requestCommand() {
  */
 async function planCommand() {
   const planning = await import('./planning.mjs');
+  const { claimSession, idleClaim, sessionLabel } = await import('./claims.mjs');
   // The options that take a value.
-  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'matter', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
+  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'matter', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of', 'claim', 'stage', 'worktree'];
   const [asked = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
   // A step's new item is always a proposal, whatever the status given: it goes through the manager's triage.
   const action = asked === 'add' && process.env.CHIEFMATE_RUN ? 'propose' : asked;
@@ -1028,7 +1039,11 @@ async function planCommand() {
     const r = i.status === 'waiting_owner' ? othersReview(planConfig, i, i.run ? readRun(i.run) : null) : null;
     return r ? `  [waits for ${r.reviewer ? `${r.reviewer}'s` : "someone else's"} review, not for the owner]` : '';
   };
-  const line = i => `${taskRef(i, codes).padEnd(7)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${theirs(i)}${i.archived ? '  (archived)' : ''}`;
+  const reservation = c => !c ? '' : '  [' + [
+    `reserved #${c.number} by ${c.session}`, c.stage, c.worktree,
+    `since ${formatDateTime(c.started)}`, `updated ${formatDateTime(c.updated)}`, idleClaim(c) ? 'no update for 30+ min' : '',
+  ].filter(Boolean).join(', ') + ']';
+  const line = i => `${taskRef(i, codes).padEnd(7)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${theirs(i)}${reservation(i.claim)}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',
@@ -1054,6 +1069,52 @@ async function planCommand() {
   // Who decides, on every change: without the owner's key, the server takes a decision only from the manager.
   const by = process.env.CHIEFMATE_MANAGER ? 'manager' : option('--by');
   switch (action) {
+    case 'identity':
+    case 'show':
+    case 'claim':
+    case 'progress':
+    case 'finish':
+    case 'release': {
+      const env = process.env;
+      if (forAgent() || env.CHIEFMATE_STEP || env.CHIEFMATE_CONSULT || env.CHIEFMATE_MANAGER_TURN ||
+          env.CHIEFMATE_BOX_TURN || env.CHIEFMATE_PR_TURN || env.CHIEFMATE_REVIEW_TURN) {
+        throw new Error('Maintenance reservations require a local external terminal.');
+      }
+      if (action === 'identity') return console.log(sessionLabel(claimSession()));
+      const id = which();
+      if (args.length !== 1) throw new Error('Give one board item.');
+      // Never fall back to disk, even on a lost reply. Confirm with the running server.
+      const request = async data => (await api('/api/planning/claim', { id, ...data }, { timeout: 15_000 })).item;
+      if (action === 'show') {
+        const item = await request({ action });
+        if (has('--json')) return console.log(JSON.stringify(item, null, 2));
+        show('Item', item);
+        for (const c of [...(item.claimHistory ?? []), ...(item.claim ? [item.claim] : [])]) {
+          console.log(`  #${c.number} ${c.session} since ${formatDateTime(c.started)}`);
+          for (const step of c.steps) console.log('    ' + [formatDateTime(step.at), step.stage, step.worktree, step.note].filter(Boolean).join(' · '));
+          if (c.ended) console.log('    ' + [formatDateTime(c.ended), c.action, c.target, c.note, c.result].filter(Boolean).join(' · '));
+        }
+        return;
+      }
+      const session = claimSession();
+      const fields = { action, ...session };
+      if (action === 'claim') {
+        const item = await request({ action: 'show' });
+        fields.number = (item.claimHistory?.length ?? 0) + 1;
+      } else {
+        if (!/^[1-9]\d*$/.test(option('--claim'))) throw new Error('Give the confirmed reservation number with --claim <n>.');
+        fields.number = Number(option('--claim'));
+        fields.note = option('--note');
+        if (action !== 'release') fields.pr = option('--pr');
+        if (action === 'progress') Object.assign(fields, { worktree: option('--worktree'), stage: option('--stage') });
+      }
+      const item = await request(fields);
+      if (action === 'claim' || action === 'progress') {
+        if (item.claim?.session !== sessionLabel(session) || item.claim.number !== fields.number) throw new Error('Reservation unconfirmed.');
+        console.log(`Reservation confirmed (--claim ${item.claim.number}). ${line(item)}`);
+      } else console.log((action === 'finish' ? 'Done ' : 'Released ') + line(item));
+      return;
+    }
     case 'propose': {
       const [project, ...title] = args;
       // From a live session: the session's agent proposes it (its member's id, "lead" for a team lead), not the owner.
@@ -1154,7 +1215,7 @@ async function planCommand() {
       return;
     }
     default:
-      throw missing(`plan ${action}`, 'Use: plan [list] | add <project> "<title>" | set <n> [--status ...] | done <n> | propose <project> "<title>" | triage <n> | approve|later|discard|restore <n> | order <n> <n> ... | matter "<name>" <n> ... | matters [--project <id>] | matters rename <project> "<matter>" "<new name>"');
+      throw missing(`plan ${action}`, 'Use: plan [list] | identity | show|claim|progress|release|finish <n> | add <project> "<title>" | set <n> [--status ...] | done <n> | propose <project> "<title>" | triage <n> | approve|later|discard|restore <n> | order <n> <n> ... | matter "<name>" <n> ... | matters [--project <id>] | matters rename <project> "<matter>" "<new name>"');
   }
 }
 
