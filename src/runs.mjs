@@ -298,10 +298,10 @@ const describing = new Map(); // run id: the call going on
 const describeTried = new Set(); // asked once per start of Chiefmate: a failure is not retried in a loop
 const described = new Map(); // run id: the fields applied (title, summary, level), for a copy of the run read before they were
 
-/** Whether a run still has a title or summary to generate (old runs have neither). */
+/** A legacy run with a saved summary has no provenance flags. Keep its text. */
 export const needsBrief = run => (run.briefBy
   ? run.briefBy.title === 'auto' || run.briefBy.summary === 'auto'
-  : !(run.kind === 'mission' && run.summary));
+  : !run.summary);
 
 /**
  * Generates, in the background, the title and summary a run is missing (new runs, and old ones when the app lists
@@ -314,7 +314,7 @@ export function describeLater(id, known = null) {
   if (!run || !needsBrief(run)) return null;
   describeTried.add(id);
   const config = loadConfig();
-  const job = generateBrief({ what: workOf(run, config), project: config.projects?.[run.project]?.name ?? run.project, config })
+  const job = generateBrief({ what: workOf(run, config), project: config.projects?.[run.project]?.name ?? run.project, config, run })
     .then(brief => brief && applyBrief(id, brief))
     .catch(error => console.error('Title and summary:', error.message))
     .finally(() => describing.delete(id));
@@ -324,7 +324,7 @@ export function describeLater(id, known = null) {
 
 function applyBrief(id, brief) {
   const run = activeRun(id) ?? readRun(id);
-  if (!run) return;
+  if (!run || !needsBrief(run)) return;
   const by = { title: run.briefBy?.title ?? (run.kind === 'mission' ? 'mission' : 'auto'), summary: run.briefBy?.summary ?? 'auto' };
   const fields = { briefBy: { ...by } };
   if (by.title === 'auto') Object.assign(fields, { title: brief.title, briefBy: { ...fields.briefBy, title: 'model' } });

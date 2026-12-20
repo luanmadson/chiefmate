@@ -337,7 +337,7 @@ Take every fact (commits, pull requests, branches, files) only from the session 
 ${facts}
 
 ${digest}`;
-  const answer = ask ? await ask(prompt, config).catch(() => null) : null;
+  const answer = ask ? await ask(prompt, config, { project: session.project, tool: session.tool ?? 'claude', trigger: 'terminal' }).catch(() => null) : null;
   const lastSaid = [...talk.items].reverse().find(e => e.kind === 'say')?.text ?? '';
   return parseTerminalSummary(answer) ?? { done: clip(lastSaid, 600), decided: '', open: '' };
 }
