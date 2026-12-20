@@ -3,10 +3,11 @@
 // a real one (defects 113 and 122); and the project's memory, kept whole, a line taken out going to its archive. They
 // keep their own data folder: CHIEFMATE_DATA when given, else a temporary one.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-leads-'));
@@ -14,7 +15,7 @@ process.env.CHIEFMATE_TEST = '1';
 const { finalReviewLines, settleDelegation } = await import('../src/leads.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 const approved = () => ({ id: 'r1', kind: 'task', lead: { verdict: 'approve', reviews: [] }, review: { agent: 'manager', status: 'pending', delegated: true }, steps: [] });

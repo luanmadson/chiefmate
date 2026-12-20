@@ -75,7 +75,7 @@ import {
 import { continuedLines, continuesWork } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
-import { fakePage, removeFolders, SAMPLE_CSV, sampleUsagePage, sampleXlsx, sweepSmokeFolders, zip } from './fixtures.mjs';
+import { fakePage, removeFolders, removeTestFolder, SAMPLE_CSV, sampleUsagePage, sampleXlsx, sweepSmokeFolders, zip } from './fixtures.mjs';
 import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft } from '../ui/countdown.js';
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
@@ -130,7 +130,7 @@ import { FRESH_HOURS, holdsCrew, staleWork, workLine } from '../src/worknow.mjs'
 process.env.CHIEFMATE_TEST = '1';
 const windows = process.platform === 'win32';
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-unit-'));
-after(() => rmSync(temp, { recursive: true, force: true }));
+after(() => removeTestFolder(temp));
 
 test("the smoke test's temporary folders: old ones swept, a busy one left without stopping the others", () => {
   const dir = mkdtempSync(path.join(temp, 'sweep-'));

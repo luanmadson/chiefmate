@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { sampleAudienceAnswer } from './fixtures.mjs';
+import { removeTestFolder, sampleAudienceAnswer } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-audience-summary-'));
@@ -52,7 +52,7 @@ before(() => {
   writeStatus('beta', { at: '2026-12-05T20:10:00.000Z', ok: false, error: 'timeout', okAt: '2026-12-04T20:10:00.000Z', failures: 1, next: '2026-12-05T20:40:00.000Z' }, { dir });
 });
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 test('the summary works out the windows, the trend, the weeks and the coverage from the daily series', () => {
@@ -313,5 +313,5 @@ test('the command reads the history: list, show, export (text, CSV, JSON) and th
 after(() => {
   endpoint?.closeAllConnections?.();
   endpoint?.close();
-  if (app) rmSync(app, { recursive: true, force: true });
+  if (app) removeTestFolder(app);
 });

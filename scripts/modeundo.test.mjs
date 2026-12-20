@@ -3,10 +3,11 @@
 // and left untouched. The settings are made-up objects saved nowhere (never the installation's file); the rest goes to
 // its own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-modeundo-'));
@@ -23,7 +24,7 @@ const { readRun, readState, saveRun, saveState } = await import('../src/store.mj
 const appJs = readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 let count = Number(String(Date.now()).slice(-8));

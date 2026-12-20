@@ -3,18 +3,19 @@
 // copy of the main branch is behind GitHub. Real git, in a temporary folder of its own.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-workspace-data-'));
 process.env.CHIEFMATE_TEST = '1';
 const { cleanReviewHistory, deliverToClone, traces } = await import('../src/workspace.mjs');
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-workspace-'));
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
+after(() => removeTestFolder(root));
 
 const git = (dir, ...args) => {
   const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });

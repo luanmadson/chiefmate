@@ -1,10 +1,11 @@
 // Tests of the runs' records as listed (src/store.mjs, listRuns): read again only when a file changed, each call with
 // copies of its own. They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-store-'));
@@ -13,7 +14,7 @@ const { listRuns, readRun, saveRun } = await import('../src/store.mjs');
 const { RUNS } = await import('../src/util.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 const file = id => path.join(RUNS, `${id}.json`);

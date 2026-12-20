@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-runs-'));
@@ -22,7 +23,7 @@ const { readRun, saveRun } = await import('../src/store.mjs');
 const { cancel } = await import('../src/queue.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true, maxRetries: 5 });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 async function localCrew(t) {

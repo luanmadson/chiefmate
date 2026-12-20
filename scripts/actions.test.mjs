@@ -3,10 +3,11 @@
 // and records; nothing is opened or sent. They keep their own data folder: CHIEFMATE_DATA when given (run twice on the
 // same one, they pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-actions-'));
@@ -26,7 +27,7 @@ const appJs = readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8').rep
 const prompt = readFileSync(new URL('../agents/manager.md', import.meta.url), 'utf8');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 // Every name is new on each run, so the same data folder can be used again.

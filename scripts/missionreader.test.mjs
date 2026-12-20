@@ -1,12 +1,13 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { removeTestFolder } from './fixtures.mjs';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'mission-reader-'));
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+after(() => removeTestFolder(root));
 process.env.CHIEFMATE_DATA = root;
 process.env.CHIEFMATE_TEST = '1';
 process.env.CODEX_HOME = root;

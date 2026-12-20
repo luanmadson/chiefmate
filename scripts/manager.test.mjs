@@ -1,14 +1,15 @@
 // No real manager, events, history or GitHub requests.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const folder = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-follow-up-'));
 process.env.CHIEFMATE_DATA = folder;
 process.env.CHIEFMATE_TEST = '1';
-after(() => rmSync(folder, { recursive: true, force: true }));
+after(() => removeTestFolder(folder));
 const { managerFollowUp, newsMessage, situationChanges } = await import('../src/manager.mjs');
 const config = { projects: {
   shop: { name: 'Shop', code: 'SH' }, retired: { standing: { state: 'retired' } }, external: { merge_by_owner: false },

@@ -3,10 +3,11 @@
 // back (src/merge.mjs), and the memory it keeps of a project with no team lead (src/leads.mjs). Everything is made up,
 // in its own data folder: CHIEFMATE_DATA when given, else a temporary one.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-controls-'));
@@ -21,7 +22,7 @@ const { saveRun, readRun } = await import('../src/store.mjs');
 const leads = await import('../src/leads.mjs');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  if (own) removeTestFolder(temp);
 });
 
 const DAY = 86_400_000;

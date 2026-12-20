@@ -5,10 +5,11 @@
 // src/decisions.mjs, src/pulse.mjs). Made-up projects only. Its own data folder: CHIEFMATE_DATA when given (run twice
 // on the same one, they pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-standing-'));
@@ -27,7 +28,7 @@ const { readState, saveRun, saveState } = await import('../src/store.mjs');
 const { archiveConfig, archiveLegacy } = await import('./phone-keyboard/seed.mjs');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 // Every name is new on each run, so the same data folder can be used again.

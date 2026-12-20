@@ -5,10 +5,11 @@
 // Everything is made up, in a data folder of its own.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 process.env.CHIEFMATE_DATA = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-digest-'));
 process.env.CODEX_HOME = path.join(process.env.CHIEFMATE_DATA, 'codex');
@@ -16,7 +17,7 @@ process.env.CHIEFMATE_TEST = '1';
 process.env.CHIEFMATE_SMOKE = '1';
 const temp = process.env.CHIEFMATE_DATA;
 after(() => {
-  rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
+  removeTestFolder(temp);
 });
 const { briefTick } = await import('../src/deliveries.mjs');
 const { readSpend } = await import('../src/consumption.mjs');

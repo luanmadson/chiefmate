@@ -1,8 +1,9 @@
 // The Windows launcher must leave the app free and pass the tool's arguments, input, output and exit code unchanged.
+// It also gives each check a temporary folder of its own and removes it at the end.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -71,6 +72,25 @@ test('a refused Windows processor limit fails the check before it starts', { ski
   assert.equal(result.code, 1, result.err);
   assert.match(result.err, /check did not start/);
   assert.equal(result.out, '');
+});
+
+test('each check gets a temporary folder of its own, passed to its children and removed when it ends', async () => {
+  const sample = [
+    "const fs = require('node:fs'), os = require('node:os'), path = require('node:path');",
+    "const dir = os.tmpdir();",
+    "fs.mkdirSync(path.join(dir, 'left', 'deep'), { recursive: true });",
+    "fs.writeFileSync(path.join(dir, 'left', 'deep', 'made-up.txt'), 'left by a test');",
+    "const nested = require('node:child_process').execFileSync(process.execPath, ['-p', 'require(\"node:os\").tmpdir()'], { encoding: 'utf8' }).trim();",
+    "console.log(JSON.stringify({ dir, nested, temp: process.env.TEMP, tmp: process.env.TMP, tmpdir: process.env.TMPDIR }));",
+  ].join('\n');
+  const result = await check([launcher, '-e', sample]);
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.err, '');
+  const { dir, ...seen } = JSON.parse(result.out);
+  assert.equal(path.dirname(dir), os.tmpdir());
+  assert.match(path.basename(dir), /^cm-check-/);
+  assert.deepEqual(seen, { nested: dir, temp: dir, tmp: dir, tmpdir: dir });
+  assert.equal(existsSync(dir), false);
 });
 
 test('background work shares half the logical processors, with one at least and eight at most', () => {

@@ -3,10 +3,11 @@
 // model and level its steps get. They keep their own data folder (CHIEFMATE_DATA when given, else a temporary one
 // removed at the end) and their own Codex folder, with a catalog of their own (CODEX_HOME).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-codexaccount-'));
@@ -29,7 +30,7 @@ const { accountsParallel, configuredParallel, sessionNow } = await import('../sr
 const { codexLevels, codexStepArgs, toolEffort } = await import('../src/tools.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 const settings = (codex = {}, projects = {}) => ({

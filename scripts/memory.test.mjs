@@ -5,10 +5,11 @@
 // is read (CH-876), and a memory given back whole (the old form) only adds what no drawer has. Everything is made up, in its own data folder: CHIEFMATE_DATA when given, else
 // a temporary one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-memory-'));
@@ -159,7 +160,7 @@ test('memory: a decision is taken out by its number, to the archive', () => {
 });
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 test('memory: a front not updated for two days is marked where it is read, the drawer unchanged; a step\'s marks follow the drawers (CH-876)', () => {

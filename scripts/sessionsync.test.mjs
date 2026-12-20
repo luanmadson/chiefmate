@@ -8,10 +8,11 @@
 // again), else a temporary one.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-sync-'));
@@ -58,8 +59,8 @@ const { t } = await import('../src/i18n.mjs');
 
 after(() => {
   news.stopSessionNews();
-  rmSync(work, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(work);
+  if (own) removeTestFolder(temp);
 });
 
 let count = Number(String(Date.now()).slice(-8));

@@ -6,10 +6,11 @@
 // again), else a temporary one.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-reply-'));
@@ -56,8 +57,8 @@ const { formatDateTime } = await import('../src/i18n.mjs');
 
 after(() => {
   for (const id of [...live.keys()]) live.delete(id);
-  rmSync(work, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(work);
+  if (own) removeTestFolder(temp);
 });
 
 const at = '2026-12-05T13:40:00.000Z';

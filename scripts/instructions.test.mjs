@@ -4,10 +4,11 @@
 // mark, and the notes said afterwards. Made-up settings and texts in files of their own; the rest goes to its own data
 // folder: CHIEFMATE_DATA when given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-instructions-'));
@@ -20,8 +21,8 @@ const { lineDiff, saveChanges } = await import('../src/context.mjs');
 // Each run its own folder of files, so a second run on the same data starts clean.
 const box = mkdtempSync(path.join(temp, 'instructions-test-'));
 after(() => {
-  rmSync(box, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(box);
+  if (own) removeTestFolder(temp);
 });
 let count = 0;
 const files = () => {

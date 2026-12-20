@@ -2,17 +2,18 @@
 // inside Chiefmate's own clone (a project with no clone of the owner's), Chiefmate being one of the projects.
 // Everything is made up, in a data folder of its own.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-charge-'));
 process.env.CHIEFMATE_SMOKE = '1';
 const temp = process.env.CHIEFMATE_DATA;
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 const { rulePath } = await import('../src/access.mjs');
 const { chargeSystem, chargeTurn, crewHold, goingState, mattersText, openMatters, turnChanges } = await import('../src/charge.mjs');

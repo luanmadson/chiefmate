@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-sessions-'));
@@ -89,8 +90,8 @@ process.env.CODEX_HOME = path.join(work, 'codex-home');
 const sessions = await import('../src/sessions.mjs');
 
 after(() => {
-  rmSync(work, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(work);
+  if (own) removeTestFolder(temp);
 });
 
 let count = Number(String(Date.now()).slice(-8));
