@@ -602,7 +602,7 @@ Open: <what was left open or still to decide, one to three sentences, or "none">
 Take every fact (commits, pull requests, branches, files) only from the session below: name none it doesn't name.
 
 ${digest}`;
-  const answer = ask ? await ask(prompt, config).catch(() => null) : null;
+  const answer = ask ? await ask(prompt, config, { project: session.project, tool: session.tool, trigger: 'session' }).catch(() => null) : null;
   const lastSaid = [...items].reverse().find(e => e.kind === 'say')?.text ?? '';
   const summary = parseSummary(answer) ?? { done: clip(lastSaid, 600), open: '' };
   saveWorkNote(session.project, { session: session.id, tool: session.tool, started: session.started ?? session.created ?? null, ...(session.member ? { member: session.member, memberName: session.memberName ?? session.member } : {}), ...summary });

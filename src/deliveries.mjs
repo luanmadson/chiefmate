@@ -1000,18 +1000,19 @@ export function runText(run) {
 
 /** The text a brief is made from: the file's (its start and end), else its run's reports; null when there is none. */
 async function briefText(e, config) {
+  const run = e.run ? readRun(e.run) : null;
+  if (run && run.project !== e.project) return null;
   if (e.type === 'file' && e.kind !== 'pdf') {
     let bytes = null;
     if (e.ref?.path) bytes = head(e.ref.path, e.kind === 'markdown' ? MD_FULL : 64 * 1024);
     else if (e.ref?.run) {
-      const run = readRun(e.ref.run);
-      const list = run ? await runFiles(run, config).catch(() => null) : null;
+      if (!run || e.ref.run !== run.id) return null;
+      const list = await runFiles(run, config).catch(() => null);
       if (list?.dir) bytes = await git(list.dir, ['cat-file', 'blob', `${list.branch}:${e.ref.file}`], { buffer: true }).catch(() => null);
     }
-    if (bytes?.length) return { about: ABOUT[e.kind === 'table' ? 'table' : 'file'], text: excerpt(decodeText(bytes)) };
+    if (bytes?.length) return { about: ABOUT[e.kind === 'table' ? 'table' : 'file'], text: excerpt(decodeText(bytes)), run };
   }
-  const run = e.run ? readRun(e.run) : null;
-  return run ? { about: ABOUT[e.type] ?? ABOUT.file, text: runText(run) } : null;
+  return run ? { about: ABOUT[e.type] ?? ABOUT.file, text: runText(run), run } : null;
 }
 
 let ticking = false;
@@ -1039,22 +1040,28 @@ export async function briefTick({
       if (calls >= perTick || used >= perDay) break;
       const version = e.brief.version;
       const input = await read(e, conf).catch(() => null);
-      // Marked tried before the call: a call that dies or a restart does not make it again.
-      if (input?.text) used++;
+      // Mark the version before the call. A rebuild or another answer during the file read takes precedence.
+      let marked = false;
       patchStore(data, s => {
-        s.briefs[e.key] = { ...(s.briefs[e.key]?.version === version ? s.briefs[e.key] : e.brief), tried: version };
+        const current = s.briefs[e.key];
+        if (e.brief.version !== version || current?.version !== store.briefs[e.key]?.version ||
+            current?.source === 'model' || current?.tried === version) return;
+        marked = true;
+        if (input?.text) used++;
+        s.briefs[e.key] = { ...(current?.version === version ? current : e.brief), tried: version };
         s.briefDay = { day, count: used };
       });
-      if (!input?.text) continue;
+      if (!marked || !input?.text) continue;
       calls++;
-      const got = await ask({ title: e.title, about: input.about, text: input.text, config: conf }).catch(() => null);
+      const got = await ask({ title: e.title, about: input.about, text: input.text, config: conf, project: e.project, run: input.run }).catch(() => null);
       if (!got) continue;
       const brief = { ...composeBrief({ type: e.type, title: e.title, model: got, lang: conf.language || 'en' }), version, at: now(), tried: version };
       patchStore(data, s => {
-        // the content changed meanwhile: this brief is of an older version
-        if (!s.briefs[e.key] || s.briefs[e.key].version === version) s.briefs[e.key] = brief;
+        // Keep any newer version or result saved while the model was answering.
+        if (s.briefs[e.key]?.version !== version || s.briefs[e.key].source === 'model' || e.brief.version !== version) return;
+        s.briefs[e.key] = brief;
+        e.brief = brief;
       });
-      if (e.brief.version === version) e.brief = brief;
     }
   } catch (error) {
     console.error(`Deliveries' briefs: ${error.message}`);
