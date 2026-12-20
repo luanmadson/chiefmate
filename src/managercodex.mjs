@@ -7,7 +7,7 @@ import { codexEnv } from './accounts.mjs';
 import { deniedCommands, deniedPaths } from './codexguard.mjs';
 import { boxesOf } from './messagebox.mjs';
 import { protectedFolders } from './owner.mjs';
-import { codexEnvironment, codexHome, codexWindowsSandbox, guardWorks, runTool, signedIn, toolAvailable, windowsToolAdvice } from './tools.mjs';
+import { checkGuard, codexEnvironment, codexHome, codexWindowsSandbox, runTool, signedIn, toolAvailable, windowsToolAdvice } from './tools.mjs';
 import { DATA, ensureDir, ROOT, writeJson } from './util.mjs';
 import { t } from './i18n.mjs';
 
@@ -29,8 +29,21 @@ function readNotes(file) {
   return readFileSync(file, 'utf8');
 }
 
+// Only repeat a timed-out preflight, before any turn, grant or note copy. Both probes must pass together.
+async function managerGuard(file, env, summary, canRetry) {
+  const report = (attempt, result) => console.error('Manager guard:', new Date().toISOString(),
+    summary ? 'summary' : 'answer', { attempt, ...result });
+  const first = await checkGuard(file, env, { summary });
+  if (first.ok) return true;
+  report(1, first);
+  if (summary || ![first.probe, first.read].every(x => x === 'ok' || x === 'timeout') || !canRetry()) return false;
+  const second = await checkGuard(file, env);
+  report(2, second);
+  return second.ok;
+}
+
 // The caller checks readiness before taking any messages out of the queue permanently.
-export async function prepareCodexManager(config, account, disallowed, { summary = false, answerId = randomUUID() } = {}) {
+export async function prepareCodexManager(config, account, disallowed, { summary = false, answerId = randomUUID(), canRetry = () => true } = {}) {
   if (!account?.codex || account.codex.standby || !toolAvailable(config, 'codex') || !(await signedIn('codex'))) {
     throw new Error(t('Codex is unavailable for the manager. Check its settings and sign-in.'));
   }
@@ -39,7 +52,7 @@ export async function prepareCodexManager(config, account, disallowed, { summary
   const guardFile = path.join(ensureDir(manager), summary ? 'codex-summary.guard.json' : 'codex.guard.json');
   const paths = [...protectedFolders(), ...deniedPaths(disallowed), home, path.join(ROOT, 'config'), guardFile];
   writeJson(guardFile, { paths, commands: deniedCommands(disallowed), summary });
-  if (!(await guardWorks(guardFile, codexEnvironment(codexEnv(account)), { summary }))) {
+  if (!(await managerGuard(guardFile, codexEnvironment(codexEnv(account)), summary, canRetry))) {
     throw new Error(t("Chiefmate's guard for Codex did not respond. The manager did not start."));
   }
   ensureDir(work);

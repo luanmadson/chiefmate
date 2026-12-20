@@ -1149,7 +1149,7 @@ export const answerTrigger = (items = [], resuming = null) => (items.some(m => !
  * The text the manager receives: your message, or the queue in order with the time of each one, the agents' messages and
  * Chiefmate's news. cut: the answer cut off by the plan's usage limit that this one finishes (see cutMessage).
  */
-export function composeMessage(owner, items, interrupted = null, cut = null, tool = 'claude') {
+export function composeMessage(owner, items, interrupted = null, cut = null, tool = 'claude', recovering = false) {
   const parts = [];
   const mine = items.filter(m => !isNews(m) && !isAgent(m));
   const agents = items.filter(isAgent);
@@ -1162,6 +1162,9 @@ export function composeMessage(owner, items, interrupted = null, cut = null, too
   const returned = items.filter(m => m.returned).map(m => m.returned).sort()[0];
   if (returned) {
     parts.push(`[System message from Chiefmate, not from ${owner}] Some of what follows waited in the queue since ${formatDateTime(returned)}: Chiefmate's own code broke before your answer to it could begin (Chiefmate's error, not yours). It reaches you now: check what changed since before you act on it.`);
+  }
+  if (recovering || returned) {
+    parts.push(`[System message from Chiefmate] Answer the pending request once. A successful reply closes any manager failure alert and removes its "Call engineering" button, even if a check during this turn still shows it. Do not direct ${owner} to that alert or button. Distinguish a recovered conversation from a fix for the underlying problem. Only suggest actions that will still be available after this reply.`);
   }
   if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${ownText(mine[0], owner, tool)}`);
   else if (mine.length) {
@@ -1260,7 +1263,10 @@ async function answer(items, resuming = null, { gather = situation, chosen } = {
     const account = chosen.account;
     const tool = account.codex ? 'codex' : 'claude';
     const { model, effort } = managerLevels(tool, manager, account, config);
-    const prepared = account.codex ? await prepareCodexManager(config, account, CHAT_DISALLOWED, { answerId: items[0]?.id }) : null;
+    const prepared = account.codex ? await prepareCodexManager(config, account, CHAT_DISALLOWED, {
+      answerId: items[0]?.id, canRetry: () => !chat.interrupting && !held(),
+    }) : null;
+    const recovering = !!managerFailing();
     const spare = chosen.spare ? `${chosen.from.id}>${account.id}` : null;
     if (spare && state.manager.spare !== spare) {
       addMessage('system', t('The account {from} {why}: the manager answers on {to} meanwhile, with the same conversation.', { from: accountLabel(chosen.from), why: outReason(chosen.out), to: accountLabel(account) }));
@@ -1324,7 +1330,7 @@ async function answer(items, resuming = null, { gather = situation, chosen } = {
           })
         : null;
       sentWhole = !changes;
-      return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming, tool)}`;
+      return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming, tool, recovering)}`;
     };
     let sessionId = null; // the session of the turn going on (Claude Code's own id, once it starts)
     let acted = 0; // the actions of the turn going on
@@ -1458,8 +1464,13 @@ async function answer(items, resuming = null, { gather = situation, chosen } = {
       if (handled.length && summaryTimes(config).length) noteQuiet(handled);
       delete state.manager.interrupted; // this message told it
       // Claude Code's failure counts toward the alert; one stopped on purpose doesn't.
-      if (r.ok) noteAnswered();
-      else if (!r.canceled) noteFailure(r.error || r.text);
+      if (r.ok) {
+        noteAnswered();
+        // If the reply still mentions the outgoing card, give its actual status without rewriting the answer.
+        if (recovering && /call engineering|chamar (?:a )?engenharia|the manager is failing|o gerente está falhando/i.test(r.text) && !managerFailing()) {
+          addMessage('system', t('The manager answered again. The failure notice and its engineering button have closed. You do not need to resend your message.'));
+        }
+      } else if (!r.canceled) noteFailure(r.error || r.text);
     }
     let compacted = 0;
     if (r.session && (!account.codex || r.ok || resumed || !!r.text || r.canceled || cut || acted)) {

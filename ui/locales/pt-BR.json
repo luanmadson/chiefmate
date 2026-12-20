@@ -3095,6 +3095,7 @@
   "A window reset used can't be given back.": "Uma redefinição da janela usada não pode ser devolvida.",
   "Not using one now: {why}.": "Sem usar uma agora: {why}.",
   "The manager is failing": "O gerente está falhando",
+  "The manager answered again. The failure notice and its engineering button have closed. You do not need to resend your message.": "O gerente voltou a responder. O aviso de falha e o botão de chamar a engenharia já saíram da tela. Você não precisa reenviar a mensagem.",
   "{count} answers in a row failed: {error}": "{count} respostas seguidas falharam: {error}",
   "The same error came back: {error}": "O mesmo erro voltou: {error}",
   "Chiefmate: the manager is failing": "Chiefmate: o gerente está falhando",
