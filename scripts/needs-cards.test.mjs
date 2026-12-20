@@ -4,11 +4,12 @@
 // reaches GitHub. They keep their own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass
 // again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { decisionChanges, decisionFacts } from '../ui/needs.js';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cards-'));
@@ -24,7 +25,7 @@ const { projectPulse, managerSettles, countedCard } = await import('../src/pulse
 const { ownerOnly } = await import('../src/server.mjs');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 // Every name is new on each run, so the same data folder can be used again.

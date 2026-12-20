@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-fronts-'));
@@ -24,8 +25,8 @@ const { citedPaths, closeFront, frontLines, frontsView, frontUnits, maxFronts, m
 const { copyHolders, editQueued, frontNow, frontsFor, frontWait, markFront, pickNext, queueControl, queueManagerLines, withinAccounts } = queue;
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
-  rmSync(repos, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
+  removeTestFolder(repos);
 });
 
 const marked = (id, project, more = {}) => ({ id, project, status: 'queued', front: { by: 'manager', at: '2026-12-06T10:00:00Z' }, ...more });

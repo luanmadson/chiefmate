@@ -2,10 +2,11 @@
 // ("--same-as", "gap merge") and becomes a proposal the second time; a new gap that looks like an open one is pointed out.
 // They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-gaps-'));
@@ -13,7 +14,7 @@ process.env.CHIEFMATE_TEST = '1';
 const { closeGap, mergeGap, readGaps, recordGap, similarGaps } = await import('../src/gaps.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 const config = { owner: 'Ana', language: 'en', projects: { chiefmate: { name: 'Chiefmate' } } };

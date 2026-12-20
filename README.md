@@ -1576,7 +1576,7 @@ English is the source. The app, the notifications and the reports follow `langua
 
 ## Development
 
-On Windows, `npm run check`, `npm test` and `npm run smoke` share a set of logical processors across checkouts (half the computer, at least one and at most eight). A check already within the limit keeps its processors. If Windows refuses the limit, the check reports the problem and stops before starting the work. Running a test directly with `node` skips this launcher.
+On Windows, `npm run check`, `npm test` and `npm run smoke` share a set of logical processors across checkouts (half the computer, at least one and at most eight). A check already within the limit keeps its processors. If Windows refuses the limit, the check reports the problem and stops before starting the work. Each of these checks also gets a temporary folder of its own (`TEMP`, `TMP` and `TMPDIR` point to it, for the tests and the tools they start), removed when it ends, trying again while Windows still holds a file: if something is left, the check names that folder. Running a test directly with `node` skips this launcher.
 
 - `npm run check` checks the syntax of every script and lists any text without a translation, or with a broken count choice (`{count:one|other}`, so a count reads "1 file", "2 files"; a "(s)" only gets a warning). A script it couldn't check is named with the reason and the error's code (for example `EPERM`, when a sandbox refuses to start Node.js), and the check ends with "Check failed".
 - `npm test` runs the unit tests (`scripts/unit.mjs`, with `node:test`, and `scripts/energy.test.mjs` for energy saving, with a made-up Windows: the computer never sleeps nor restarts): the file viewer's checks of paths, the opening on the computer of a file of your user folder (with nothing really opened) and its CSV and XLSX readers; the deliveries' choice of files, study folders, titles and summaries, and their new and read state (in temporary folders, with nothing written in the project).
@@ -1585,7 +1585,7 @@ On Windows, `npm run check`, `npm test` and `npm run smoke` share a set of logic
   - `scripts/follow-ui.test.mjs`: the conversations keep your place (`ui/follow.js`), in headless Edge or Chrome over made-up messages (skipped without one).
   - `scripts/away.test.mjs`: away mode with energy saving: on with it, back when you turn it off or use the app again, and the manager's switch: off freely, on only on the owner's words, an away that using the app doesn't end.
 - `npm run smoke` starts a temporary Chiefmate on a spare port, with no queue, schedule or updates and with records of its own in a temporary folder (`CHIEFMATE_DATA`), and checks that the app and the API answer. It never starts a real answer of the manager.
-  - It removes its temporary folders as it ends, and any left over a day ago by a test cut off midway.
+  - It removes its temporary folders as it ends. Run directly with `node`, it also removes any left over a day ago by a test cut off midway.
 - [docs/playbook.md](docs/playbook.md) has the rules for changing Chiefmate, for the crew and for people alike.
 
 ## Folders

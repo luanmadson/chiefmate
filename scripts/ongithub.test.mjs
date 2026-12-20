@@ -7,10 +7,11 @@
 // any other call of gh would fail. Its own data folder: CHIEFMATE_DATA when given, else a temporary one removed at
 // the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-ongithub-'));
@@ -35,8 +36,8 @@ const { cardOutcomes } = await import('../ui/outcomes.js');
 const { kindOf } = await import('../ui/needs.js');
 
 after(() => {
-  rmSync(scene, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(scene);
+  if (own) removeTestFolder(temp);
 });
 
 // "site": someone else reviews and merges its work; "shop": the owner's own repository.

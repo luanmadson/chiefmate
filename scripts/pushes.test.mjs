@@ -2,17 +2,18 @@
 // temporary folder of its own.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-pushes-data-'));
 process.env.CHIEFMATE_TEST = '1';
 const { pushFacts } = await import('../src/pushes.mjs');
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-pushes-'));
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
+after(() => removeTestFolder(root));
 
 const git = (dir, ...args) => {
   const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });

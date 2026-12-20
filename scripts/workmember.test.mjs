@@ -7,10 +7,11 @@
 // up, in its own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-member-'));
@@ -58,11 +59,10 @@ const { loadConfig, projectCrew, redactConfig } = await import('../src/config.mj
 after(async () => {
   // a stand-in still ending its turn keeps its folder busy for a moment
   await new Promise(r => setTimeout(r, 4500));
-  const gone = { recursive: true, force: true, maxRetries: 10, retryDelay: 300 };
-  rmSync(clone, gone);
-  rmSync(fake, gone);
-  rmSync(calls, gone);
-  if (own) rmSync(temp, gone);
+  removeTestFolder(clone);
+  removeTestFolder(fake);
+  removeTestFolder(calls);
+  if (own) removeTestFolder(temp);
 });
 
 let count = Number(String(Date.now()).slice(-8));

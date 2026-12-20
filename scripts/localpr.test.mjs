@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-localpr-'));
@@ -88,8 +89,8 @@ const localpr = await import('../src/localpr.mjs');
 const { cardOutcomes } = await import('../ui/outcomes.js');
 
 after(() => {
-  rmSync(scene, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(scene);
+  if (own) removeTestFolder(temp);
 });
 
 const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true, stdio: 'pipe' }).trim();

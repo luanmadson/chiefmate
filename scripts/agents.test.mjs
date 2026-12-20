@@ -3,10 +3,11 @@
 // Chiefmate keeps beside it (from the final review, the owner's words, the manager's command), which the agent can't
 // change. Everything is made up, in its own data folder: CHIEFMATE_DATA when given, else a temporary one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-agents-'));
@@ -28,7 +29,7 @@ test('agents: a memory is kept whole, past the old ceiling of 8000 characters, a
 });
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  if (own) removeTestFolder(temp);
 });
 
 // A key and a project of their own in each test, so a run twice on the same folder passes again.

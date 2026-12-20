@@ -1,19 +1,20 @@
 // A real local Git history and an isolated data folder. No sign-in, network or model calls.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { cardOutcomes } from '../ui/outcomes.js';
+import { removeTestFolder } from './fixtures.mjs';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-local-review-'));
 process.env.CHIEFMATE_DATA = root;
 process.env.CHIEFMATE_SMOKE = '1';
 const { decide, decisionCards } = await import('../src/decisions.mjs');
 const { readDecisionLog, readRun, saveRun } = await import('../src/store.mjs');
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+after(() => removeTestFolder(root));
 
 function fixture() {
   const dir = mkdtempSync(path.join(root, 'clone-'));

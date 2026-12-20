@@ -5,10 +5,11 @@
 // matter's page as the app draws it. Everything is made up, in its own data folder: CHIEFMATE_DATA when given (run
 // twice on the same one, they pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-threads-'));
@@ -23,7 +24,7 @@ const { loadConfig } = await import('../src/config.mjs');
 const ui = await import('../ui/matters.js');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 // The settings' first project (config/example.json's "my-site", or yours).

@@ -3,10 +3,11 @@
 // project of the settings, is in the smoke test ("A run that only waits for another's work"). Its own data folder:
 // CHIEFMATE_DATA when given, else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-planning-'));
@@ -16,7 +17,7 @@ const { decisionCards } = await import('../src/decisions.mjs');
 const { saveRun } = await import('../src/store.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true, maxRetries: 5 });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 const config = { owner: 'Ana', language: 'en', projects: {} };

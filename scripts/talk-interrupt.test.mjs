@@ -5,10 +5,11 @@
 // ends. A stand-in Claude Code plays the agent. Everything is made up, in its own data folder: CHIEFMATE_DATA when given
 // (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, mock, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-interrupt-'));
@@ -30,8 +31,8 @@ const within = (promise, ms = 8000) => Promise.race([promise, new Promise(resolv
 
 after(() => {
   for (const id of [...live.keys()]) live.delete(id);
-  rmSync(scratch, { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(scratch);
+  if (own) removeTestFolder(temp);
 });
 
 test('Interrupt stops the turn and the step waits for the owner, then tells the agent once', async () => {

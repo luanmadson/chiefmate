@@ -19,6 +19,23 @@ export function removeFolders(folders, remove = rmSync) {
   });
 }
 
+/**
+ * Removes a test's own folder when it ends. Windows can hold a file for a moment after a process ends (an antivirus scan,
+ * a handle still closing), and rmSync gives up at once on that in Node 24 even with maxRetries: wait and try again here.
+ * It stays synchronous, so a teardown keeps its order. A folder still held after that fails the teardown, and `npm test`
+ * removes its own folder at the end.
+ */
+export function removeTestFolder(folder, { tries = 10, wait = 200, remove = rmSync } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return remove(folder, { recursive: true, force: true });
+    } catch (error) {
+      if (attempt >= tries || !['EBUSY', 'ENOTEMPTY', 'EPERM'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * wait);
+    }
+  }
+}
+
 /** Removes the records and viewer folders that smoke tests cut off midway left in `dir`: over a day old, so never those of a test going on. */
 export function sweepSmokeFolders(dir, now = Date.now()) {
   let names;

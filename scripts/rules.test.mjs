@@ -2,11 +2,12 @@
 // `node src/cli.mjs project-rules`. Made-up projects, settings and prompt builder document only.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTestFolder } from './fixtures.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-rules-'));
@@ -14,7 +15,7 @@ process.env.CHIEFMATE_DATA ??= path.join(temp, 'data');
 const { DOCS_RULE, LINE_MAX, RULES_MAX, allRules, projectRules, rulesText, standingRulesLine } = await import('../src/rules.mjs');
 const { redactConfig } = await import('../src/config.mjs');
 
-after(() => rmSync(temp, { recursive: true, force: true }));
+after(() => removeTestFolder(temp));
 
 // A builder document like the owner's: a project block, an environment, and automatic rule blocks.
 const BUILDER = `# Ambientes

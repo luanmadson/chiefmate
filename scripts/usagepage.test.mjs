@@ -2,16 +2,17 @@
 // moment…"): told apart from a page that changed, tried again once a day, told once, and never acted on by a window
 // reset (src/windowreset.mjs). On made-up pages only: no browser opens. They keep their own data folder.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-usagepage-'));
 process.env.CHIEFMATE_DATA = dir;
 process.env.CHIEFMATE_TEST = '1';
 delete process.env.CHIEFMATE_SMOKE;
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(() => removeTestFolder(dir));
 const { readerStatus, readingDue, readUsagePage, securityCheck } = await import('../src/usagepage.mjs');
 const { reasonText, useWindowReset } = await import('../src/windowreset.mjs');
 

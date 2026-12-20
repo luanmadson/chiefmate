@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { removeTestFolder } from './fixtures.mjs';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'cm-live-'));
 const app = path.join(root, 'app');
@@ -70,7 +71,7 @@ async function settled(id) {
 }
 after(async () => {
   await sleep(400);
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  removeTestFolder(root);
 });
 
 test('a partial test checkout removal is reported only to its own conversation, even after the folder is gone', async () => {

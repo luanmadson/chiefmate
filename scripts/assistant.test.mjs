@@ -1,15 +1,16 @@
 // Assistant presentation never moves memory, rewrites an old message or changes an authorization.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { assistantLabels } from '../ui/assistant.js';
+import { removeTestFolder } from './fixtures.mjs';
 
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-assistant-'));
 process.env.CHIEFMATE_DATA = temp;
 process.env.CHIEFMATE_SMOKE = '1';
-after(() => rmSync(temp, { recursive: true, force: true }));
+after(() => removeTestFolder(temp));
 
 const { assistantView, assistantVoice, cleanSubject, conversationLabel } = await import('../src/assistant.mjs');
 const { loadAgents, projectCrew } = await import('../src/config.mjs');

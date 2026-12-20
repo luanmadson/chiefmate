@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-visit-'));
 process.env.CHIEFMATE_DATA = dir;
 process.env.CHIEFMATE_TEST = '1';
 process.env.CHIEFMATE_CODEX = path.join(dir, 'stand-in.mjs');
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+after(() => removeTestFolder(dir));
 const { codexEvents, runTool } = await import('../src/tools.mjs');
 const { crewVisits, visitLines } = await import('../src/runs.mjs');
 const { readAttempt } = await import('../src/resume.mjs');

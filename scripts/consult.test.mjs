@@ -7,17 +7,18 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 process.env.CHIEFMATE_DATA = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-consult-data-'));
 process.env.CHIEFMATE_TEST = '1';
 const data = process.env.CHIEFMATE_DATA;
-after(() => rmSync(data, { recursive: true, force: true, maxRetries: 5 }));
+after(() => removeTestFolder(data));
 const { rulePath } = await import('../src/access.mjs');
 const { cancelConsults, consultMark, consultNow, consultOptions, consultRoute, consultSystem, holdReason, ownerMention, questionText, resolveMember, startConsult } = await import('../src/consult.mjs');
 const { WORKSPACES } = await import('../src/util.mjs');
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-consult-'));
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
+after(() => removeTestFolder(root));
 
 const write = (file, text = 'x') => {
   mkdirSync(path.dirname(file), { recursive: true });

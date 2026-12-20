@@ -4,10 +4,11 @@
 // are made-up objects saved nowhere; the rest goes to its own data folder: CHIEFMATE_DATA when given (run twice on the
 // same one, they pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-away-'));
@@ -20,7 +21,7 @@ const { ownerOnly } = await import('../src/server.mjs');
 const { readState, saveState } = await import('../src/store.mjs');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 const noSave = () => {};

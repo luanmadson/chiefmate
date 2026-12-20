@@ -1,17 +1,18 @@
 // Tests of the conflict fixes Chiefmate queues (src/merge.mjs, made-up runs and local repositories only), the
 // manager's merge and the local merge into a clone of its own (a temporary git repository).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-merge-'));
 process.env.CHIEFMATE_DATA = path.join(temp, 'data');
 process.env.CHIEFMATE_TEST = process.env.CHIEFMATE_SMOKE = '1';
 const { queueFix } = await import('../src/merge.mjs');
 
-after(() => rmSync(temp, { recursive: true, force: true }));
+after(() => removeTestFolder(temp));
 
 test('a fix of a fix whose old run was merged since gets no fix of its own: it has nothing left to bring', () => {
   const config = { projects: { p: {} } };

@@ -167,7 +167,7 @@ Pick one thing and finish it. Say in your report which issue it closes, if any.
 
 ## How to test
 
-The npm commands below go through `scripts/check-runner.mjs`. On Windows, it applies the processor limit from `src/background.mjs` before starting Node so test workers and their children share the same processors across checkouts. It keeps an existing allocation within the limit. If the limit cannot be applied, the check fails before starting. Keep the same arguments, streams and exit codes on every platform.
+The npm commands below go through `scripts/check-runner.mjs`. On Windows, it applies the processor limit from `src/background.mjs` before starting Node so test workers and their children share the same processors across checkouts. It keeps an existing allocation within the limit. If the limit cannot be applied, the check fails before starting. On every platform, it gives the check a temporary folder of its own (`TEMP`, `TMP`, `TMPDIR`), removes it once Node has ended and names it if Windows still holds a file. A test removes its own folders at the end with `removeTestFolder` (`scripts/fixtures.mjs`), which tries again while Windows holds a file: `rmSync` gives up at once on that in Node 24. Keep the same arguments, streams and exit codes on every platform.
 
 - `npm run check`: the syntax of every script, and the translations.
 - `npm test`: the unit tests (`scripts/unit.mjs` and the modules' own `scripts/*.test.mjs`, `node:test`), with made-up files in a temporary folder.

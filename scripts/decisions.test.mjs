@@ -3,17 +3,18 @@
 // recommendation a merge card reads in the final review's verdict (verdictRecommendation, defect #179).
 // A stand-in gh: nothing reaches GitHub. Its own data folder, removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-decisions-'));
 process.env.CHIEFMATE_DATA ??= path.join(temp, 'data');
 const { closeUnreplaced, verdictRecommendation } = await import('../src/decisions.mjs');
 const { t } = await import('../src/i18n.mjs');
 
-after(() => rmSync(temp, { recursive: true, force: true }));
+after(() => removeTestFolder(temp));
 
 test("the manager closes on the owner's words of the last day: never without them, nor on words they never wrote", async () => {
   const config = { projects: { p: { repository: 'https://github.com/o/r' } } };

@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-box-'));
@@ -18,7 +19,7 @@ const { BOX_FAILS, DAY_MANY, boxesOf, channelOf, channelsSummary, checkBoxes, ma
 const { uhOhFile, uhOhWav } = await import('../src/sound.mjs');
 
 after(() => {
-  if (own) rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  if (own) removeTestFolder(temp);
 });
 
 const config = {

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { sampleAudienceAnswer } from './fixtures.mjs';
+import { removeTestFolder, sampleAudienceAnswer } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-audience-'));
@@ -59,8 +59,8 @@ before(async () => {
 after(() => {
   endpoint.closeAllConnections?.();
   endpoint.close();
-  rmSync(path.join(temp, 'audience-tests'), { recursive: true, force: true });
-  if (own) rmSync(temp, { recursive: true, force: true });
+  removeTestFolder(path.join(temp, 'audience-tests'));
+  if (own) removeTestFolder(temp);
 });
 const configWith = (audience, extra = {}) => ({ projects: { demo: { name: 'Demo', audience }, plain: { name: 'Plain' }, ...extra } });
 

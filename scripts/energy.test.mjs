@@ -2,10 +2,11 @@
 // nor restarts, and no alarm is registered. They keep their own data folder: CHIEFMATE_DATA when given (run twice on the
 // same one, they pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-energy-'));
@@ -25,7 +26,7 @@ const { decide, inNight, isRemoteUse, nightOf, restartRefusal, windowsProblems }
 
 after(() => {
   energy.stopEnergy();
-  if (own) rmSync(temp, { recursive: true, force: true });
+  if (own) removeTestFolder(temp);
 });
 
 const MIN = 60_000;

@@ -5,11 +5,12 @@
 // their own data folder (CHIEFMATE_DATA when given, else a temporary one removed at the end).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTestFolder } from './fixtures.mjs';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-codexguard-'));
@@ -21,7 +22,7 @@ const { codexReadOnly, codexTools, shownArgs, shownServer } = await import('../s
 const { ASK_FIRST } = await import('../src/sessions.mjs');
 
 after(() => {
-  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
+  if (own) removeTestFolder(process.env.CHIEFMATE_DATA);
 });
 
 const HOME = 'C:/Users/ana';
