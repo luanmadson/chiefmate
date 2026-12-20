@@ -282,6 +282,7 @@ export function situation(libraries = []) {
   const usage = readUsage();
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const lines = [`Now: ${formatDateTime(new Date())} (${zone}). Reply in ${languageName(config.language || 'en')}.`];
+  if (updateInfo.browserWait) lines.push(`Automatic update deferred for the owner in a crew browser until ${formatDateTime(updateInfo.browserWait.until)} at the latest. Let it proceed automatically unless the owner explicitly asks to update now.`);
   lines.push(`Chiefmate ${VERSION}${updateInfo.waiting ? `; an approved update with ${updateInfo.waiting} change(s) is waiting to be installed${updateInfo.installing ? ` (being installed now: ${updateInfo.installing.stage})` : updateInfo.blocked ? ` (blocked: ${updateInfo.blocked})` : ''}` : ''}. Updates: "${updateInfo.mode}" mode${updateInfo.mode === 'pause' ? ' (the work going on pauses at a safe point and resumes after the restart)' : ' (installed once the crew and you are free)'}.${updateInfo.offMain ? ` ${offMainText(updateInfo.offMain)}` : ''}`);
   lines.push(focusLine(config));
   lines.push(steerManagerLine(config));
