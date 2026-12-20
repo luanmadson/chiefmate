@@ -588,13 +588,20 @@ export function spawnable(tool) {
  * pwsh.exe there failed every command with "CreateProcessAsUserW failed: 5 (Access is denied)". Without those folders,
  * Codex uses Windows PowerShell (System32), which the sandbox starts.
  */
-export function codexEnvironment(extra = {}) {
+export function codexEnvironment(extra = {}, { liveReview = false } = {}) {
   // every Codex process on the Codex account's folder, when it has one (its sign-in and its plan)
   const env = environment({ ...codexEnv(theCodexAccount()), ...extra });
   // Chiefmate's own Node.js first, for the guard Codex runs before each command (guardCommand).
   const node = path.dirname(process.execPath);
-  for (const key of Object.keys(env).filter(k => k.toLowerCase() === 'path')) {
-    const parts = String(env[key]).split(path.delimiter).filter(p => p && !(process.platform === 'win32' && /[\\/]WindowsApps([\\/]|$)/i.test(p)));
+  // A Store module inherited from PowerShell 7 can shadow the Windows PowerShell
+  // utility module, hiding Get-FileHash when a new session verifies its output.
+  const store = /[\\/]WindowsApps([\\/]|$)/i;
+  for (const key of Object.keys(env)) {
+    if (liveReview && process.platform === 'win32' && key.toLowerCase() === 'psmodulepath') {
+      env[key] = String(env[key]).split(';').filter(p => !store.test(p)).join(';');
+    }
+    if (key.toLowerCase() !== 'path') continue;
+    const parts = String(env[key]).split(path.delimiter).filter(p => p && !(process.platform === 'win32' && store.test(p)));
     env[key] = [node, ...parts.filter(p => path.resolve(p).toLowerCase() !== path.resolve(node).toLowerCase())].join(path.delimiter);
   }
   return env;
@@ -890,13 +897,19 @@ export async function checkGuard(rulesFile, env = process.env, { summary = false
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, consult = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, autoReview = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, consult = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
+  // Only guarded live sessions opt in. Codex can review a flagged command within its
+  // sandbox. It cannot approve an escalation, a rule prompt or a new permission.
+  const granular = { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false };
+  const approvals = autoReview && push && guardFile && !readOnly
+    ? ['-c', 'approval_policy=' + toml({ granular }), '-c', 'approvals_reviewer="auto_review"']
+    : ['-c', 'approval_policy="never"'];
   const common = [
     // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
     ...images.flatMap(file => ['-i', file]),
-    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
+    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, ...approvals,
     ...(reader || consult ? [
       ...(ephemeral ? ['--ephemeral'] : []),
       ...(consult ? ['-c', 'web_search="live"'] : []),
