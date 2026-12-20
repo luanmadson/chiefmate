@@ -1004,7 +1004,7 @@ export function fromAfar(route, body) {
 // What a command without the owner's key may do on this computer: what the command line lets an agent (a step, a live
 // session, the manager, the watchdog) do, and never as the owner. Anything else is the owner's: the
 // app and the owner's terminal send the key (src/owner.mjs). A route missing here needs the key.
-const PLAN_DECISIONS = ['triage', 'approve', 'later', 'discard', 'restore', 'reorder'];
+const PLAN_DECISIONS = ['card-update', 'triage', 'approve', 'later', 'discard', 'restore', 'reorder'];
 const DECIDED = ['proposed', 'triaged', 'approved', 'discarded'];
 // The radar: the crew adds and updates ideas; deciding on one is the owner's (the manager's on the owner's word).
 const RADAR_DECISIONS = ['choose', 'later', 'discard', 'restore'];

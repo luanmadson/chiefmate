@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { decisionFacts } from '../ui/needs.js';
+import { decisionChanges, decisionFacts } from '../ui/needs.js';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cards-'));
@@ -677,4 +677,24 @@ test("a proposal's Later sends it back to Planning as Future; Not now only leave
   assert.equal(decisions.verdictRecommendation('Recommendation: wait for the designer.').act, null);
   assert.equal(ownerOnly('/api/decide', { card: c.id, action: 'postpone' }), true, 'the click stays the owner\'s');
   for (const i of planItems().filter(x => x.title.startsWith('Faster cart') && !x.archived)) archiveItem(i.id);
+});
+
+test('a changed decision keeps its previous wording only while it is the same open card', () => {
+  const old = { id: 'a', kind: 'merge', project: 'shop', item: 1, run: 'one', url: 'x', risk: 'Slow', recommend: 'Wait' };
+  const one = { ...old, recommend: 'Check delivery', risk: 'Late', head: 'new' };
+  const changed = (cards, current, last = new Map()) => decisionChanges(cards, current, last, opened);
+  assert.equal(changed([], [old]).size, 0);
+  assert.equal(changed([old], [{ ...old, seen: true }]).size, 0);
+  const difference = changed([old], [one]);
+  assert.deepEqual(difference.get('a'), { at: opened, fields: ['head', 'risk', 'recommend'], previous: ['', 'Slow', 'Wait'] });
+  assert.deepEqual(changed([one], [one], difference), difference);
+  for (const field of ['id', 'run', 'item', 'project', 'url']) {
+    assert.equal(changed([old], [{ ...one, [field]: 'elsewhere' }], difference).size, 0);
+  }
+  assert.equal(changed([one], [], difference).size, 0);
+});
+
+test('an agent cannot annotate an approval as the owner', () => {
+  assert.equal(ownerOnly('/api/planning', { action: 'card-update' }), true);
+  assert.equal(ownerOnly('/api/planning', { action: 'card-update', by: 'manager' }), false);
 });

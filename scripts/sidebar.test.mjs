@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { BROWSERS, launch, newPage, sleep } from './phone-keyboard/cdp.mjs';
-import { activeWork, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects, turnGroups } from '../ui/sidebar.js';
+import { activeWork, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects, turnGroups, watchLine } from '../ui/sidebar.js';
 
 const time = i => new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
 const project = { id: 'shop', name: 'Shop', needs: { items: [] } };
@@ -73,7 +73,10 @@ test('Now, a project and its sidebar count working turns and running steps toget
   assert.equal(a.counts.active, 2);
   assert.equal(activityTitle(a, text => text), 'Price list · Inventory');
   assert.deepEqual(shortActivity(project, a, text => text).map(([kind]) => kind),
-    ['active', 'permission', 'owner', 'queued', 'other', 'other', 'other']);
+    ['active', 'active', 'permission', 'owner', 'queued', 'other', 'other', 'other']);
+  const compact = watchLine(shortActivity(project, a, text => text), a);
+  assert.deepEqual(compact.slice(0, 2).map(x => x[0]), ['active', 'active']);
+  assert.deepEqual(compact.slice(2), [['permission', '1', 'warn'], ['owner', '1', 'flag'], ['extra', '+4']]);
   assert.equal(sessionKind(s.sessions.open[4]), 'waiting');
   s.sessions.open[0].phase = 'waiting';
   assert.equal(activeWork([], s.sessions.open).count, 0);
@@ -206,7 +209,7 @@ test('desktop controls do not overlap and an update links to the right conversat
   const done = state(3, [session('a', 'waiting', { at: time(2), ok: true }), session('b', 'working')]);
   await draw(done);
   assert.deepEqual(await check(), before);
-  assert.equal(await page.eval("document.querySelector('.watch-active').textContent"), '1 ativo');
+  assert.equal(await page.eval("document.querySelector('.watch-active').textContent"), '1 conversa');
   assert.equal(await page.eval("document.querySelector('.watch-owner').textContent"), '1 aguarda você');
   const pulse = () => page.eval("getComputedStyle(document.querySelector('.watch-row')).animationName");
   assert.equal(await pulse(), 'watch-complete');

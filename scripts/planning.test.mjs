@@ -165,3 +165,41 @@ test('a run that is not there, or an item whose task exists already, is refused:
   planning.updateItem(item.id, { run: 'plan-own-task' });
   assert.throws(() => planning.updateItem(item.id, { after: 'plan-folder' }), /has its task already: change what it waits for there \(edit plan-own-task --after/);
 });
+
+test('a dated update belongs to this proposal only and never changes its recommendation or decision', async () => {
+  const item = planning.addItem({ project: 'shop', status: 'triaged', title: 'Review a scheduled job' });
+  const change = data => planning.changePlan({ action: 'card-update', id: item.id, note: 'The timer fired.', reason: 'Delivery is unconfirmed.', ...data });
+  const before = cardOf(item);
+  const saved = await change({ status: 'approved', by: 'manager' });
+  assert.equal(saved.status, 'triaged');
+  assert.equal(saved.updated, item.updated);
+  const { update, ...current } = cardOf(item);
+  assert.deepEqual(current, before);
+  assert.ok(Number.isFinite(Date.parse(update.at)));
+  assert.equal(update.note, 'The timer fired.');
+  assert.equal(update.reason, 'Delivery is unconfirmed.');
+  await assert.rejects(change({ reason: '  ' }));
+  await assert.rejects(change({ note: 'x'.repeat(601) }));
+  assert.deepEqual(cardOf(item).update, update);
+  await change({ note: 'A later event' });
+  assert.equal(cardOf(item).update.note, 'A later event');
+  planning.updateItem(item.id, { status: 'todo' });
+  await assert.rejects(change({}));
+  assert.equal(cardOf(item).update, undefined);
+  planning.archiveItem(item.id);
+});
+
+test('a delivery update stays with its exact project and run, never with a replacement', async () => {
+  delivered('plan-receipt');
+  delivered('plan-retry');
+  const item = planning.addItem({ project: 'shop', title: 'Receipt', run: 'plan-receipt' });
+  assert.equal(item.status, 'waiting_owner');
+  const saved = await planning.changePlan({ action: 'card-update', id: item.id, note: 'Timer ran', reason: 'Check receipt' });
+  const show = row => decisionCards({ config, attention: [{ id: `plan:${row.id}:${row.run}`, kind: 'proposal' }],
+    items: [row], questions: [], pushes: [], cleanups: [], runs: [] })[0];
+  assert.equal(show(saved).update.reason, 'Check receipt');
+  assert.equal(show({ ...saved, run: 'plan-retry' }).update, undefined);
+  assert.equal(show({ ...saved, project: 'other' }).update, undefined);
+  assert.equal(show({ ...saved, pr: 'https://example.org/another/pull/2' }).update, undefined);
+  planning.archiveItem(item.id);
+});

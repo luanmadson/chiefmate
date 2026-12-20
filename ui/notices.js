@@ -54,3 +54,46 @@ export function barWork(running, queue = []) {
  * or cut to the project's name, but not beside that line on a computer's title bar.
  */
 export const presenceNamesWork = ({ focus = false, phone = false } = {}) => focus || phone;
+
+// A quiet agent can be doing long work. Only the panel's response, including
+// an unchanged reading, confirms that its data is still current.
+export function panelReading(start, confirmed, offline, now) {
+  const seconds = Math.max(0, Math.floor((now - (confirmed ?? start)) / 1000));
+  const mode = offline ? 'offline' : seconds >= 10 ? 'delayed' : confirmed == null ? 'loading' : 'live';
+  return { mode, seconds };
+}
+
+// The regular poll and an action's immediate poll can overlap. An older
+// response must never rewind a decision, a project, or the connection warning.
+export class PanelReader {
+  constructor() {
+    this.issued = this.settled = 0;
+    this.tag = null;
+    this.confirmed = null;
+    this.offline = false;
+    this.start = Date.now();
+  }
+
+  async read(fetcher, current) {
+    const n = ++this.issued;
+    const tag = current && this.tag;
+    try {
+      const r = await fetcher('/api/state', { cache: 'no-store', headers: tag ? { 'if-none-match': tag } : {}, signal: AbortSignal.timeout?.(30_000) });
+      const same = r.status === 304 && !!tag;
+      if (!r.ok && !same) throw new Error('State request failed');
+      const next = same ? current : await r.json();
+      if (!next?.ai || !Array.isArray(next.projects) || !Number.isFinite(Date.parse(next.now))) throw new Error('Incomplete state');
+      if (n < this.settled || (same && this.tag !== tag)) return null;
+      this.settled = n;
+      this.tag = same ? tag : r.headers.get('etag');
+      this.confirmed = Date.now();
+      this.offline = false;
+      return next;
+    } catch (error) {
+      if (n < this.settled) return null;
+      this.settled = n;
+      this.offline = true;
+      throw error;
+    }
+  }
+}

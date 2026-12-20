@@ -912,6 +912,7 @@ function sessionPrCard(notice, p, config) {
     id: notice.id, kind: 'merge', sessionPr: true, level: notice.level, seen: !!notice.seen, at: notice.at, project: p.project,
     label: t('PR #{number} of {project}', { number: p.number, project: projectName(config, p.project) }),
     title: p.title, what: note.summary || p.what || p.title,
+    reviewAt: old ? note.at : null,
     moved: p.moved ? t('It changed at {time}, after it was shown to you: nothing was merged. Look at it again.', { time: cardTime(p.moved.at) }) : '',
     // At a glance, under the title: who reviewed it, the checks and who opened it; under Details, from where to where and how much.
     signs: [
@@ -1108,6 +1109,7 @@ function questionCard(notice, q, config, known) {
     id: notice.id, kind: q.todo ? 'action' : 'question', ...(q.todo ? { action: 'todo', acts: ['done'], later: true } : {}), level: notice.level, seen: !!notice.seen, at: q.at, project: q.project,
     label: questionLabel(q, config),
     // Its revision goes with the click (an edited one is refused); when it was asked and what changed since.
+    editedAt: q.changes?.at(-1)?.at ?? null,
     rev: q.rev ?? 1, created: q.at, changed: questionChanges(q, { config, ...known }),
     item: q.link?.plan ?? null, url: q.link?.pr ?? null, run: q.link?.run ?? null,
     title: q.question, what: q.context, change: '', risk: '',
@@ -1186,6 +1188,19 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
       }
     } catch (error) {
       console.error(`Decisions: card ${n.id}:`, error.message);
+    }
+    // Never carry a task's update over to another review, project or run.
+    const card = cards[from];
+    if (card?.item && (card.kind === 'decision' || (card.kind === 'merge' && !card.thirdParty && !card.sessionPr))) {
+      const item = items.find(i => i.id === card.item);
+      const update = item?.card_update;
+      if (update && update.project === card.project && item.project === card.project && !item.archived
+        && update.status === item.status && update.triaged_at === item.triaged_at
+        && update.run === item.run && update.pr === item.pr
+        && (card.kind === 'decision' ? item.status === 'triaged' : item.status === 'waiting_owner'
+          && card.run === item.run && (!item.pr || item.pr === card.url))) {
+        card.update = { at: update.at, note: update.note, reason: update.reason };
+      }
     }
     // a project hibernated or retired (src/standing.mjs): its card stays, with its buttons, for the app's archive, and
     // counts for nothing (countedCard in src/pulse.mjs)
