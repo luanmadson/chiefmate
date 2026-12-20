@@ -4963,3 +4963,44 @@ html.assistant-view #live-head .primary { overflow-wrap: anywhere; }
   .reading-bar .reading-topic { max-width: 33%; font-size: min(.86rem,3.6vw); }
   .reading-bar [data-return], .reading-bar [data-unread] { max-width: 41%; }
 }
+
+/* Keep the desktop conversation readable as the space below notices shrinks.
+   In very short windows let the whole view scroll before clipping a control. */
+@media (width > 600px) {
+  .app:has(#view-manager.active) .alerts { max-height: clamp(4rem, 100dvh - 30rem, 35dvh); overflow-y: auto; }
+  .content:has(> #view-manager.active) { container: conversation / size; }
+  #view-manager.active { padding-block: .45rem; overflow-y: auto; }
+  #view-manager .chat-column { min-height: min-content; }
+  /* Size the history from the remaining space, independently of the number of messages. */
+  #view-manager #chat { contain: size; min-height: clamp(5rem, 23cqh, 8rem); }
+  #view-manager #chat-queue { max-height: clamp(3.25rem, 30cqh - 5rem, 25cqh); }
+  #view-manager .chat-filters { max-height: 15cqh; overflow-y: auto; }
+  #view-manager .compose { flex: none; }
+  #view-manager .compose-footer { flex-wrap: wrap; }
+  #view-manager .compose-buttons { flex-wrap: wrap; max-width: 100%; margin-left: auto; }
+  @container conversation (height < 44rem) or (width < 45rem) {
+    html:not(.chat-focus) #view-manager.active {
+      display: grid; grid-template: auto auto 1fr / auto minmax(0, 1fr) auto; gap: .2rem .6rem;
+    }
+    #view-manager .view-header, #view-manager .view-header > div:first-child { display: contents; }
+    #view-manager .view-header h1 { grid-area: 1 / 1; align-self: center; font-size: 1.2rem; }
+    #view-manager .view-header p:not(#chat-context), #focus-mode .long { display: none; }
+    #view-manager .view-header-actions { grid-area: 1 / 3; }
+    #focus-mode .short { display: inline; }
+    #view-manager #chat-context { grid-area: 2 / 1 / 3 / -1; margin: 0; font-size: var(--fs-sm); line-height: 1.25; }
+    #view-manager .chat-column { grid-area: 3 / 1 / 4 / -1; min-width: 0; }
+    #view-manager #chat-filters { grid-area: 1 / 2; align-self: center; min-width: 0; max-height: none; margin: 0; flex: none; }
+    #chat-filters [data-filter-chat] { display: block; margin: 0; min-width: 0; min-height: var(--control); padding: .15rem .5rem; }
+    #chat-filters [data-chat-filter] { display: none; }
+    #chat-reading:not([hidden]) { flex-wrap: nowrap; padding: 0 .5rem; gap: .4rem; }
+    #chat-reading [data-latest]:not([hidden]) { flex-basis: 0; padding-block: .1rem; }
+    #chat-reading [data-latest] b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #chat-reading :is([data-return], [data-unread]) { max-width: 35%; }
+    #manager-form { padding: .3rem .4rem; }
+    #manager-form textarea { height: calc(2lh + 12px); padding-block: 5px; }
+    #manager-form .compose-footer { margin-top: .3rem; gap: .3rem; }
+    #manager-form .suggestion { padding: .1rem .25rem; }
+    #manager-form .compose-buttons .button { padding-inline: .45rem; }
+    #chat-queue .label { flex: none; }
+  }
+}
