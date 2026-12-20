@@ -166,6 +166,8 @@ Pick one thing and finish it. Say in your report which issue it closes, if any.
 
 ## How to test
 
+The npm commands below go through `scripts/check-runner.mjs`. On Windows, it applies the processor limit from `src/background.mjs` before starting Node so test workers and their children share the same processors across checkouts. It keeps an existing allocation within the limit. If the limit cannot be applied, the check fails before starting. Keep the same arguments, streams and exit codes on every platform.
+
 - `npm run check`: the syntax of every script, and the translations.
 - `npm test`: the unit tests (`scripts/unit.mjs` and the modules' own `scripts/*.test.mjs`, `node:test`), with made-up files in a temporary folder.
   - `scripts/unit.mjs` runs in a temporary data folder (`scripts/unit-data.mjs`, imported first; `CHIEFMATE_DATA` is kept when given) and still sets `CHIEFMATE_TEST` as a second safety, so that: `reportEvent` (`src/news.mjs`) then drops every news and `notify` (`src/notify.mjs`) shows and records nothing, so no test reaches the manager or the owner. A function that tells someone takes its teller as an option (the assisted sign-in's `tell` and `alarm`, the identity alarm passed on to `changeRecords`): give the tests a recorder.

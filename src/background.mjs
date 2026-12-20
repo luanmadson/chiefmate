@@ -18,9 +18,9 @@ export function spawnBackground(file, args, options) {
   return spawn(process.execPath, [fileURLToPath(import.meta.url), String(backgroundCpus(count)), shell ? 'shell' : 'direct', file, ...args], direct);
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const [count, mode, file, ...args] = process.argv.slice(2);
-  if (process.platform !== 'win32' || !/^[1-8]$/.test(count) || !file) process.exit(1);
+// For a launcher process only. Its children inherit the same processors, even across separate checkouts.
+export function setBackgroundCpus(count) {
+  if (process.platform !== 'win32' || !Number.isInteger(count) || count < 1 || count > 8) return false;
   // Only numbers go into PowerShell, never the command or its arguments. Pick existing bits, including in a sparse
   // affinity mask, and leave the rest available to the app and the owner.
   const set = `
@@ -37,7 +37,13 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   `;
   const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-Command', set], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
-  if (result.status !== 0) console.error('Chiefmate could not limit processor use for this command.');
+  return result.status === 0;
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  const [count, mode, file, ...args] = process.argv.slice(2);
+  if (process.platform !== 'win32' || !/^[1-8]$/.test(count) || !file) process.exit(1);
+  if (!setBackgroundCpus(Number(count))) console.error('Chiefmate could not limit processor use for this command.');
   const child = spawn(file, args, { shell: mode === 'shell', windowsHide: true, stdio: 'inherit' });
   child.on('error', error => console.error(error.message));
   child.on('close', code => { process.exitCode = code ?? 1; });
