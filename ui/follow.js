@@ -142,7 +142,7 @@ export function follower({ scrollerOf = feed => feed, t = text => text, typing =
     const far = box.clientHeight && distance(box, st.edge) >= Math.max(160, box.clientHeight);
     button.hidden = st.pinned || !box.clientHeight || !shown(st.feed) || !(st.unseen || far);
     // its words, kept in data-t too, so a change of language says them anew
-    const [key, words] = !st.unseen ? ['To the end', t('To the end')]
+    const [key, words] = !st.unseen || st.feed.previousElementSibling?.matches('.reading-bar:not([hidden])') ? ['To the end', t('To the end')]
       : st.news === 'activity' ? ['New activity', t('New activity')] : ['New messages', t('New messages')];
     if (button.dataset.t !== key) {
       button.dataset.t = key;
@@ -236,6 +236,24 @@ export function follower({ scrollerOf = feed => feed, t = text => text, typing =
       paint(st, feed);
     },
     toEnd,
+    bookmark(feed) {
+      const box = scrollerOf(feed);
+      const mark = anchorIn(box, [...feed.children]);
+      if (!mark) return null;
+      return { id: mark.mark.id, index: mark.mark.index, offset: mark.offset };
+    },
+    seek(feed, saved) {
+      const st = feeds.get(feed);
+      if (!st || !shown(feed)) return;
+      const items = [...feed.children];
+      const el = saved.id ? items.find(e => idOf(e) === saved.id) : items[saved.index];
+      if (!el || !shown(el)) return toEnd(feed);
+      const box = scrollerOf(feed);
+      restore(box, items, { el, mark: markOf(el, items.indexOf(el)), offset: saved.offset });
+      Object.assign(st, { box, height: box.clientHeight, pinned: distance(box) <= SLACK,
+        anchor: anchorIn(box, items), fresh: false, top: box.getBoundingClientRect().top });
+      paint(st, box);
+    },
     keep(feed) {
       const st = feeds.get(feed);
       if (st) st.fresh = true; // moved in the page: where its box was says nothing now

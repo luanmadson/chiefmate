@@ -809,6 +809,7 @@ export function runClaude(options) {
       for (const block of event.message?.content ?? []) {
         if (block?.type !== 'tool_result') continue;
         inFlight.delete(block.tool_use_id);
+        options.onToolResult?.(block);
         onEvent({ type: 'done', id: block.tool_use_id });
       }
       if (interrupting && settled()) stop(child);

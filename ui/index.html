@@ -122,6 +122,12 @@
         <!-- What the conversation shows: all of it, the general part, or one project's (drawChatFilters in app.js) -->
         <div id="chat-filters" class="filters chat-filters" role="toolbar" aria-label="Show" data-t-label="Show" hidden></div>
         <div class="chat-column">
+          <div id="chat-reading" class="reading-bar" hidden>
+            <div class="reading-topic"><strong data-topic></strong><span data-turn></span></div>
+            <button type="button" data-latest aria-controls="chat" hidden><b></b><span></span></button>
+            <button type="button" data-unread aria-controls="chat" hidden></button>
+            <button type="button" data-return aria-controls="chat" data-t="Back to reading" hidden>Back to reading</button>
+          </div>
           <div id="chat" class="chat" aria-live="polite"></div>
           <div id="chat-queue" class="chat-queue" hidden></div>
           <form id="manager-form" class="compose">
@@ -375,6 +381,12 @@
             </dialog>
             <div class="chat-column">
               <div id="live-writing-to"></div>
+              <div id="live-feed-reading" class="reading-bar" hidden>
+                <div class="reading-topic"><strong data-topic></strong><span data-turn></span></div>
+                <button type="button" data-latest aria-controls="live-feed" hidden><b></b><span></span></button>
+                <button type="button" data-unread aria-controls="live-feed" hidden></button>
+                <button type="button" data-return aria-controls="live-feed" data-t="Back to reading" hidden>Back to reading</button>
+              </div>
               <div id="live-feed" class="chat" aria-live="polite"></div>
               <div id="live-asks"></div>
               <div id="live-queue" class="chat-queue" hidden></div>
