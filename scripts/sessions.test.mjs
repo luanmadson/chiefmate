@@ -576,3 +576,23 @@ test("a live session's standing instructions say how to give the owner a file of
   assert.ok(text.includes('## Files for Lia\n\nTo give Lia a file of this computer') && text.includes('`Main.docx`'), text);
   assert.ok(!sessions.managerSystem(config, { id: 's-none', project: null }).includes('gives back'));
 });
+
+test("a session's browser: Claude Code's agent ends its turn for a sign-in, Codex's waits in the same turn reading only the tabs", () => {
+  const config = { owner: 'Lia', projects: { site: { name: 'Site' } } };
+  const mcp = { servers: { browser: { command: 'npx', args: ['@playwright/mcp@latest'] } } };
+  const claude = sessions.appInstructions(config, { id: 's-claude', project: 'site', tool: 'claude' }, mcp);
+  assert.match(claude, /stays open when your turn ends/);
+  assert.match(claude, /say so and end your turn/);
+  assert.ok(!claude.includes('Start-Sleep'), claude);
+  // Codex ends the browser with its turn, and the owner's messages reach it only then (src/browserhost.mjs).
+  const codex = sessions.appInstructions(config, { id: 's-codex', project: 'site', tool: 'codex' }, mcp, { standing: false });
+  assert.match(codex, /closes when your turn ends: Codex ends it with the turn/);
+  assert.match(codex, /don't end your turn/);
+  assert.ok(codex.includes(`up to ${sessions.SIGNIN_WAIT_MINUTES} minutes`), codex);
+  assert.match(codex, /browser_tabs, which shows only each tab's address and title/);
+  assert.match(codex, /so you never read what Lia types/);
+  assert.match(codex, /close the browser \(browser_close\) before you end your turn, so the sign-in is saved/);
+  assert.ok(!codex.includes('stays open when your turn ends'), codex);
+  // With no browser, neither says anything of it.
+  assert.ok(!sessions.appInstructions(config, { id: 's-none', project: 'site', tool: 'codex' }, { servers: {} }, { standing: false }).includes("project's browser"));
+});

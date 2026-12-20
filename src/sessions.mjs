@@ -1063,8 +1063,18 @@ const appSystem = (owner, allowed = []) => [
   `There is no prompt to ask before acting: pushing, changing a pull request or a repository on GitHub (gh pr create, merge, close, comment, review, edit...; gh repo create, delete...) and changing remotes are refused until ${owner} allows them in the app, on a card that shows the command: that card is ${owner}'s yes. So don't ask for it in the conversation first, even when ${owner} asked to see it before it goes, and a yes written in the conversation releases nothing. Say in a few lines what goes out (its commits, a pull request's new title and text), then run it at once, every part of one send in a single command (such as git push ... && gh pr edit ...), so that one card covers it all. When it is refused, end your turn there, without asking ${owner} to tell you: Chiefmate tells you as soon as they allow it, and you run the same command again then.${allowed.length ? ` In this session ${owner} already allowed ${allowed.map(r => `"${allowedCommand(r)}"`).join(', ')}: those run with no card, so before one of them sends something ${owner} has not seen in this conversation, show it and wait for their yes here.` : ''} Reading needs no permission: gh pr view, list, diff, checks and status, and gh api's reads.`,
 ].join('\n');
 
-/** What a session with Playwright is told: its browser outlives its turns (src/browserhost.mjs). */
-const browserSystem = owner => `The project's browser (Playwright's tools) stays open when your turn ends, and when a message from ${owner} stops it halfway: its tabs, with the sign-ins and pages in them, are there in your next turn. When ${owner} must sign in, open the page, say so and end your turn; in the next one look at the tabs already open (browser_tabs) before you open anything, and don't close the browser while ${owner} may still need it.`;
+/** How long a Codex session's agent waits in its turn for the owner to sign in (browserSystem). */
+export const SIGNIN_WAIT_MINUTES = 10;
+
+/**
+ * What a session with Playwright is told about its browser. Claude Code's outlives its turns (src/browserhost.mjs).
+ * Codex ends every process its tools started with its turn, the browser's host among them, and the owner's messages
+ * reach it only once the turn has ended: its agent waits for a sign-in in the same turn, reading only the tabs'
+ * addresses and titles, never what the owner types.
+ */
+const browserSystem = (owner, tool) => tool === 'codex'
+  ? `The project's browser (Playwright's tools) closes when your turn ends: Codex ends it with the turn. The sign-ins saved in it stay for your next turns, and ${owner}'s messages reach you only once your turn has ended. So when ${owner} must sign in, don't end your turn: open the page, say in a message that it is open and that you are waiting for them, up to ${SIGNIN_WAIT_MINUTES} minutes, and wait in the same turn. Check with browser_tabs, which shows only each tab's address and title, about every 20 seconds, pausing between checks with a shell command (Start-Sleep); don't use tools that return the page's content meanwhile, so you never read what ${owner} types. Once the page has left the sign-in screen, do what needed the sign-in, then close the browser (browser_close) before you end your turn, so the sign-in is saved. If ${owner} has not signed in after ${SIGNIN_WAIT_MINUTES} minutes, say what is still unchecked and end your turn.`
+  : `The project's browser (Playwright's tools) stays open when your turn ends, and when a message from ${owner} stops it halfway: its tabs, with the sign-ins and pages in them, are there in your next turn. When ${owner} must sign in, open the page, say so and end your turn; in the next one look at the tabs already open (browser_tabs) before you open anything, and don't close the browser while ${owner} may still need it.`;
 
 /**
  * The instructions added to Claude Code's own on every turn of a session in the app (not the agent in charge's,
@@ -1075,7 +1085,7 @@ const browserSystem = owner => `The project's browser (Playwright's tools) stays
  */
 export function appInstructions(config, session, mcp = sessionMcp(config, session), { standing = true } = {}) {
   const owner = config.owner || 'the owner';
-  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: libraryForWork(session.work.tree, session.cwd) })] : []), '', managerSystem(config, session),
+  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner, session.tool)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: libraryForWork(session.work.tree, session.cwd) })] : []), '', managerSystem(config, session),
     ...(session.work ? [liveGitRule(config.projects?.[session.project], session.tool)].filter(Boolean) : [])].join('\n');
 }
 
