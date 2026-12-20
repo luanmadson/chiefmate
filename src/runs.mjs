@@ -45,7 +45,8 @@ import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { configuredParallel, effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
-import { conflictNote, fixConflicts } from './merge.mjs';
+import { codexFixPart, conflictNote, fixConflicts } from './merge.mjs';
+import { prepareRepair, stageRepair, verifyRepair } from './repair.mjs';
 import { matterName, parseItemRef, projectCodes } from './matters.mjs';
 import { planItems } from './planning.mjs';
 import { citeContext, nowNote } from './prcites.mjs';
@@ -145,13 +146,13 @@ function cliCommand() {
 
 // self: the step's own member (its key), left out of the crew it may consult; null: no consultation (the final review).
 // runId: the run whose kept files folder the steps are told of (src/artifacts.mjs).
-function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null, runId = null, codexReview = false) {
+function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null, runId = null, managedGit = false) {
   const consult = self ? consultRule(config, projectId, cliCommand(), self) : '';
   const owner = languageName(config.language || 'en');
   const content = languageName(project.language || config.language || 'en');
   return `## Chiefmate rules (for the whole crew)
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
-- The current folder is a working copy of the project, already on the run's branch. ${codexReview ? 'Leave corrections in the working copy for Chiefmate to commit. Never change Git metadata.' : `Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}.`} Never push, switch branches or open pull requests: Chiefmate does that at the end.
+- The current folder is a working copy of the project, already on the run's branch. ${managedGit ? 'Leave corrections in the working copy for Chiefmate to commit. Never change Git metadata.' : `Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}.`} Never push, switch branches or open pull requests: Chiefmate does that at the end.
 - If the project's playbook says to create a branch, push or open a pull request, skip that part.
 - \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them.${runId ? ` When the run ends, Chiefmate keeps a copy of the files left in \`.tmp/\` in the run's own folder, \`${artifactsDir(runId)}\` (a folder named \`final\` first, then the newest, up to ${ARTIFACTS_MB} MB; never \`node_modules\`, \`.env\` or other secret files), shown on the run's page: save the run's final files (a video, a PDF, a presentation) in \`.tmp/<topic>/final/\` and cite them in your report by that kept path (you don't open that folder: it is in Chiefmate's \`data/\`).` : ''} The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
@@ -194,7 +195,7 @@ export const missionLevel = mission => parseLevel(mission?.level);
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
   title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, area: givenArea = null, due = null,
-  fixOf = null, ownerApproved = null, after: givenAfter = null, branchName: givenBranchName = null, matter: givenMatter = null,
+  fixOf = null, fixHead = null, ownerApproved = null, after: givenAfter = null, branchName: givenBranchName = null, matter: givenMatter = null,
 }, config = loadConfig()) {
   // The branch's own short name (--branch-name), in a project with no trace: checked, and it names the branch instead of the title.
   const branchName = parseBranchName(givenBranchName);
@@ -285,7 +286,7 @@ export function createRun({
     // A mission missed while Chiefmate was off or on standby: when it was due (src/schedule.mjs). The app marks it late.
     ...(due ? { due } : {}),
     // The fix of another run's conflict (src/merge.mjs, queueFix), and the owner's Approve of that run's work, when given.
-    ...(fixOf ? { fixOf } : {}),
+    ...(fixOf ? { fixOf, ...(fixHead ? { fixHead } : {}) } : {}),
     ...(ownerApproved ? { ownerApproved } : {}),
   });
   describeLater(run.id, run);
@@ -1273,7 +1274,9 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     `Today: ${formatDateTime(new Date())}. Run branch: ${run.branch}, started from ${base}.${local ? ' Nothing from this run goes to GitHub: the branch is handed to the owner, who decides what to send.' : ''}`,
     '',
     finalReview ? '## What to do in this review' : step.agent === LEAD && step.role === 'plan' ? '## The request to plan' : '## Your part',
-    step.part,
+    run.fixOf && using === 'codex' && step === run.steps[0]
+      ? codexFixPart(run, config) ?? step.part
+      : step.part,
     ...(reviewing ? reviewReference(run, built) : []),
   ]);
   // Keep each addition separate, in queue order, including code blocks and lists.
@@ -1349,6 +1352,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
         ? `4. Your last message presents the work to whoever reviews it${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and, on a line starting with "Opinion:", your opinion for the reviewer (ready to merge, ready with caveats, or not ready). Write it for that reviewer: never as a request for the owner's approval, and with no "Recommendation: approve" addressed to the owner.`
         : `4. Your last message presents the work for approval${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and your recommendation (approve, approve with caveats, or do not approve).`,
     );
+    if (run.fixOf) lines.push('Verify the merge against both sides, including later changes on the base and any earlier repairs. Check the actual content, even when the history is complete. Report missing work and advise against delivery if unresolved.');
     // The steps register (src/tools.mjs, reviewVerdict) keeps these lines: the real errors the review had to fix in each
     // member's work count in the agents' records (src/agents.mjs) and how each tool does; the retouches never do.
     const crewSteps = run.steps.filter(s => s.agent !== LEAD && s.agent !== 'manager' && ['done', 'failed'].includes(s.status));
@@ -1377,7 +1381,8 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       lines.push(
         '',
         '## Traces of Chiefmate to remove',
-        codexReview ? 'Remove these traces from file names and content. Chiefmate handles commit metadata. Never reset or rewrite Git history.'
+        run.fixOf ? 'Remove traces in files only. Preserve all original commits and the merge. Report any remaining traces and advise against delivery if they cannot be removed.'
+          : codexReview ? 'Remove these traces from file names and content. Chiefmate handles commit metadata. Never reset or rewrite Git history.'
           : 'Others must not learn of Chiefmate from this work, and the branch is not handed over while any of these is left. Remove them: rename or delete the files, rewrite the text and, for commit messages or authors, rewrite this run\'s commits (`git reset --soft` to the base and commit again, as the owner would).',
         ...traces.map(x => `- ${x}`),
       );
@@ -1394,7 +1399,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     add('reports', 'The reports of the steps before', lines);
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
-  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id, codexReview)]);
+  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id, codexReview || (run.fixOf && using === 'codex'))]);
   add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(using, windows, access.reads));
   return parts;
 }
@@ -1767,6 +1772,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const unsigned = !reader && !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
   const codexReview = finalReview && tool === 'codex';
+  if (run.fixOf) {
+    if (index === 0) await prepareRepair(run, dir, config, tool === 'codex');
+    else await verifyRepair(run, dir, config);
+  }
   if (reader && (tool !== 'codex' || !given.codex || given.codex.standby || !toolAvailable(latest, 'codex'))) {
     throw new Error(t('The mission reader requires an active Codex account. Check the settings and resume.'));
   }
@@ -1816,10 +1825,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // A Git operation left halfway when work last stopped (run.halfway, or a step before this one): told with the
   // conflicts as they are now (a team lead, to send it back to the crew); and so are the programs a pause stopped.
   const half = await gitHalfway(dir).catch(() => null);
-  const halfNote = halfwayNote(half, { lead: !!agent.lead });
+  const managed = run.fixOf && tool === 'codex' && !finalReview && index === 0;
+  const halfNote = managed && half
+    ? `Chiefmate started the merge. Resolve these files in the working copy: ${run.repair.conflicts.join(', ') || '(no file conflicts)'}. Read both sides and check the result. Do not fetch, stage, commit, abort or restart the merge. Chiefmate handles Git.`
+    : halfwayNote(half, { lead: !!agent.lead });
   const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
-  const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
+  const clashNote = half || managed || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
   const windows = tool === 'codex' ? codexWindowsSandbox(codexOwn?.configDir || undefined) : null;
   const reads = windows && !codexReadOnly(agent) ? readProject(project, base) : null;
   if (reads) {
@@ -2281,23 +2293,32 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // A commit refused over a file the antivirus probably took: the step waits for it, as above. A step that finished
     // concludes a merge whose conflicts it resolved but forgot to commit; one cut or paused never does.
     let blocked = null;
-    const message = noTrace(project) ? (codexReview && namesChiefmate(run.title) ? 'Update project files' : run.title)
+    const message = noTrace(project) ? ((codexReview || managed) && namesChiefmate(run.title) ? 'Update project files' : run.title)
       : codexReview ? 'Chiefmate: manager review' : `Chiefmate: ${t(agent.name)} (${run.title})`;
+    if (managed && half && step.status === 'done') {
+      try {
+        await stageRepair(run, dir);
+      } catch (error) {
+        Object.assign(step, { status: 'failed', error: error.message });
+      }
+    }
     const committed = await commitPending(dir, message, { concludeMerge: step.status === 'done' }).catch(async e => {
       blocked = await quarantinedBy(e, dir, { cleared }).catch(() => null);
       if (!blocked) step.error = `${step.error ?? ''} Commit: ${e.message}`.trim();
-      if ((reader || codexReview) && !blocked && !waitUntil) step.status = 'failed';
+      if ((reader || codexReview || run.fixOf) && !blocked && !waitUntil) step.status = 'failed';
     });
     if (committed) await noteAuto(step, dir);
     if (blocked && !waitUntil) return quarantined(blocked);
     // In the middle of a merge, a rebase or a cherry-pick, or with files in conflict: nothing was committed (the commit
     // would conclude it, conflict markers and all), and the run keeps the copy as it is until it resumes (holdsCopy).
     const unfinished = await keepHalfway(run, dir, waitUntil ? step : null, text => logAction(l, { type: 'action', text }));
-    if ((reader || codexReview) && step.status === 'done' && (unfinished || (await pendingChanges(dir)).length)) {
+    if ((reader || codexReview || run.fixOf) && step.status === 'done' && (unfinished || (await pendingChanges(dir)).length)) {
       step.status = 'failed';
-      step.error = reader ? t('The mission left uncommitted changes. Check the working copy and resume.') : t('The review left changes outside the commit. Check the working copy and resume.');
+      step.error = run.fixOf ? t('Conflict repair stopped. Check the unresolved files in the working copy before resuming. Nothing was delivered.')
+        : reader ? t('The mission left uncommitted changes. Check the working copy and resume.') : t('The review left changes outside the commit. Check the working copy and resume.');
     }
   }
+  if (run.fixOf && (finalReview || step.final) && step.status === 'done') step.repairHead = await headCommit(dir);
   // The pages the browser saved go with the step; one cut by the account's limit keeps them for its session.
   if (!waitUntil) dropBrowserOutput(run.id);
   saveRun(run);
@@ -3029,6 +3050,7 @@ export async function execute(run, { front = false } = {}) {
       }
       let where = t('the branch {branch} of the working copy ({path})', { branch: run.branch, path: home });
       let onto = null; // "deliver_branch": "current" and the move forward went through
+      if (run.fixOf) await verifyRepair(run, dir, config, { delivery: true });
       if (project.local_clone) {
         log(t('Handing the branch to your clone of {name}', { name: project.name }));
         run.deliveredCommit = await headCommit(dir);
@@ -3063,6 +3085,7 @@ export async function execute(run, { front = false } = {}) {
     // verdict its card reads, stays in the run's folder.
     const shown = noTrace(project) ? publicPullRequest(run, run.checks, traceNames(agents, config), prLang) : null;
     if (shown) writeFileSync(bodyFile, body);
+    if (run.fixOf) await verifyRepair(run, dir, config, { delivery: true });
     run.pullRequest = await openPullRequest(dir, {
       base, branch: run.branch, title: `${shown?.title ?? (run.prOutcome?.title || run.title)} (${formatDate(run.created)})`,
       ...(shown ? { body: shown.body, bodyFile: path.join(runDir(run.id), 'pull-request.public.md') } : { body, bodyFile }),
@@ -3088,6 +3111,11 @@ export async function execute(run, { front = false } = {}) {
       Object.assign(run, { status: 'queued', resumeFirst: true, note: pausedNote('quarantine') });
       saveRun(run);
       return;
+    }
+    // A failed run normally releases the shared copy. Keep an unfinished
+    // repair for an explicit resume so the next run cannot reset its files.
+    if (run.fixOf && run.prepared && !l.cancelRequest && await keepHalfway(run, runCopy(run), null, log)) {
+      return wait(null, error.message);
     }
     // its final files kept first, so the manager's news says where they are
     if (run.prepared && !keptFiles) keepFinalFiles(run, log);

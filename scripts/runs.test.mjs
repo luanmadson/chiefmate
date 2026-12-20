@@ -31,6 +31,7 @@ async function localCrew(t) {
   const home = path.join(folder, 'plan');
   const fake = path.join(folder, 'fake.mjs');
   const env = { CHIEFMATE_DATA: path.join(folder, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake,
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.org', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.org',
     CHIEFMATE_CODEX: fake, CODEX_HOME: path.join(folder, 'codex'), SAMPLE_FEED: 'private-fixture-value' };
   const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
   t.after(() => {
@@ -667,4 +668,70 @@ test("the final review of a project with no team lead is told to record and to t
   assert.ok(text.includes('node src/cli.mjs project-memory add notes-site "<fact>" --source "run r6"'), text);
   assert.ok(text.includes('node src/cli.mjs project-memory remove notes-site <n> (project-memory notes-site numbers them)'), text);
   assert.ok(!text.includes('## What the crew searched and opened'), 'no section without the logs read');
+});
+
+test('Codex resolves a real conflict without writing Git, then the reviewed merge reaches the local clone once', async t => {
+  const { load, config, env } = await localCrew(t);
+  const root = path.dirname(env.CHIEFMATE_CODEX);
+  const project = config.projects.public;
+  const repo = project.repository;
+  Object.assign(project, { local_clone: repo, review_tool: 'codex', no_trace: false, checks: ['git diff --check HEAD'] });
+  (await load('config')).saveConfig(config);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: 'pipe' }).trim();
+  const commit = text => {
+    writeFileSync(path.join(repo, 'sample.txt'), text + '\n');
+    git('add', 'sample.txt');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', 'commit', '-qm', text);
+    return git('rev-parse', 'HEAD');
+  };
+  commit('initial');
+  git('checkout', '-qb', 'source');
+  const head = commit('topic');
+  git('checkout', '-q', 'main');
+  const base = commit('later');
+  const { saveRun, readRun } = await load('store');
+  const { queueFix } = await load('merge');
+  const { execute } = await load('runs');
+  const { resume } = await load('queue');
+  const old = saveRun({ id: 'sample-local', status: 'done', project: 'public', branch: 'source', base: 'main',
+    delivered: repo, deliveredCommit: head, title: 'Local change', level: 2 });
+  const { fix } = queueFix(old, { config });
+  const copy = path.join(root, 'workspaces', 'public');
+  const mode = path.join(root, 'resolve');
+  writeFileSync(env.CHIEFMATE_CODEX, `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    import path from 'node:path';
+    if (process.argv[2] === 'login') process.exit(0);
+    let prompt = '';
+    for await (const part of process.stdin) prompt += part;
+    const worker = process.env.CHIEFMATE_STEP === '1';
+    const file = 'sample.txt';
+    if (worker) {
+      if (!prompt.includes('Chiefmate started the merge') || !prompt.includes('sample.txt') || prompt.includes('git merge FETCH_HEAD') ||
+          !readFileSync(file, 'utf8').includes('<<<<<<<')) throw Error('missing conflict');
+      if (existsSync(path.join(import.meta.dirname, 'resolve'))) writeFileSync(file, 'later and topic\\n');
+    } else if (readFileSync(file, 'utf8').trim() !== 'later and topic') throw Error('incomplete review');
+    const say = o => console.log(JSON.stringify(o));
+    say({ type: 'thread.started', thread_id: 'test' });
+    say({ type: 'item.completed', item: { type: 'agent_message', text: worker ? 'Done' : "## Manager's verdict\\nRecommendation: approve." } });
+    say({ type: 'turn.completed' });
+  `);
+  await execute(fix);
+  assert.equal(fix.status, 'paused', fix.result ?? fix.note);
+  assert.deepEqual(fix.halfway.files, ['sample.txt']);
+  assert.equal(fix.review.status, 'pending');
+  assert.equal(git('branch', '--list', fix.branch), '');
+  assert.equal(readFileSync(path.join(copy, '.git', 'MERGE_HEAD'), 'utf8').trim(), head);
+  writeFileSync(mode, '');
+  assert.equal(resume(fix.id), 'queued');
+  const again = readRun(fix.id);
+  await execute(again);
+  assert.equal(again.status, 'done', again.result ?? again.note);
+  assert.equal(again.review.tool, 'codex');
+  assert.equal(again.repair.recommended, true);
+  assert.equal(again.repair.checked, git('rev-parse', again.branch));
+  assert.equal(git('show', '-s', '--format=%P', again.branch), base + ' ' + head);
+  assert.equal(git('show', again.branch + ':sample.txt'), 'later and topic');
+  assert.equal(git('rev-parse', 'main'), base);
+  assert.equal(git('rev-parse', 'source'), head);
 });
