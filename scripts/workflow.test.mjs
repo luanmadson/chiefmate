@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accountReading, agenda, dependencies, needsTotal, noticeWindow, queueOverview, resultLine, resultOf, searchWords, windowReading } from '../ui/workflow.js';
+import { accountReading, agenda, boardSignal, dependencies, needsTotal, noticeWindow, pullRequestLabel, queueOverview, resultLine, runFacts, resultOf, searchWords, windowReading } from '../ui/workflow.js';
 
 test('search matches a reference or words across fields, without accents or case', () => {
   const item = ['EX-203', 'Revisão do catálogo', 'Edição', null];
@@ -146,4 +146,34 @@ test('the delivery indicates who still has to act', () => {
   assert.deepEqual(result({}, { hold: {} }), ['On hold', 'warn']);
   assert.deepEqual(result({}, { thirdParty: true }), ['Waiting for a third-party review', 'info']);
   assert.deepEqual(result({}, { thirdParty: true, followUp: { state: 'unsent' } }), ['To send', 'warn']);
+});
+
+test('the result list distinguishes review, delivery and a decision on this exact run', () => {
+  const run = { id: 'x', status: 'done', steps: [{ status: 'done' }], title: 'Approved successfully' };
+  const facts = (r, cards = [], log = []) => runFacts(r, cards, log, c => c.approval === 1);
+  assert.equal(facts(run).reviewed, false);
+  assert.equal(facts(run).delivered, false);
+  assert.equal(facts(run).merged, false);
+  assert.equal(facts({ ...run, steps: [{ review: true, status: 'done' }] }).reviewed, true);
+  assert.equal(facts({ ...run, steps: [{ status: 'failed' }] }).attention, true);
+  assert.equal(facts(run, [{ kind: 'merge', run: 'x', approval: 1 }]).needs, false);
+  assert.equal(facts(run, [{ kind: 'merge', run: 'x', approval: 2 }]).needs, true);
+  const pr = 'https://github.com/example/a/pull/12';
+  const log = [{ kind: 'merge', ref: pr, to: 'merged' }];
+  assert.equal(facts({ ...run, pullRequest: pr }, [], log).merged, true);
+  assert.equal(facts({ ...run, pullRequest: pr.replace('/a/', '/b/') }, [], log).merged, false);
+  assert.equal(facts(run, [], [{ kind: 'merge', ref: 'x', to: 'merged' }]).merged, true);
+  assert.equal(pullRequestLabel(pr), 'example/a #12');
+  assert.equal(pullRequestLabel('PR #12'), null);
+});
+
+test('board flags are projections and keep manual or incomplete items untouched', () => {
+  const item = Object.freeze({ id: 1, status: 'in_progress', run: 'r', run_status: 'done' });
+  assert.equal(boardSignal(item, [], []), 'ended');
+  assert.equal(boardSignal(item, [{ id: 'r' }], []), 'running');
+  assert.equal(boardSignal(item, [], [{ id: 'r', waitsAfter: [{ run: 'a' }] }]), 'blocked');
+  assert.equal(boardSignal({ status: 'queued' }, [], []), 'unlinked');
+  assert.equal(boardSignal({ ...item, run_status: null }, [], []), 'unknown');
+  assert.equal(boardSignal({ ...item, archived: true }, [], []), '');
+  assert.equal(boardSignal({ ...item, status: 'waiting_owner' }, [], []), '');
 });

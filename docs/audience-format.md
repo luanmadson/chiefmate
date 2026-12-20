@@ -122,6 +122,12 @@ Counts only, **never addresses**:
 
 A project without a newsletter leaves the block out (or sends `null`).
 
+### Optional game and PDF activity
+
+For a site that counts games and PDF downloads, `dias` rows can supply `comecos` (games started), `terminos` (games finished) and `downloads`. Each seven-day count requires all seven days through `hoje`. A reported `totais.ultimos7.downloads` takes precedence. The optional `downloadsForaDoSite` counts downloads without a referring page on the site in those seven days. Counts are non-negative integers. Missing data stays unknown.
+
+The optional `jogosPorTipo` array reports `tipo`, `comecos` and `terminos` over 30 days. A `paginas` row can report `downloads` over seven days. Only aggregate counts, short labels and page paths without queries or fragments are kept. Omit these fields when the site does not measure them.
+
 ## Reading rules
 
 - **A missing or `null` block is "not available", never an error.** A project with no newsletter, no exit tracking or no country data simply omits those blocks; Chiefmate shows what is there.

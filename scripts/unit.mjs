@@ -467,7 +467,7 @@ test('app: a document in the viewer gets tables, headings by level and its image
 });
 
 function openUi({ here = true, answer }) {
-  const nodes = Object.fromEntries(['path-dialog', 'path-dialog-title', 'path-dialog-text', 'path-dialog-path'].map(id => [id, { open: false, showModal() { this.open = true; } }]));
+  const nodes = Object.fromEntries(['path-dialog', 'path-dialog-title', 'path-dialog-text', 'path-dialog-path', 'path-dialog-pdf'].map(id => [id, { open: false, showModal() { this.open = true; } }]));
   const sent = [];
   const toasts = [];
   const open = runInNewContext(`${between('async function openOnComputer', "$('#path-dialog-copy')")} openOnComputer;`, {
@@ -496,6 +496,11 @@ test('app: on the computer the file opens there; on the phone, its path to copy 
   assert.ok(phone.nodes['path-dialog'].open, 'the phone was left without the path');
   assert.equal(phone.nodes['path-dialog-path'].textContent, report);
   assert.match(phone.nodes['path-dialog-text'].textContent, /opens on the computer/);
+  assert.equal(phone.nodes['path-dialog-pdf'].hidden, true);
+  const pdf = openUi({ here: false, answer: () => ({ path: 'Documents/report.pdf', dryRun: true }) });
+  await pdf.open('Documents/report.pdf');
+  assert.equal(pdf.nodes['path-dialog-pdf'].hidden, false);
+  assert.equal(pdf.sent.length, 1, 'offering a local picker never uploads or opens a document');
   // The copy button is in the page, in the same dialog.
   assert.match(readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8'), /id="path-dialog"[\s\S]*id="path-dialog-path"[\s\S]*id="path-dialog-copy"/);
 });

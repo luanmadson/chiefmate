@@ -225,7 +225,7 @@ export class Deliveries {
           <span class="delivery-kind">${esc(kind)}</span>${fresh ? `<span class="tag delivery-new">${esc(t('New'))}</span>` : ''}${state && e.aside !== 'merged' ? `<span class="state state-${state[1]}">${esc(state[0])}</span>` : ''}${aside ? `<span class="delivery-aside">${esc(t('Set aside: {reason}', { reason: aside }))}</span>` : ''}
           <span class="delivery-meta">${meta}${more}</span>
         </div>
-        <div class="delivery-title" title="${esc(e.path ?? e.runTitle ?? e.title)}">${esc(e.title)}</div>
+        <div class="delivery-title" title="${esc(e.path ?? e.runTitle ?? e.title)}">${this.ui.taskLink?.(e) ?? ''}${esc(e.title)}</div>
         ${briefHtml(e, { t, esc }, 'delivery-brief')}
         ${buttons.length ? `<div class="delivery-links">${buttons.join('')}</div>` : ''}
       </li>`;
@@ -323,7 +323,7 @@ export class Deliveries {
       : '';
     const shelf = asleep.filter(e => !project || e.project === project);
     const archive = archiveFold('deliveries', shelf.length, `<ul class="deliveries">${shelf.map(e => this.rowHtml(e, { project: true, archive: true })).join('')}</ul>`, { t, esc });
-    const html = `${filter}${kinds}${head}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : shelf.length && !every.length ? '' : `<div class="empty">${esc(empty)}</div>`}${archive}`;
+    const html = `${project ? this.ui.trail?.(project) ?? '' : ''}${filter}${kinds}${head}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : shelf.length && !every.length ? '' : `<div class="empty">${esc(empty)}</div>`}${archive}`;
     this.ui.draw('#deliveries-view', html, html);
   }
 

@@ -315,6 +315,7 @@
         <div id="project-tabs" class="tabs"></div>
         <div id="project-overview" class="project-tab">
           <!-- Its cards in Needs you, then its work by matter, each matter a card that opens its page (ui/matters.js) -->
+          <div id="project-links"></div>
           <div id="project-you" class="project-you"></div>
           <div id="project-matters" class="project-matters"></div>
           <div id="project-open"></div>
@@ -506,6 +507,12 @@
           <a class="tab" href="#log" data-progress-tab="history"><span data-t="History">History</span></a>
         </nav>
         <a href="#log" class="log-back" data-t="All runs">All runs</a>
+        <div id="history-tools" class="history-tools">
+          <input type="search" id="history-search" data-t-label="Search runs" data-t-placeholder="Task, project or report" autocomplete="off">
+          <select id="history-project" data-t-label="Project"></select>
+          <button type="button" class="button small secondary" id="history-clear" data-t="Clear filters" hidden></button>
+          <div id="history-filters" class="history-filters" role="group" data-t-label="Filter results"></div>
+        </div>
         <div class="log-grid">
           <div id="log-list"></div>
           <div id="log-detail" class="panel detail"></div>
@@ -971,12 +978,14 @@
     <div id="viewer-related" class="viewer-related tabs" hidden></div>
     <div id="viewer-body" class="viewer-body"></div>
   </dialog>
+  <input type="file" id="local-pdf" accept=".pdf,application/pdf" hidden>
   <dialog id="path-dialog" class="confirm" aria-labelledby="path-dialog-title">
     <form method="dialog">
       <div class="label" id="path-dialog-title"></div>
       <p id="path-dialog-text"></p>
       <code id="path-dialog-path" class="path-dialog-path"></code>
       <div class="actions">
+        <button type="button" id="path-dialog-pdf" data-pick-pdf class="button secondary" data-t="Open a PDF from this device" hidden>Open a PDF from this device</button>
         <button type="button" class="button secondary" id="path-dialog-copy" data-t="Copy the path">Copy the path</button>
         <button value="close" class="button" data-t="Close">Close</button>
       </div>
