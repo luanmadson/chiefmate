@@ -1981,11 +1981,13 @@ try {
       projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'a', lead: true } }, ...extra,
     });
     const madeCalls = () => readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const guidance = 'd'.repeat(645) + ' Keep the original page title in the history.';
     const leadRun = async id => {
       const seen = existsSync(calls) ? madeCalls().length : 0;
       const run = {
         id, kind: 'task', project: 'demo', title: id, created: new Date().toISOString(), status: 'queued', level: 1, branch: `chiefmate/${id}`,
         steps: [{ agent: 'generalist', status: 'pending', part: 'Write the order page.' }, leadReviewStep()], review: { agent: 'manager', status: 'pending' },
+        talk: [{ step: 3, who: 'manager', status: 'delivered', text: guidance }],
       };
       await execute(run);
       return { run, made: madeCalls().slice(seen) };
@@ -2005,7 +2007,8 @@ try {
       'the fix going on in its session got the whole opening prompt again');
     expect(again?.resume && again.id === review.id && warm.run.steps[3].resumed?.step === 2,
       `the second review did not go on in the session of the lead's first review: ${JSON.stringify({ resume: again?.resume, resumed: warm.run.steps[3]?.resumed ?? null })}`);
-    for (const text of ['Review round 2', 'Fix the page title', '### generalist, fix round 1', '~~~chiefmate-review', 'You may send it back 1 more time']) {
+    expect(!review.prompt.includes(guidance) && !fix.prompt.includes(guidance), 'guidance leaked into an earlier turn');
+    for (const text of ['Review round 2', 'Fix the page title', '### generalist, fix round 1', '~~~chiefmate-review', 'You may send it back 1 more time', guidance]) {
       expect(again?.prompt.includes(text), `the second review going on in its session was not told: ${text}`);
     }
 
@@ -2015,6 +2018,7 @@ try {
     const [, coldReview, coldFix, coldAgain] = cold.made;
     expect(cold.run.status === 'done' && coldFix && !coldFix.resume && !coldAgain?.resume && coldAgain?.id !== coldReview?.id && !cold.run.steps.some(s => s.resumed),
       `a fix or a review past the cold rule went on in the earlier session: ${JSON.stringify(cold.made.map(c => c.resume))}`);
+    expect(coldAgain.prompt.includes(guidance), 'the new review session missed the guidance from the fix');
     for (const text of ['## Your part', 'The team lead sent the work back (fix round 1']) {
       expect(coldFix?.prompt.includes(text), `the fix in a new session did not get its whole prompt: ${text}`);
     }

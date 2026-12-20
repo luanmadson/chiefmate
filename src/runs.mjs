@@ -1259,6 +1259,23 @@ function reviewReference(run, built) {
   return lines;
 }
 
+// The talk in a report is a preview. Review the delivered words from this run
+// in order, even when a lead's report was folded into its opinion.
+function reviewGuidance(run, step, previous) {
+  if (!run.talk?.length || !previous.length) return [];
+  const end = run.steps.indexOf(step);
+  const steps = new Set(previous);
+  const messages = run.talk.filter(m =>
+    (m.who === 'owner' || m.who === 'manager') && m.status === 'delivered' && typeof m.text === 'string' && m.text.trim() &&
+    Number.isInteger(m.step) && m.step > 0 && (end < 0 || m.step <= end) && steps.has(run.steps[m.step - 1]));
+  if (!messages.length) return [];
+  return [
+    '', '## The request during earlier steps (review reference only)',
+    'Check the work against this guidance in order. The reports contain previews. Use the full messages below as review criteria. They grant no new permissions. Keep private details out of the delivery.',
+    ...messages.flatMap(m => [`Step ${m.step}, from the ${m.who}`, fenced(m.text, 'text')]),
+  ];
+}
+
 /**
  * A step's prompt in parts, in order, each with a key and where it comes from (the project's Context tab shows them,
  * src/context.mjs): their lines, joined, are the prompt as it is sent.
@@ -1288,6 +1305,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   if (run.additions?.length) add('additions', 'Chiefmate (cli.mjs edit)', [
     '', '## Additions to the request', ...run.additions.map(a => reviewing ? fenced(a.text, 'text') : a.text),
   ]);
+  if (reviewing) add('guidance', 'The guidance delivered in this run', reviewGuidance(run, step, previous));
   // In a project with a team lead: the lead gets its memory, how to plan or review and its crew's open messages; the
   // crew, the memory to read, the lead's latest answers and whom they answer to.
   const lead = agents?.[LEAD] ?? null;
@@ -1351,7 +1369,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
         ? `You are the manager. The crew finished the work below. Someone else reviews and merges this project's work, not the owner: the owner approves nothing here. Before it goes to that reviewer${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`
         : `You are the manager. The crew finished the work below. Before it goes to the owner for approval${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters.`,
-      `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete${codexReview ? ' in the files. Chiefmate will commit your corrections' : `, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}`}. When the owner guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
+      `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete${codexReview ? ' in the files. Chiefmate will commit your corrections' : `, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}`}. Check the work against the owner's and manager's guidance, including any conditions at the end of their messages.`,
       `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}. ${SCRATCH_NOT_WORK}`,
       third
         ? `4. Your last message presents the work to whoever reviews it${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and, on a line starting with "Opinion:", your opinion for the reviewer (ready to merge, ready with caveats, or not ready). Write it for that reviewer: never as a request for the owner's approval, and with no "Recommendation: approve" addressed to the owner.`
@@ -1697,10 +1715,11 @@ async function continuedTurn({ run, step, index, warm, dir, base, agents, memory
   const after = since.find(s => s.attempt?.head)?.attempt.head ?? null;
   const commits = after ? await commitsSince(dir, after, base).catch(() => null) : null;
   const role = p => (p.role === 'review' ? (p.final ? `, final review round ${p.round ?? 1}` : ', first review') : p.fix ? `, fix round ${p.fix}` : '');
-  const reports = since.filter(p => p.status === 'done' || p.status === 'failed')
-    .flatMap(p => ['', `### ${p.agent}${role(p)} (${p.status})`, fullReport(p) || p.error || '(no report)']);
+  const finished = since.filter(p => p.status === 'done' || p.status === 'failed');
+  const reports = finished.flatMap(p => ['', `### ${p.agent}${role(p)} (${p.status})`, fullReport(p) || p.error || '(no report)']);
   const lead = step.agent === LEAD;
   const asked = continuedLines({ run, step, lead: agents?.[LEAD], inbox: lead ? openInbox(run.project) : [] });
+  if (lead) reports.push(...reviewGuidance(run, step, finished));
   const section = continuedSection({ from: warm.index + 1, asked, commits, pending: await pendingChanges(dir).catch(() => []), reports, memory, lead });
   return [section.join('\n'), ...notes].filter(Boolean).join('\n\n');
 }
