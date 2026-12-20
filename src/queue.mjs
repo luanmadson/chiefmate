@@ -929,8 +929,21 @@ export function resume(id, ignoreLimits = false, by = 'owner') {
   const run = readRun(id);
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(id) || !['paused', 'waiting', 'failed', 'canceled'].includes(run.status)) return run.status;
-  // Steps skipped after a team lead's failed planning come back too: the plan is made again.
-  for (const step of stepsOf(run)) if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
+  // Older runs could have reviewed work after a failed step. An approval
+  // of that draft cannot cover what the step will finish on resume.
+  let failed = false;
+  for (const step of stepsOf(run)) {
+    if (failed && (step === run.review || step.role === 'review') && (step.status === 'done' || step.delegated || step.paused)) {
+      Object.assign(step, { status: 'pending', attempt: null, report: '', ended: null });
+      delete step.paused;
+      delete step.session;
+      delete step.delegated;
+      if (run.lead) delete run.lead.verdict;
+    }
+    if (step.status === 'failed') failed = true;
+    // Steps skipped after failed planning come back too.
+    if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
+  }
   Object.assign(forgetEnd(asNew(run)), { status: 'queued', notBefore: null, note: null, ended: null });
   if (ignoreLimits) {
     run.limitPass = { by: ['owner', 'manager'].includes(by) ? by : 'agent', at: now(), step: null };

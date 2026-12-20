@@ -17,7 +17,7 @@ process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-run
 process.env.CHIEFMATE_TEST = '1';
 // never the real Claude Code: a call to the quick model (a run's summaries) fails at once
 process.env.CHIEFMATE_CLAUDE = path.join(process.env.CHIEFMATE_DATA, 'no-claude.exe');
-const { NETWORK_DELAYS, NETWORK_MAX_MS, NETWORK_REACHED_MAX, connection, execute, networkWaitNext, passingApiError, serviceTarget } = await import('../src/runs.mjs');
+const { NETWORK_DELAYS, NETWORK_MAX_MS, NETWORK_REACHED_MAX, connection, execute, networkWaitNext, passingApiError, serviceTarget, stopAfterStep } = await import('../src/runs.mjs');
 const { readRun, saveRun } = await import('../src/store.mjs');
 const { cancel } = await import('../src/queue.mjs');
 
@@ -85,6 +85,136 @@ async function localCrew(t) {
   saveConfig(config);
   return { load, config, env };
 }
+
+test('only the read-only lead review can pass to the manager, never a failed assignment or plan', () => {
+  const lead = { agent: 'lead', role: 'review', status: 'failed', error: 'interrupted' };
+  const replacement = { agent: 'manager', status: 'pending' };
+  assert.equal(stopAfterStep(lead, { replacement }), null);
+  assert.equal(stopAfterStep(lead, { replacement: { ...replacement, status: 'done' } }), null);
+  assert.ok(stopAfterStep(lead));
+  assert.ok(stopAfterStep(lead, { replacement: { ...replacement, status: 'skipped', delegated: true } }));
+  assert.ok(stopAfterStep({ ...lead, apiError: 'authentication_failed' }, { replacement }));
+  assert.match(stopAfterStep({ ...lead, role: 'plan' }, { replacement }), /planning failed/);
+  assert.match(stopAfterStep({ agent: 'writer', status: 'failed' }, { replacement }), /Nothing was delivered/);
+});
+
+// The stand-ins leave partial work on the run's branch. Only an explicit
+// resume can complete it. The owner's clone is a separate local repository.
+async function failingCrew(t, projectId, { publish = false, empty = false } = {}) {
+  const { load, config, env } = await localCrew(t);
+  const root = path.dirname(env.CHIEFMATE_CODEX);
+  const project = config.projects[projectId];
+  const owner = path.join(root, 'owner');
+  const copy = path.join(root, 'workspaces', projectId);
+  const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true, stdio: 'pipe' }).trim();
+  git(root, 'clone', '-q', project.repository, owner);
+  if (publish) {
+    // A real local origin with no way to reach gh even on a regression.
+    project.deliver = 'pr';
+    git(project.repository, 'config', 'receive.hideRefs', 'refs/heads/');
+  } else project.local_clone = owner;
+  (await load('config')).saveConfig(config);
+  const marker = path.join(root, 'resume');
+  const log = path.join(root, 'calls');
+  writeFileSync(env.CHIEFMATE_CODEX, `
+    import { createInterface } from 'node:readline';
+    import { existsSync, appendFileSync, writeFileSync, readFileSync } from 'node:fs';
+    import path from 'node:path';
+    if (process.argv[2] === 'login') process.exit(0);
+    const codex = process.argv[2] === 'exec';
+    if (codex) { for await (const line of process.stdin) {} }
+    else { for await (const line of createInterface({ input: process.stdin })) break; }
+    const step = process.env.CHIEFMATE_STEP;
+    const file = name => path.join(import.meta.dirname, name);
+    appendFileSync(file('calls'), step + '\\n');
+    const ok = step !== '2' || existsSync(file('resume'));
+    if (step === '2' && !${empty}) {
+      if (ok && readFileSync('work.txt', 'utf8') !== 'draft') throw new Error('lost the draft');
+      writeFileSync('work.txt', ok ? 'complete' : 'draft');
+    }
+    const say = o => console.log(JSON.stringify(o));
+    const text = ok ? 'Recommendation: approve' : 'Sample tool failure';
+    if (codex) {
+      say({ type: 'thread.started', thread_id: 'test' });
+      if (ok) say({ type: 'item.completed', item: { type: 'agent_message', text } });
+      say(ok ? { type: 'turn.completed' } : { type: 'turn.failed', error: { message: text } });
+    } else say({ type: 'result', subtype: ok ? 'success' : 'error_during_execution', is_error: !ok, result: text, num_turns: 1 });
+    if (!ok) process.exitCode = 1;
+  `);
+  const { createRun, execute } = await load('runs');
+  const run = createRun({ kind: 'task', projectId, agent: 'generalist', instruction: 'First step', review: !empty });
+  run.steps.push({ agent: 'writer', part: 'Write the file', status: 'pending' });
+  const calls = () => readFileSync(log, 'utf8').trim().split(/\r?\n/);
+  return { load, execute, run, copy, git, marker, calls, owner, origin: project.repository };
+}
+
+test('a Codex failure stops before review or local delivery, resume completes that step once', async t => {
+  const { load, execute, run, calls, copy, owner, git, marker } = await failingCrew(t, 'public');
+  const { resume } = await load('queue');
+  const { readRun } = await load('store');
+  await execute(run);
+  assert.equal(run.status, 'failed', run.result);
+  assert.deepEqual(run.steps.map(s => s.status), ['done', 'failed']);
+  assert.equal(run.steps[1].tool, 'codex');
+  assert.equal(run.steps[1].apiError, undefined);
+  assert.match(run.result, /Sample tool failure/);
+  assert.equal(run.review.status, 'pending');
+  assert.deepEqual(calls(), ['1', '2']);
+  assert.equal(run.delivered, undefined);
+  assert.equal(git(owner, 'branch', '--list', run.branch), '');
+  assert.equal(git(copy, 'show', run.branch + ':work.txt'), 'draft');
+  writeFileSync(marker, '');
+  assert.equal(resume(run.id), 'queued');
+  const again = readRun(run.id);
+  await execute(again);
+  assert.equal(again.status, 'done', again.result);
+  assert.equal(again.review.status, 'done');
+  assert.deepEqual(calls(), ['1', '2', '2', '3']);
+  assert.equal(git(owner, 'show', run.branch + ':work.txt'), 'complete');
+  assert.equal(resume(run.id), 'done');
+});
+
+test('a Claude failure with no output or review is not a successful no-change run', async t => {
+  const { execute, run, calls } = await failingCrew(t, 'basic', { empty: true });
+  await execute(run);
+  assert.equal(run.steps[1].tool, 'claude');
+  assert.equal(run.steps[1].status, 'failed');
+  assert.equal(run.status, 'failed', run.result);
+  assert.equal(run.checks, undefined);
+  assert.deepEqual(calls(), ['1', '2']);
+});
+
+test('a stale approval cannot deliver a failed step on restart or on retry of a later step', async t => {
+  const { execute, run, load, calls, git, origin } = await failingCrew(t, 'public', { publish: true });
+  await execute(run);
+  assert.equal(run.status, 'failed', run.result);
+  assert.deepEqual(calls(), ['1', '2']);
+  assert.equal(git(origin, 'branch', '--list', run.branch), '');
+  assert.match(run.result, /Sample tool failure/);
+  assert.equal(run.checks, undefined);
+  assert.equal(run.commits, undefined);
+  assert.equal(run.pullRequest, undefined);
+  const { saveRun, readRun } = await load('store');
+  const { retryRun } = await load('runs');
+  const { resume } = await load('queue');
+  // A previous version may have already run the review and saved its verdict.
+  Object.assign(run.review, { status: 'done', report: 'Recommendation: approve' });
+  run.status = 'queued';
+  await execute(run);
+  assert.equal(run.status, 'failed', run.result);
+  assert.equal(run.checks, undefined);
+  assert.equal(git(origin, 'branch', '--list', run.branch), '');
+  assert.equal(resume(run.id), 'queued');
+  const resumed = readRun(run.id);
+  assert.equal(resumed.review.status, 'pending');
+  assert.equal(resumed.review.report, '');
+  run.steps.push({ agent: 'writer', part: 'Later work', status: 'pending' });
+  saveRun(run);
+  const later = retryRun(run.id, { step: 3 });
+  await execute(later);
+  assert.equal(later.status, 'failed');
+  assert.deepEqual(calls(), ['1', '2']);
+});
 
 test('manager guidance waits for the Codex browser and enclosing call, then reaches the same tab exactly once', async t => {
   const { load, config, env } = await localCrew(t);
