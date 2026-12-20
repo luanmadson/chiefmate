@@ -257,7 +257,7 @@ function visitOf(name, input = {}) {
 
 /**
  * What a step searched on the web and the pages it opened, from its log, its subagents' turns included, in order and
- * each once: [{ kind: 'search' | 'page', text }]. For the run's final review (src/runs.mjs, visitLines): a task may
+ * each once, with a coverage note for opaque browser scripts. For the final review (src/runs.mjs, visitLines), a task may
  * forbid putting something in a search, or ask for given sources, and the reports don't show what was looked up.
  */
 export function readVisits(file) {
@@ -273,7 +273,12 @@ export function readVisits(file) {
     }
     if (event.type !== 'assistant' || !Array.isArray(event.message?.content)) continue;
     for (const b of event.message.content) {
-      const visit = b?.type === 'tool_use' ? visitOf(String(b.name ?? ''), b.input ?? {}) : null;
+      if (b?.type !== 'tool_use') continue;
+      // A script can navigate without reporting any URL. Never infer visits from
+      // its code or output: these may contain private pages or session data.
+      const visit = /__browser_run_code(?:_unsafe)?$/.test(b.name)
+        ? { kind: 'note', text: 'A browser script was requested. Its page addresses are unavailable here.' }
+        : visitOf(String(b.name ?? ''), b.input ?? {});
       const key = visit ? `${visit.kind} ${visit.text}` : null;
       if (!visit || seen.has(key)) continue;
       seen.add(key);

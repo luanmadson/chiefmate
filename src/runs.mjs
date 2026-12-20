@@ -1208,7 +1208,7 @@ export function visitLines(list) {
     room -= shown.length;
     lines.push('', `### ${agent} (step ${step})`);
     if (!visits.length) lines.push('- No web search and no page opened.');
-    for (const v of shown) lines.push(`- ${v.kind === 'search' ? 'searched' : 'opened'}: ${v.text}`);
+    for (const v of shown) lines.push(v.kind === 'note' ? `- ${v.text}` : `- ${v.kind === 'search' ? 'searched' : 'opened'}: ${v.text}`);
     if (visits.length > shown.length) lines.push(`- ...and ${visits.length - shown.length} more, left out here.`);
   }
   return lines;
