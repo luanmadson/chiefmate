@@ -56,7 +56,7 @@ function settings(config) {
  * the crew's steps of the projects put on it: it is never the default nor the legacy account, nor the manager's, nor a
  * live session's (that credit doesn't cover interactive use).
  */
-export function listAccounts(config) {
+export function listAccounts(config, { implicit = true } = {}) {
   const c = settings(config);
   const accounts = [];
   let marked = null;
@@ -70,7 +70,9 @@ export function listAccounts(config) {
     accounts.push({ id, name: String(a.name ?? '').trim() || id, configDir: dir, ...(api ? { api: apiTerms(a) } : {}) });
     if (a.legacy === true && !api) marked ??= accounts.at(-1);
   }
-  if (!accounts.some(a => !a.api)) accounts.unshift({ id: MAIN, name: t('Claude account'), configDir: null });
+  // The legacy default keeps older settings working. It is never an
+  // owner's choice of a spare for an answer on another tool.
+  if (implicit && !accounts.some(a => !a.api)) accounts.unshift({ id: MAIN, name: t('Claude account'), configDir: null });
   const plans = accounts.filter(a => !a.api);
   const chosen = plans.find(a => a.id === String(c.default_account ?? '').trim().toLowerCase()) ?? plans[0];
   const legacy = marked ?? plans.find(a => !a.configDir) ?? null;

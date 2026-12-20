@@ -120,10 +120,11 @@ export function accountOut(account, { usage, store = identityStore, at = Date.no
  * { account, out, spare: true, from }. own: the account is a project's own or chosen on purpose, so nothing takes its
  * place ({ account, out } for the caller to refuse). The crew's work never comes here: it waits for its own account.
  */
-export function accountFor(account, { config = loadConfig(), own = false, usageOf = readUsage, store = identityStore, at = Date.now() } = {}) {
+export function accountFor(account, { config = loadConfig(), own = false, usageOf = readUsage, store = identityStore, at = Date.now(), spareReady = () => true } = {}) {
   const out = accountOut(account, { usage: account?.missing ? {} : usageOf(account), store, at });
   if (!out || own) return { account, out, spare: false, from: null };
-  const spare = listAccounts(config).find(a => !a.api && a.id !== account.id && !refusal(a, { store }) && !outOfUsage(usageOf(a), at));
+  const spare = listAccounts(config, { implicit: false }).find(a =>
+    !a.api && a.id !== account.id && spareReady(a) && !refusal(a, { store }) && !outOfUsage(usageOf(a), at));
   return spare ? { account: spare, out, spare: true, from: account } : { account, out, spare: false, from: null };
 }
 

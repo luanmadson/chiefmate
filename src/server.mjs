@@ -833,7 +833,7 @@ function buildState() {
       // quiet: the manager doing its own part (src/manager.mjs, quietItems); what it writes then is not shown.
       messages: conversation.slice(-80), responding: chat.responding, interrupting: chat.interrupting, since: chat.since, partial: chat.quiet ? '' : chat.partial, quiet: !!chat.quiet,
       actions: chat.actions.slice(-12), lastAction: chat.actions.at(-1) ?? null, pending: readPending(), context: managerContext(),
-      // An answer cut off by the plan's usage limit, while it waits for the renewal: { at, until, window, items }, else null.
+      // Usage wait before a turn (before: true) or after a cut, with the expected reset.
       cut: limitWait(),
       // Whether what the owner sends now reaches the answer going on at its next safe point, and whether it is stopping
       // at one for what they sent (src/manager.mjs).

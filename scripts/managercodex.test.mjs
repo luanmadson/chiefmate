@@ -241,3 +241,139 @@ test('Claude can cover an exhausted Codex plan. An available Codex plan is never
   assert.match(records().at(-1).prompt, /Recent request/);
   assert.equal(store.readState().manager.tool, 'claude');
 });
+
+// A limit already known when a question arrives is different from a turn
+// interrupted by a limit. No tool has seen these messages yet.
+async function exhausted(t, { mixed = false } = {}) {
+  const f = await fixture(t);
+  const { config, store, load } = f;
+  if (!mixed) {
+    config.accounts = config.accounts.filter(a => a.kind === 'codex');
+    delete config.default_account;
+    (await load('config')).saveConfig(config);
+  }
+  const cx = (await load('accounts')).managerAccount(config);
+  const until = new Date(Date.now() + 3600000).toISOString();
+  const full = { status: 'rejected', updated: new Date().toISOString(), seven_day: { used: 1, resets: until, status: 'rejected' } };
+  store.keepUsage(full, cx);
+  const renew = () => store.keepUsage({ status: 'allowed', updated: new Date().toISOString(), seven_day: { used: 0.01, resets: until } }, cx);
+  return { ...f, cx, until, full, renew };
+}
+
+test('a Codex-only manager queues before the first turn, keeps edits and delivers once after renewal', async t => {
+  const { load, config, store, manager, records, until, renew, settled } = await exhausted(t);
+  const { accountFor } = await load('switch');
+  const { managerAccount } = await load('accounts');
+  const choice = accountFor(managerAccount(config), { config });
+  assert.equal(choice.spare, false, 'the implicit Claude account is not a spare');
+  assert.equal(choice.account.id, 'cx');
+  const first = manager.sendToManager('Before the edit');
+  assert.ok(first.queued && first.position === 1 && first.waitingForUsage);
+  const second = manager.sendToManager('Remove this');
+  assert.equal(second.position, 2);
+  assert.equal(manager.managerBusy(), false);
+  assert.equal(manager.limitWait().before, true);
+  assert.equal(manager.limitWait().until, until);
+  assert.equal(manager.limitWait().window, 'seven_day');
+  assert.equal(manager.chat.responding, false);
+  assert.equal(manager.retryWait(), null);
+  assert.equal(store.readState().manager?.cut, undefined);
+  manager.editPending(first.id, 'Edited request');
+  manager.removePending(second.id);
+  const last = manager.sendToManager('Second request');
+  assert.deepEqual(store.readPending().map(m => m.id), [first.id, last.id]);
+  assert.equal(manager.deliverPending(), false);
+  assert.equal(store.readConversation().length, 0);
+  assert.equal(records().length, 0);
+  renew();
+  assert.equal(manager.deliverPending({ gather: () => 'After renewal' }), true);
+  assert.equal(manager.deliverPending(), false);
+  await settled();
+  assert.equal(manager.deliverPending(), false);
+  assert.equal(records().length, 1);
+  assert.ok(records()[0].codex);
+  assert.match(records()[0].prompt, /Edited request[\s\S]*Second request/);
+  assert.doesNotMatch(records()[0].prompt, /Before the edit|Remove this|Your previous answer was cut off/);
+  assert.deepEqual(store.readConversation().filter(m => m.who === 'you').map(m => m.text), ['Edited request', 'Second request']);
+  assert.equal(manager.limitWait(), null);
+  assert.deepEqual(store.readPending(), []);
+});
+
+test('the manager never hands a limited Codex question to an unavailable or ineligible spare', async t => {
+  const { manager, config, load, store, folder, full, records, settled } = await exhausted(t, { mixed: true });
+  const { logins, claudeInfo } = await load('claude');
+  const { findAccount } = await load('accounts');
+  const program = process.env.CHIEFMATE_CLAUDE;
+  process.env.CHIEFMATE_CLAUDE = path.join(folder, 'missing.exe');
+  assert.equal(manager.answerAccount(config).spare, false);
+  process.env.CHIEFMATE_CLAUDE = program;
+  claudeInfo.found = false;
+  assert.equal(manager.answerAccount(config).spare, false);
+  claudeInfo.found = true;
+  logins.team = { signedOut: true, checked: new Date().toISOString() };
+  assert.equal(manager.answerAccount(config).spare, false);
+  logins.team = { checked: new Date().toISOString(), error: 'sign-in unknown' };
+  assert.equal(manager.answerAccount(config).spare, false);
+  logins.team = { checked: new Date().toISOString(), expires: new Date(Date.now() - 1000).toISOString() };
+  assert.equal(manager.answerAccount(config).spare, false);
+  logins.team = { checked: new Date().toISOString(), signedOut: false };
+  const apiOnly = { ...config, accounts: [{ id: 'credit', kind: 'api' }, config.accounts[1]] };
+  assert.equal(manager.answerAccount(apiOnly).spare, false);
+  const team = findAccount(config, 'team');
+  store.keepUsage(full, team);
+  assert.ok(manager.sendToManager('A question with no spare').queued);
+  assert.equal(manager.deliverPending(), false);
+  assert.equal(records().length, 0);
+  store.keepUsage({}, team);
+  assert.equal(manager.deliverPending({ gather: () => 'Mixed accounts' }), true);
+  await settled();
+  assert.equal(records().length, 1);
+  assert.equal(records()[0].codex, false);
+  assert.equal(records()[0].home, team.configDir);
+  assert.equal(store.readPending().length, 0);
+  assert.equal(store.readConversation().filter(m => m.who === 'you').length, 1);
+});
+
+test('pending messages survive a restart at the usage limit and can be withdrawn', async t => {
+  const { manager, store, until, records, renew } = await exhausted(t);
+  const pending = { id: 'saved', queued: true, text: 'Kept on disk', at: new Date().toISOString() };
+  store.savePending([pending]);
+  assert.equal(manager.deliverPending(), false);
+  assert.equal(manager.limitWait().until, until);
+  assert.deepEqual(store.readPending(), [pending]);
+  manager.removePending(pending.id);
+  assert.equal(manager.limitWait(), null);
+  renew();
+  assert.equal(manager.deliverPending(), false);
+  assert.equal(records().length, 0);
+});
+
+test('a fresh usage reading wakes the queue on its own and keeps the Codex thread', async t => {
+  const { manager, config, store, load, cx, full, renew, answer, records, settled } = await exhausted(t);
+  (await load('config')).saveConfig({ ...config, projects: {}, missions: {} });
+  renew();
+  await answer('First question');
+  const thread = records()[0].session;
+  store.keepUsage({ ...full, five_hour: full.seven_day, seven_day: null }, cx);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const queued = manager.sendToManager('Next question');
+    assert.equal(queued.waitingForUsage, true);
+    assert.equal(manager.limitWait().window, 'five_hour');
+    t.mock.timers.tick(60000);
+    assert.equal(manager.chat.responding, false);
+    assert.equal(records().length, 1);
+    renew();
+    t.mock.timers.tick(60000);
+    assert.equal(manager.chat.responding, true);
+    assert.equal(manager.deliverPending(), false);
+  } finally {
+    t.mock.timers.reset();
+  }
+  await settled();
+  assert.equal(records().length, 2);
+  assert.equal(records()[1].session, thread);
+  assert.equal(records()[1].resume, true);
+  assert.match(records()[1].prompt, /Next question/);
+  assert.equal(store.readPending().length, 0);
+});
