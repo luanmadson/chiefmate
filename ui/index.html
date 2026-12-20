@@ -60,6 +60,11 @@
           <span id="clock" class="clock"></span>
         </div>
       </div>
+      <div id="reading-notice" hidden>
+        <strong id="reading-status" role="status"></strong>
+        <span id="reading-age"></span>
+        <span id="reading-tool"></span>
+      </div>
       <div id="away-notice" class="away-notice" hidden>
         <label id="away-pace-label" for="away-pace"></label>
         <select id="away-pace">
@@ -143,16 +148,20 @@
           <div>
             <h1 data-t="Today">Today</h1>
             <p id="today-date" class="today-date"></p>
+            <span id="today-live" hidden></span>
           </div>
         </div>
         <div class="today-overview"><div id="today-stats" class="stats"></div></div>
         <div class="hoje">
           <div class="today-main">
             <section id="today-you" class="part" aria-labelledby="needs-title">
-              <div class="sh you"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg><h2 id="needs-title" data-t="Needs you">Needs you</h2><span class="n" id="needs-count"></span></div>
+              <div class="sh you"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg><h2 id="needs-title" data-t="Needs you">Needs you</h2><span class="n" id="needs-count"></span>
+                <button type="button" class="button small secondary" id="changed-only" aria-controls="decisions" aria-pressed="false" hidden></button>
+              </div>
               <p id="needs-line" class="needs-line sr-only" role="status" tabindex="-1"></p>
               <div id="pending-tools" class="pending-tools">
                 <input id="pending-search" type="search" data-t-label="Search pending items" data-t-placeholder="Subject, project or code">
+                <button type="button" class="button secondary" id="pending-toggle" data-t="Filters" aria-expanded="false" aria-controls="pending-project pending-kind">Filters</button>
                 <select id="pending-project" data-t-label="Project"></select>
                 <select id="pending-kind" data-t-label="Type"></select>
                 <button type="button" id="pending-reset" class="button small secondary" hidden data-t="Clear filters">Clear filters</button>

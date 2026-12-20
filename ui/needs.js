@@ -121,3 +121,20 @@ export function nextPlace({ card, before, after }) {
 
 /** The questions that closed with an answer of the owner's half written: the ids of "drafts" no longer among "now", not just decided here ("mine"). */
 export const closedMeanwhile = (drafts, now, mine) => drafts.filter(id => !now.includes(id) && !mine.has(id));
+
+// The first reading is a baseline, never a claim about unobserved history.
+// Compare only the same pending decision. Keep the last observed difference in
+// memory while the card exists, without persisting review text in the browser.
+export function decisionChanges(before, current, prior, at) {
+  const seen = new Map(before.map(c => [c.id, c]));
+  const changes = new Map();
+  for (const c of current) {
+    if (c.thirdParty || !['decision', 'merge'].includes(c.kind)) continue;
+    const was = seen.get(c.id);
+    if (!was || ['kind', 'project', 'item', 'run', 'url'].some(k => was[k] !== c[k])) continue;
+    const fields = ['head', 'risk', 'change', 'recommend', 'title'].filter(k => (was[k] ?? '') !== (c[k] ?? ''));
+    if (fields.length) changes.set(c.id, { at, fields, previous: fields.map(k => k === 'head' ? '' : was[k] ?? '') });
+    else if (prior.has(c.id)) changes.set(c.id, prior.get(c.id));
+  }
+  return changes;
+}

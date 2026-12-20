@@ -953,6 +953,25 @@ async function planChange(body, by) {
       const who = proposer({ run: body.run, step: body.step, by: body.by });
       return proposeItem({ project: body.project, title: body.title, summary: body.summary ?? body.description, agent: body.agent, priority: body.priority, matter: body.matter, by: who.by, run: who.run });
     }
+    case 'card-update': {
+      // A factual update is separate from the proposal, verdict, triage
+      // timestamp and decision. Tie it to this specific delivery or proposal.
+      const board = readBoard();
+      const item = findIn(board, body.id);
+      const { status, project, run, pr, triaged_at } = item;
+      if (item.archived || !(status === 'triaged' || (status === 'waiting_owner' && run))) {
+        throw new Error('Only a pending proposal or delivery can receive a card update.');
+      }
+      const text = value => typeof value === 'string' ? value.trim() : '';
+      const note = text(body.note);
+      const reason = text(body.reason);
+      if (!note || !reason || note.length > 600 || reason.length > 600) {
+        throw new Error('Give both what changed and why it matters, up to 600 characters each.');
+      }
+      item.card_update = { at: now(), project, status, run, pr, triaged_at, note, reason };
+      saveBoard(board);
+      return item;
+    }
     case 'triage':
       return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool, model: body.model, effort: body.effort, matter: body.matter, after: body.after });
     case 'matter':

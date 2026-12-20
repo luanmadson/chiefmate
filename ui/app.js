@@ -20,10 +20,10 @@ import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
 import { Sidebar, activeWork, activityTitle, projectActivity, shortActivity, stateWords, turnGroups } from './sidebar.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
-import { closedMeanwhile, decisionFacts, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
+import { closedMeanwhile, decisionChanges, decisionFacts, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
-import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
+import { bandLine, barWork, inBand, panelReading, PanelReader, presenceNamesWork } from './notices.js';
 import { helpHtml } from './help.js';
 import { archiveFold, archivedName, archivedProjects, splitArchived, standingBadge } from './archive.js';
 import { choiceHtml, menuKey, profileItems } from './choose.js';
@@ -1091,6 +1091,7 @@ const phoneQuery = matchMedia('(max-width: 600px)'); // the phone layout of ui/s
 const enterSends = event => event.key === 'Enter' && !event.shiftKey && !event.isComposing && !touchScreen();
 /** The fields' hints: "Enter sends" only where there is a keyboard to press it (not on a touch screen nor a phone's layout). */
 function drawPlaceholders() {
+  $('#pending-search').placeholder = phoneQuery.matches ? t('Search pending items') : t('Subject, project or code');
   const touch = touchScreen() || phoneQuery.matches || (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches);
   $('#message').placeholder = touch ? t('Write to the manager.') : t('Write to the manager. Enter sends; Shift+Enter starts a new line.');
   // a session of a project: "@" calls someone in its crew (ui/consults.js)
@@ -1498,8 +1499,6 @@ function tabLook(p) {
 function presence() {
   let text, kind, look;
   if (!online) [text, kind, look] = [t('No connection to Chiefmate'), 'error', 'offline'];
-  else if (state.ai.claude.found === false) [text, kind, look] = [t('Claude Code not found'), 'error', 'offline'];
-  else if (state.ai.account.status === 'rejected') [text, kind, look] = [t('Account limit reached'), 'warn', 'waiting'];
   // beside the focus line, which names the work, only the state (ui/notices.js)
   else if (going().length && !presenceNamesWork({ focus: focusMode(), phone: phoneQuery.matches })) [text, kind, look] = [t('On duty'), 'info', 'working'];
   else if (going().length > 1) [text, kind, look] = [t('On duty: {count} runs at once', { count: going().length }), 'info', 'working'];
@@ -1816,12 +1815,26 @@ const energyUi = energyControls({
 /** The project in focus: the run going on now, else the next one in the queue. */
 function drawFocus() {
   const f = online ? state.focus : null;
-  $('#focus').classList.toggle('idle-focus', !f && !(online && steerMode()));
+  const live = online && !f ? turnGroups([], activityNow().sessions).working : [];
+  $('#focus').classList.toggle('idle-focus', !f && !live.length && !(online && steerMode()));
   // the owner's focus (src/steer.mjs), when it holds a project: a mark that opens the Focus panel
   const label = `<span class="label">${esc(t('Focus'))}</span>${online ? steerChip() : ''}`;
   // A run going on in focus: a click opens the panel of its agent at work.
   if (f?.state === 'running') $('#focus').dataset.agentRun = f.run;
   else delete $('#focus').dataset.agentRun;
+  if (live.length) {
+    const { session } = live[0];
+    const name = projectName(session.project) || t('No project');
+    const subject = session.subject || session.name || t('Live conversation');
+    const detail = [t('Live conversation'), TOOL_LABELS[session.tool] ?? session.tool,
+      session.turn?.since && t('started {when}', { when: clockTime(session.turn.since) }),
+      live.length > 1 && t('and {count} more', { count: live.length - 1 })].filter(Boolean).join(' · ');
+    const html = `${label}<span class="focus-project">${projectLink(session.project, name)}</span>
+      <a class="focus-title" href="${esc(sessionHash(session))}">${esc(subject)}</a><span class="focus-detail">${esc(detail)}</span>`;
+    $('#focus').title = [name, subject, detail].join(' · ');
+    draw('#focus', html, html);
+    return;
+  }
   if (!f) {
     // with the owner's focus on, "no project in focus" would contradict its mark: nothing runs, that's all
     const text = online ? (steerMode() ? t('Nothing running') : t('No project in focus')) : '—';
@@ -2656,7 +2669,7 @@ function activityNow() {
 }
 
 function drawActivityAccess() {
-  const news = online ? sidebar.news() : [];
+  const news = sidebar.news();
   const link = $('.nav-projects-head');
   const failures = news.filter(e => e.kind === 'failed').length;
   const other = news.length - failures;
@@ -2685,6 +2698,7 @@ function drawActivityAccess() {
 }
 
 function drawNavProjects() {
+  $('#nav-projects').inert = !online;
   sidebar.draw(online && state?.pulse ? state : null, pageProject() ?? pageMatter()?.project ?? null);
   drawActivityAccess();
 }
@@ -2948,13 +2962,10 @@ function drawToday() {
   draw('#today-date', day, esc(day.charAt(0).toLocaleUpperCase(locale()) + day.slice(1)));
   const mine = r => !archived(r.project);
   const empty = text => `<p class="panel empty">${esc(text)}</p>`;
-  if (!online) {
-    const message = t('No connection to Chiefmate. Trying again…');
-    draw('#today-stats', message, `<p class="stats-offline" role="status">${esc(message)}</p>`);
-    draw('#today-now', message, empty(message));
-    draw('#needs-count', '', '');
-    return;
-  }
+  // Keep the last confirmed overview readable during reconnection. Its
+  // controls must not act on an old task or jump to an obsolete decision.
+  $('#today-stats').inert = $('#today-now').inert = !online;
+  if (!online) return;
   const { runs, sessions } = activityNow();
   const turns = turnGroups(runs, sessions);
   const { working, opening, waiting } = turns;
@@ -3139,6 +3150,7 @@ function drawClock() {
 // changes, the risk and the rest folded under Details. "Not now" fades a card to the end, under "Left for later"; a
 // proposal's "Later" sends its item back to Planning as later.
 
+let observedChanges = new Map();
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
 const decisionKind = c => (c.kind === 'cleanup'
   ? { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action] ?? ''
@@ -3163,9 +3175,31 @@ function fixProgress(h) {
   return `<p class="decision-progress" data-state="${esc(h.progress)}"><span>${esc(label)}${link}</span></p>`;
 }
 
-/** A question's card: what changed since it was asked; nothing when nothing did. */
-const changedHtml = c => (c.changed?.length
-  ? `<div class="decision-changed"><span>${esc(t('Since it was asked'))}</span><ul>${c.changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
+/** Separate recorded facts from changes observed while this page has been open. */
+function changedHtml(c) {
+  const update = c.update;
+  const observed = observedChanges.get(c.id);
+  const stamp = at => at ? `<time datetime="${esc(at)}">${esc(shortDate(at))}</time>` : '';
+  const section = (title, at, body) => `<div class="decision-changed"><div><strong>${esc(title)}</strong>${stamp(at)}</div>${body}</div>`;
+  const blocks = [];
+  if (update) {
+    blocks.push(section(t('Task update'), update.at,
+      `<p>${esc(update.note)}</p><p><b>${esc(t('Impact on the decision'))}</b> ${esc(update.reason)}</p>`));
+  }
+  if (observed) {
+    const labels = { risk: t('Risk'), change: t('What changes'), recommend: t('Recommendation'), head: t('Version'), title: t('Title') };
+    const fields = observed.fields.map(k => labels[k]).join(' · ');
+    const old = observed.previous.map((v, i) => v ? `<p><b>${esc(labels[observed.fields[i]])}</b> ${esc(v)}</p>` : '').join('');
+    const previous = old ? `<details data-keep-open="before-${esc(c.id)}"><summary>${esc(t('Previous wording'))}</summary>${old}</details>` : '';
+    blocks.push(section(t('Change detected'), observed.at,
+      `<p>${esc(t('Review before deciding: {fields}.', { fields }))}</p>${previous}`));
+  }
+  if (c.changed?.length) {
+    const edited = c.editedAt ? `<p>${esc(t('Question edited at {time}', { time: shortDate(c.editedAt) }))}</p>` : '';
+    blocks.push(section(t('Since it was asked'), null, edited + `<ul>${c.changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`));
+  }
+  return blocks.join('');
+}
 
 /** An action card's button ("act", src/actions.mjs): the app's own for it, with its confirmation; '' when it has none here. */
 function actButton(c, act, kind) {
@@ -3408,11 +3442,12 @@ function sendGroupHtml(g, { inMatter = false } = {}) {
 function decisionSummary(c, facts) {
   const row = (label, text, kind) => text ? `<div class="decision-fact ${kind}"><dt>${esc(label)}</dt><dd>${esc(text)}</dd></div>` : '';
   const approval = c.kind === 'merge' && !c.approve ? t('What changes') : t('If you approve');
-  const verdict = c.kind === 'merge' && !c.approve ? t('Review verdict') : t('Recommendation');
+  const verdict = c.update ? t('Recorded recommendation')
+    : c.kind === 'merge' && !c.approve ? t('Review verdict') : t('Recommendation');
   const lines = [
-    row(approval, facts.change, 'effect'),
     row(t('Watch out'), facts.risk, 'caution'),
     row(t('Needs you'), facts.needs, 'caution'),
+    row(approval, facts.change, 'effect'),
     row(verdict, facts.recommendation, 'advice'),
   ].join('');
   const none = c.kind === 'merge' && !facts.recommendation && !c.sessionPr && !c.hold
@@ -3471,13 +3506,16 @@ function decisionCardHtml(c) {
   const fold = (key, title, body) => body ? `<details class="decision-detail fold" data-detail="${esc(key)}" data-keep-open="${esc(key)}">
     <summary>${esc(title)}</summary>${body}</details>` : '';
   const caution = [
-    facts.stale,
+    facts.stale && [facts.stale, c.reviewAt && shortDate(c.reviewAt)].filter(Boolean).join(' '),
     facts.incomplete && t('The saved review may be incomplete. Check the pull request before deciding.'),
     merge && c.run && facts.risk.endsWith('…') && t('The warning ends in an ellipsis. Check the full report before deciding.'),
   ].filter(Boolean).join(' ');
   const review = signsHtml(c.signs, esc);
   const linkedPr = merge && ref && !c.hold && c.url && /^https?:\/\//i.test(c.url);
   const proof = merge ? deliveredHtml(c, { withBrief: false, withPr: !linkedPr }) : '';
+  const waiting = merge && c.run ? queueOrder().filter(r => !archived(r.project) && r.waitsAfter?.some(w => (w.run ?? w) === c.run)) : [];
+  const dependents = waiting.length ? `<div class="decision-waits">${icon('clock')}<strong>${esc(t('{count} {count:task waits|tasks wait} for this delivery', { count: waiting.length }))}</strong>
+    ${waiting.map(r => `<a href="#log/${encodeURIComponent(r.id)}">${esc(r.title)}</a>`).join('')}</div>` : '';
   const detailLabel = question && what ? t('Question context') : brief && c.reviewedBy ? t('Summary and review') : t('Details');
   const details = fold(c.id, detailLabel, detail);
   // A card with no Approve now says so in red: its mark and what happened, in place of its kind.
@@ -3492,6 +3530,7 @@ function decisionCardHtml(c) {
       ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
       ${caution ? `<p class="decision-moved">${esc(caution)}</p>` : ''}
       ${changedHtml(c)}
+      ${dependents}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
       ${explanation}
       ${decisionSummary(c, facts)}
@@ -3574,7 +3613,17 @@ const groupName = key => ({ calls: t('Steps calling you'), alarms: t('Failures a
 
 // Filter the owner's cards without hiding urgent calls, permission requests or alarms.
 // Leave the history and the manager's own folds available even when filtering.
-const pending = { project: '', kind: '', query: '' };
+const pending = { project: '', kind: '', query: '', changed: false };
+const changedCard = c => !c.seen && ownerDecides(c) && (c.update || c.changed?.length || c.moved || observedChanges.has(c.id)
+  || (c.sessionPr && decisionFacts(c, t).stale));
+$('#changed-only').addEventListener('click', () => {
+  pending.changed = !pending.changed;
+  drawDecisions();
+});
+$('#pending-toggle').addEventListener('click', ({ currentTarget: button }) => {
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+});
+
 function filterCards(cards) {
   const projects = [...new Set(cards.map(c => c.project).filter(Boolean))];
   const kinds = [...new Set(cards.map(kindOf))];
@@ -3585,16 +3634,25 @@ function filterCards(cards) {
   };
   options('#pending-project', projects, t('All projects'), projectName, pending.project);
   options('#pending-kind', kinds, t('All types'), k => kindWord(k, t), pending.kind);
-  const filtering = currentView() === 'decisions' && !!(pending.project || pending.query || pending.kind);
+  const changes = cards.filter(changedCard).length;
+  if (!changes) pending.changed = false;
+  const button = $('#changed-only');
+  button.hidden = !changes;
+  button.setAttribute('aria-pressed', String(pending.changed));
+  button.textContent = t('With changes ({count})', { count: changes });
+  const extra = Number(!!pending.project) + Number(!!pending.kind);
+  $('#pending-toggle').textContent = extra ? t('Filters ({count})', { count: extra }) : t('Filters');
+  const filtering = currentView() === 'decisions' && !!(pending.project || pending.query || pending.kind || pending.changed);
   $('#pending-reset').hidden = !filtering;
   $('#pending-results').hidden = !filtering;
   if (!filtering) return cards;
   const matches = searchWords(pending.query);
   const keep = cards.filter(c => {
-    if (c.level === 'urgent' || cardGroup(c) === 'alarms') return true;
+    if (c.level === 'urgent' || ['alarms', 'calls'].includes(cardGroup(c))) return true;
+    if (pending.changed && !changedCard(c)) return false;
     const item = cardItem(c);
     return (!pending.project || c.project === pending.project) && (!pending.kind || kindOf(c) === pending.kind)
-      && matches([c.title, c.what, c.label, c.project, projectName(c.project), item?.matter, item && itemRef(item), refOf(c, projectCodes()), c.question != null ? `#${c.question}` : '']);
+      && matches([c.title, c.what, c.label, c.update?.note, c.update?.reason, c.project, projectName(c.project), item?.matter, item && itemRef(item), refOf(c, projectCodes()), c.question != null ? `#${c.question}` : '']);
   });
   const count = keep.filter(c => !managerSettles(c) && !c.seen && !c.hold && (!c.thirdParty || toSend(c))).length;
   $('#pending-results').textContent = t('{count} pending after filtering. Calls and urgent notices stay visible.', { count });
@@ -3602,7 +3660,7 @@ function filterCards(cards) {
 }
 
 function setPending(project = '') {
-  Object.assign(pending, { project, kind: '', query: '' });
+  Object.assign(pending, { project, kind: '', query: '', changed: false });
   $('#pending-search').value = '';
   $('#pending-kind').value = '';
   $('#pending-project').value = project;
@@ -3706,7 +3764,8 @@ function drawDecisions() {
     const item = cardItem(c);
     return [item?.matter, item?.after];
   });
-  const signature = [online, every, cards.map(c => c.id), $('#pending-results').hidden, others, board, calls, laterCalls, asideNotices, asideCalls, log, language(), chips, context];
+  const waiting = queueOrder().filter(r => r.waitsAfter?.length && !archived(r.project)).map(r => [r.id, r.title, r.waitsAfter]);
+  const signature = [online, every, waiting, cards.map(c => c.id), $('#pending-results').hidden, others, board, calls, laterCalls, asideNotices, asideCalls, log, language(), chips, context];
   if (draw('#decisions', JSON.stringify(signature), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
     keepPlace(box, before);
@@ -10372,16 +10431,32 @@ function writing() {
   );
 }
 
-let stateTag = null; // the tag of the last state read: an unchanged state answers 304, with no body
+const panel = new PanelReader();
 
-/** The state, or the one already here when it did not change. */
-async function fetchState() {
-  const r = await fetch('/api/state', { cache: 'no-store', headers: stateTag && state ? { 'if-none-match': stateTag } : {} });
-  if (r.status === 304) return state;
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(data.error || t('Error {code}', { code: r.status })), { status: r.status });
-  stateTag = r.headers.get('etag');
-  return data;
+function drawReading() {
+  const { confirmed, offline } = panel;
+  const { mode, seconds } = panelReading(panel.start, confirmed, offline, Date.now());
+  const issue = mode === 'delayed' || mode === 'offline';
+  const warning = mode === 'offline' ? t('Reconnecting to Chiefmate…')
+    : mode === 'delayed' ? (confirmed == null ? t('Waiting for the first reading…') : t('Panel update delayed')) : '';
+  const age = issue && confirmed != null ? t('Last confirmation {seconds} s ago', { seconds }) : '';
+  const tool = online && state.ai.claude.found === false ? t('Claude Code not found')
+    : online && state.ai.account.status === 'rejected' ? t('Claude account limit reached') : '';
+  const bar = $('#reading-notice');
+  bar.hidden = !issue && !tool;
+  if (bar.dataset.mode !== mode) bar.dataset.mode = mode;
+  for (const [id, text] of [['reading-status', warning], ['reading-age', age], ['reading-tool', tool]]) {
+    const el = document.getElementById(id);
+    if (el.textContent !== text) el.textContent = text;
+  }
+  const live = $('#today-live');
+  live.hidden = mode !== 'live';
+  if (!live.hidden && live.dataset.confirmed !== String(confirmed)) {
+    live.dataset.confirmed = String(confirmed);
+    live.textContent = t('Live');
+    live.title = t('Last confirmation at {time}', { time: new Date(confirmed).toLocaleTimeString(locale()) });
+  }
+  document.documentElement.classList.toggle('old-reading', issue && confirmed != null);
 }
 
 const costsForm = $('#costs-form');
@@ -10670,9 +10745,11 @@ $('#costs-summary').addEventListener('click', async event => {
 async function refresh() {
   let next;
   try {
-    next = await fetchState();
+    next = await panel.read(fetch, state);
+    if (!next) return;
   } catch {
     drawOffline();
+    drawReading();
     return;
   }
   const fresh = next !== state;
@@ -10706,8 +10783,10 @@ async function refresh() {
     return;
   }
   if (currentView() === 'usage') drawProjectCosts();
+  if (fresh) observedChanges = decisionChanges(state?.decisions ?? [], next.decisions ?? [], observedChanges, next.now);
   state = next;
   online = true;
+  drawReading();
   if (fresh && state.now) skew = new Date(state.now).getTime() - Date.now();
   $('#version').textContent = `Chiefmate ${state.version}`;
   $('.nav-system').dataset.version = state.version;
@@ -12194,6 +12273,7 @@ showView();
 drawClock();
 setInterval(drawClock, 15_000);
 setInterval(tickClocks, 1000);
+setInterval(() => { if (!document.hidden) drawReading(); }, 1000);
 refresh();
 // With the tab hidden (or the phone's screen off), the state is read once a minute, enough for the title and the
 // app's badge; the open conversation and agent panel wait. Back in view, everything is read at once.
@@ -12206,6 +12286,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   lastRefresh = Date.now();
+  drawReading();
   refresh();
   pollLive();
   pollAgent();

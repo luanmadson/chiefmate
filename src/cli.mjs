@@ -178,6 +178,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 merged after the link, one merged before being a reference; --matter ""
                                                 takes it out of its matter; --after: the runs whose work its task
                                                 waits for, as task --after, whoever approves it)
+  node src/cli.mjs plan card-update <n> --note "what changed" --reason "effect on the decision"
+                                                records the latest update on a pending proposal or delivery, without deciding
   node src/cli.mjs plan matter "<name>" <n> [<n> ...]
                                                 puts these items in a matter of their project: the subject as the owner
                                                 would name it in a conversation ("Busca da capa"), a few per project; a
@@ -1045,7 +1047,7 @@ async function planCommand() {
   const change = async body => (await apiOr('/api/planning', { ...body, via: 'cli' }, async () => ({ item: await planning.changePlan({ ...body, via: 'cli' }) }))).item;
   // The manager triages and the owner decides: a step of a run only proposes.
   const decided = ['proposed', 'triaged', 'approved', 'discarded'];
-  if (process.env.CHIEFMATE_RUN && (['triage', 'approve', 'later', 'discard', 'restore', 'order'].includes(action)
+  if (process.env.CHIEFMATE_RUN && (['triage', 'approve', 'later', 'discard', 'restore', 'order', 'card-update'].includes(action)
     || (action === 'set' && option('--status') && decided.includes(planning.parseStatus(option('--status')))))) {
     throw new Error('A step of a run only proposes items: node src/cli.mjs plan propose <project> "<title>" --summary "..." --agent <member>.');
   }
@@ -1101,6 +1103,11 @@ async function planCommand() {
     case 'add': {
       const [project, ...title] = args;
       show('Added', await change({ action: 'add', ...fields(), project, title: title.join(' '), by }));
+      return;
+    }
+    case 'card-update': {
+      const item = await change({ action, id: which(), by, note: option('--note'), reason: option('--reason') });
+      console.log(`Recorded the update for ${taskRef(item, codes)} at ${item.card_update.at}.`);
       return;
     }
     case 'set': {

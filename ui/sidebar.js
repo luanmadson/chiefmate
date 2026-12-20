@@ -127,13 +127,17 @@ function resultWords(kind, t) {
   }
 }
 
-export function shortActivity(p, { counts: c, queue, held }, t) {
+export function shortActivity(p, { runs, sessions, counts: c, queue, held }, t) {
+  const tasks = runs.filter(turn => turn.kind === 'active').length;
+  const chats = sessions.filter(turn => turn.kind === 'active').length;
   const action = (c.permission ?? 0) + (c.login ?? 0);
   const readings = [
-    c.active && ['active', t('{count} active', { count: c.active })],
+    tasks && ['active', t('{count} {count:task|tasks}', { count: tasks })],
+    chats && ['active', t('{count} {count:conversation|conversations}', { count: chats })],
     action && ['permission', c.permission && !c.login ? t('Permission') : c.login && !c.permission ? t('Sign in') : t('Action needed')],
     c.owner && ['owner', t('{count} waiting for you', { count: c.owner })],
-    queue.length && ['queued', held === queue.length ? t('{count} blocked', { count: held }) : t('{count} in the queue', { count: queue.length })],
+    held && ['queued', t('{count} blocked', { count: held })],
+    queue.length > held && ['queued', t('{count} in the queue', { count: queue.length - held })],
     c.paused && ['other', t('Paused')],
     c.waiting && ['other', t('Waiting')],
     c.opening && ['other', t('Preparing…')],
@@ -141,6 +145,26 @@ export function shortActivity(p, { counts: c, queue, held }, t) {
     p.hold && !queue.length && ['other', t('Paused')],
   ].filter(Boolean);
   return readings;
+}
+
+// Reserve the first line for the project and its unread marks. When the
+// second line is crowded, shorten the waits before shortening active work.
+export function watchLine(words, activity) {
+  const { counts, held, queue } = activity;
+  const active = words.filter(([k]) => k === 'active');
+  const rest = words.filter(([k]) => k !== 'active');
+  if (words.map(([, word]) => word).join(' · ').length <= 27) return words;
+  const compact = [...active];
+  const actions = (counts.permission ?? 0) + (counts.login ?? 0);
+  if (actions) compact.push(['permission', String(actions), 'warn']);
+  if (counts.owner) compact.push(['owner', String(counts.owner), 'flag']);
+  if (held) compact.push(['queued', String(held), 'lock']);
+  if (queue.length > held) compact.push(['queued', String(queue.length - held), 'clock']);
+  const other = rest.filter(([k]) => k === 'other');
+  if (other.length && compact.length < 2) compact.push(other.shift());
+  const remaining = other.length + Math.max(0, compact.length - 4);
+  if (remaining) return [...compact.slice(0, 4), ['extra', '+' + remaining]];
+  return compact;
 }
 
 // Keep all turns visible, including two conversations in different states on one project.
@@ -418,13 +442,14 @@ export class Sidebar {
   draw(data, current) {
     this.data = data;
     this.current = current;
-    if (!data || !this.desktop.matches) {
+    if (!this.desktop.matches) {
       this.hide();
       this.list.replaceChildren();
       this.structure = null;
       this.rows.clear();
     }
     if (!data) {
+      this.hide();
       if (this.sheet?.open) this.sheet.close();
       return;
     }
@@ -470,13 +495,13 @@ export class Sidebar {
       const news = this.news(p.id);
       Object.assign(item, { p, activity: a, news });
       const words = shortActivity(p, a, t);
-      // Keep both kinds of turn in sight even when a queue or a hold is present too.
-      const compact = words.slice(0, 2);
-      if (words.length > 2) {
-        if (compact[1][0] === 'owner') compact[1] = ['owner', t('{count} waiting', { count: a.counts.owner })];
-        compact.push(['extra', `+${words.length - 2}`]);
-      }
-      const lines = compact.map(([kind, word]) => `<span class="watch-${kind}">${kind === 'active' ? icon('run', 'spin') : ''}${esc(word)}</span>`).join('');
+      const compact = watchLine(words, a);
+      const lines = compact.map(([kind, word, mark], index) => {
+        const glyph = mark ? icon(mark) : kind === 'active' && !index ? icon('run', 'spin') : '';
+        return `<span class="watch-${kind}${mark ? ' symbol' : ''}">${glyph}${esc(word)}</span>`;
+      }).join('');
+      row.classList.toggle('dense', compact.length > 2 || compact.some(([, , mark]) => mark)
+        || words.map(([, word]) => word).join(' · ').length > 23);
       const count = p.needs.items.length;
       const pending = count ? t('{count} pending for you', { count }) : '';
       const failed = news.some(e => e.kind === 'failed');
@@ -497,6 +522,7 @@ export class Sidebar {
       }
       const info = [p.name, ...words.map(([, word]) => word), pending, fresh].filter(Boolean).join(' · ');
       link.setAttribute('aria-label', info);
+      status.title = info;
       button.setAttribute('aria-label', t('Activity of {name}', { name: info }));
       row.classList.toggle('has-state', !!lines);
       row.classList.toggle('has-marks', !!(count || news.length));
