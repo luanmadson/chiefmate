@@ -828,23 +828,29 @@ export const guardCommand = rulesFile => {
  * Whether the guard answers as it should here, as Codex will run it (through a shell, its "node" from the path): refusing
  * its probe (GUARD_PROBE) and letting a harmless command run, each within 20 seconds, without holding Chiefmate meanwhile.
  */
-export async function guardWorks(rulesFile, env = process.env, { summary = false } = {}) {
+export async function guardWorks(rulesFile, env = process.env, options = {}) {
+  return (await checkGuard(rulesFile, env, options)).ok;
+}
+
+// Return only fixed outcomes and elapsed time. Neither the rules nor a child's output belongs in diagnostics.
+export async function checkGuard(rulesFile, env = process.env, { summary = false } = {}) {
+  const start = performance.now();
   const ask = command => new Promise(resolve => {
     let stderr = '';
     let child;
     try {
       child = spawn(guardCommand(rulesFile), { shell: true, env, windowsHide: true });
     } catch {
-      return resolve({ status: null, stderr });
+      return resolve({ failure: 'spawn' });
     }
     const timer = setTimeout(() => {
       child.kill();
-      resolve({ status: null, stderr });
+      resolve({ failure: 'timeout' });
     }, 20_000);
     child.stderr.on('data', d => (stderr += d));
     child.on('error', () => {
       clearTimeout(timer);
-      resolve({ status: null, stderr });
+      resolve({ failure: 'process' });
     });
     child.on('close', status => {
       clearTimeout(timer);
@@ -854,7 +860,10 @@ export async function guardWorks(rulesFile, env = process.env, { summary = false
     child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: process.cwd() }));
   });
   const [refused, allowed] = await Promise.all([ask(GUARD_PROBE), ask('git status')]);
-  return refused.status === 2 && /Chiefmate/.test(refused.stderr) && (summary ? allowed.status === 2 && /summary/.test(allowed.stderr) : allowed.status === 0);
+  const probe = refused.failure ?? (refused.status === 2 && /Chiefmate/.test(refused.stderr) ? 'ok' : 'unexpected');
+  const expected = summary ? allowed.status === 2 && /summary/.test(allowed.stderr) : allowed.status === 0;
+  const read = allowed.failure ?? (expected ? 'ok' : 'unexpected');
+  return { ok: probe === 'ok' && read === 'ok', probe, read, ms: Math.round(performance.now() - start) };
 }
 
 /**

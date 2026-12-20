@@ -22,7 +22,7 @@ const say = value => console.log(JSON.stringify(value));
 const resume = args.includes(codex ? 'resume' : '--resume');
 const session = codex ? (resume ? args.at(-2) : randomUUID()) : args[args.indexOf(resume ? '--resume' : '--session-id') + 1];
 const summary = prompt.includes('Write the handoff for your next conversation');
-const text = (codex ? 'Codex' : 'Claude') + (summary ? ' summary' : ' reply');
+const text = prompt.includes('stale-card-test') ? 'Use Chamar engenharia.' : (codex ? 'Codex' : 'Claude') + (summary ? ' summary' : ' reply');
 const record = { args, codex, session, summary, prompt, resume, home, cwd: process.cwd(), manager: process.env.CHIEFMATE_MANAGER, pr: !!process.env.CHIEFMATE_PR_TURN, writes: !!process.env.CHIEFMATE_MANAGER_TURN, box: !!process.env.CHIEFMATE_BOX_TURN };
 fs.appendFileSync(process.env.CALLS, JSON.stringify(record) + '\\n');
 if (!codex) {
@@ -109,6 +109,111 @@ async function fixture(t) {
   const change = id => settings.saveConfig({ ...config, manager_account: id });
   return { load, folder, home, data, manager, store, records, wait, settled, start, answer, change, config };
 }
+
+// Expire selected 20-second probe timers before the child can report its exit.
+// All other timers, the next pair of guard processes and the manager queue run normally.
+function expireProbes(t, indices, onTimeout = () => {}) {
+  const schedule = globalThis.setTimeout;
+  const checks = [];
+  const reports = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms !== 20_000) return schedule(callback, ms, ...args);
+    checks.push(ms);
+    if (!indices.includes(checks.length)) return schedule(callback, ms, ...args);
+    queueMicrotask(() => { onTimeout(); callback(); });
+    return undefined;
+  });
+  const error = console.error;
+  t.mock.method(console, 'error', (...args) => {
+    if (args[0] === 'Manager guard:') reports.push(args.at(-1));
+    else if (args[0] !== 'Manager:') error(...args);
+  });
+  return { checks, reports };
+}
+
+test('one late guard probe repeats both checks before the only Codex turn, without exposing the message', async t => {
+  const { answer, store, records, manager } = await fixture(t);
+  const { checks, reports } = expireProbes(t, [1]);
+  await answer('private-question');
+  assert.equal(checks.length, 4);
+  assert.deepEqual(reports.map(r => [r.attempt, r.probe, r.read]), [[1, 'timeout', 'ok'], [2, 'ok', 'ok']]);
+  assert.ok(reports.every(r => r.ms >= 0));
+  assert.doesNotMatch(JSON.stringify(reports), /private-question|guard\.json|command|stderr/);
+  assert.equal(records().length, 1);
+  assert.equal(records()[0].prompt.split('private-question').length, 2);
+  assert.deepEqual(store.readPending(), []);
+  assert.equal(manager.retryWait(), null);
+  assert.equal(manager.managerFailing(), null);
+});
+
+test('two incomplete pairs never combine into a pass, and a later answer delivers each message only once', async t => {
+  const { answer, manager, store, records, settled } = await fixture(t);
+  const { checks, reports } = expireProbes(t, [1, 4]);
+  await answer('first-request');
+  assert.equal(checks.length, 4);
+  assert.deepEqual(reports.map(r => [r.probe, r.read]), [['timeout', 'ok'], ['ok', 'timeout']]);
+  assert.equal(records().length, 0);
+  assert.ok(manager.retryWait());
+  assert.equal(manager.deliverPending(), false);
+  assert.equal(store.readPending()[0].text, 'first-request');
+  assert.ok(store.readPending()[0].returned);
+  assert.ok(!store.readConversation().some(m => m.text === 'first-request'));
+  store.savePending([...store.readPending(), { id: 'next', at: new Date().toISOString(), text: 'second-request' }]);
+  assert.equal(manager.deliverPending({ owner: true, gather: () => 'Situation' }), true);
+  await settled();
+  assert.equal(records().length, 1);
+  assert.match(records()[0].prompt, /waited in the queue since[\s\S]+first-request[\s\S]+second-request/);
+  assert.deepEqual(store.readConversation().filter(m => m.who === 'you').map(m => m.text), ['first-request', 'second-request']);
+  assert.deepEqual(store.readPending(), []);
+  assert.equal(manager.retryWait(), null);
+});
+
+test('an interruption during a timed-out guard check prevents another check or a model launch', async t => {
+  const { answer, manager, store, records } = await fixture(t);
+  const { checks } = expireProbes(t, [2], () => manager.interruptManager());
+  await answer('waiting');
+  assert.equal(checks.length, 2);
+  assert.equal(records().length, 0);
+  assert.deepEqual(store.readPending().map(m => m.text), ['waiting']);
+});
+
+test('a wrong verdict beside a timeout blocks the manager without retrying or copying notes', async t => {
+  const { load, config, data, records } = await fixture(t);
+  const { prepareCodexManager } = await load('managercodex');
+  const { managerAccount } = await load('accounts');
+  const { checks, reports } = expireProbes(t, [1]);
+  await assert.rejects(prepareCodexManager(config, managerAccount(config), ['Bash(git status:*)']), /manager did not start/i);
+  assert.deepEqual(reports.map(r => [r.probe, r.read]), [['timeout', 'unexpected']]);
+  assert.equal(checks.length, 2);
+  assert.equal(existsSync(path.join(data, 'manager', 'codex-work', 'notes.md')), false);
+  assert.equal(records().length, 0);
+});
+
+test('a new message during the first guard timeout joins the original prompt exactly once', async t => {
+  const { manager, answer, store, records } = await fixture(t);
+  expireProbes(t, [2], () => manager.sendToManager('additional-message'));
+  await answer('initial-message');
+  assert.equal(records().length, 1);
+  assert.deepEqual(records()[0].prompt.match(/(?:initial|additional)-message/g), ['initial-message', 'additional-message']);
+  assert.deepEqual(store.readPending(), []);
+  assert.deepEqual(store.readConversation().filter(m => m.who === 'you').map(m => m.text), ['initial-message', 'additional-message']);
+});
+
+test('a recovery reply knows the engineering alert will close, even if the model still mentions its button', async t => {
+  const { answer, manager, records, store } = await fixture(t);
+  const fail = () => manager.noteFailure('Stand-in failure', { tell() {} });
+  fail();
+  fail();
+  assert.ok(manager.managerFailing());
+  await answer('stale-card-test');
+  assert.match(records()[0].prompt, /Do not direct Ana to that alert or button/);
+  assert.equal(manager.managerFailing(), null);
+  assert.equal(store.readConversation().at(-1).who, 'system');
+  assert.match(store.readConversation().at(-1).text, /failure notice and its engineering button have closed/);
+  await answer('Regular request');
+  assert.doesNotMatch(records().at(-1).prompt, /Do not direct Ana to that alert/);
+  assert.equal(store.readConversation().at(-1).text, 'Codex reply');
+});
 
 test('the manager resumes the correct Codex thread, sends images, keeps notes and renews at its own context limit', async t => {
   const { load, store, home, folder, data, answer, records } = await fixture(t);
