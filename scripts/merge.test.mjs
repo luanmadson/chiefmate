@@ -1,4 +1,4 @@
-// Tests of the fixes of conflicts Chiefmate queues (src/merge.mjs, queueFix; made-up runs only: nothing is queued), the
+// Tests of the conflict fixes Chiefmate queues (src/merge.mjs, made-up runs and local repositories only), the
 // manager's merge and the local merge into a clone of its own (a temporary git repository).
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -7,7 +7,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-merge-'));
-process.env.CHIEFMATE_DATA ??= path.join(temp, 'data');
+process.env.CHIEFMATE_DATA = path.join(temp, 'data');
+process.env.CHIEFMATE_TEST = process.env.CHIEFMATE_SMOKE = '1';
 const { queueFix } = await import('../src/merge.mjs');
 
 after(() => rmSync(temp, { recursive: true, force: true }));
@@ -96,4 +97,146 @@ test("a local merge puts Chiefmate's own copy of the settings aside: it neither 
   assert.equal(git('show', '--format=', '--name-only', saved.commit), 'a.txt', 'the copy went in the saved commit');
   assert.equal(readFileSync(path.join(copy, 'chiefmate.json'), 'utf8'), fresh);
   assert.equal(git('status', '--porcelain', '--untracked-files=no'), 'M docs/settings/chiefmate.json');
+});
+
+test('a reference alone is never a fix, even a merged run on the same board item', async () => {
+  const { fixFor } = await import('../src/merge.mjs');
+  const old = { id: 'original', project: 'sample', branch: 'work/source', pullRequest: 'https://github.com/o/r/pull/83', plan: 41, ended: '2026-01-01' };
+  const other = { id: 'other', project: old.project, status: 'done', created: '2026-01-02', merged: {}, plan: old.plan };
+  for (const instruction of [old.id, old.branch, old.pullRequest, 'PR #83', 'Resolve the conflict of pull request #83']) {
+    assert.equal(fixFor(old, [{ ...other, instruction }]), null);
+  }
+  assert.equal(fixFor(old, [{ ...other, project: 'another', fixOf: old.id }]), null);
+  const marked = { id: 'marked', project: old.project, status: 'queued', fixOf: old.id, created: '2026-01-01' };
+  assert.equal(fixFor(old, [marked, { ...other, instruction: old.id }]), marked);
+});
+
+async function conflictRepo(name) {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const dir = path.join(temp, name);
+  mkdirSync(dir);
+  const git = (...args) => execFileSync('git', args, { cwd: dir, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const commit = (file, text) => {
+    writeFileSync(path.join(dir, file), text + '\n');
+    git('add', file);
+    git('commit', '-qm', text);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.org');
+  git('config', 'commit.gpgsign', 'false');
+  const baseCommit = commit('sample.txt', 'start');
+  git('checkout', '-qb', 'source');
+  const head = commit('sample.txt', 'change');
+  git('checkout', '-q', 'main');
+  const base = commit('sample.txt', 'main');
+  git('checkout', '-qb', 'unrelated');
+  commit('different.txt', 'another assignment');
+  git('checkout', '-q', 'main');
+  const now = Date.now();
+  const old = { id: name + '-old', project: name, title: 'Initial task', branch: 'source', base: 'main', status: 'done',
+    pullRequest: 'https://github.com/o/r/pull/83', level: 2, plan: 41, baseCommit, created: new Date(now - 5000).toISOString(), ended: new Date(now - 4000).toISOString() };
+  const other = { ...old, id: name + '-other', instruction: 'Compare with ' + old.id, branch: 'unrelated',
+    pullRequest: 'https://github.com/o/r/pull/84', created: new Date(now - 3000).toISOString(), ended: new Date(now - 2000).toISOString(), merged: { by: 'owner' } };
+  const config = { projects: { [name]: { repository: dir, main_branch: 'main', local_clone: dir } }, quick_model: false };
+  const { saveRun, listRuns, readRun } = await import('../src/store.mjs');
+  const { checkDeliveries } = await import('../src/merge.mjs');
+  const { decisionCards } = await import('../src/decisions.mjs');
+  const check = () => checkDeliveries({ config, project: name, workspaces: path.join(temp, 'copies') });
+  const card = () => decisionCards({ config, attention: [{ id: 'pr:' + old.id, kind: 'pr', level: 'important', run: old.id }],
+    items: [], questions: [], pushes: [], cleanups: [], runs: listRuns() })[0];
+  const fixes = () => listRuns().filter(r => r.fixOf === old.id);
+  const repair = () => {
+    git('checkout', '-qb', 'repair', 'main');
+    assert.throws(() => git('merge', '--no-edit', 'source'));
+    const tip = commit('sample.txt', 'combined');
+    git('checkout', '-q', 'main');
+    return { ...other, id: name + '-repair', branch: 'repair', merged: null, instruction: 'Resolve the difference',
+      pullRequest: 'https://github.com/o/r/pull/90', mergeCheck: { head: tip, base, clean: true } };
+  };
+  return { dir, git, old, other, config, saveRun, readRun, check, card, fixes, repair, head, base };
+}
+
+test('a real conflict queues exactly one repair despite a misleading merged task and a queued mention', async () => {
+  const { old, other, saveRun, check, card, fixes } = await conflictRepo('new-conflict');
+  saveRun(old);
+  saveRun(other);
+  saveRun({ ...other, id: 'pending-mention', merged: null, status: 'queued', pullRequest: null });
+  const [seen] = await check();
+  assert.equal(seen.queued, true);
+  assert.equal(fixes().length, 1);
+  const [fix] = fixes();
+  assert.deepEqual([fix.plan, fix.level, fix.origin, fix.review.agent], [41, 2, 'conflict', 'manager']);
+  assert.equal(fix.ownerApproved, undefined);
+  assert.equal(card().hold.fix.run, fix.id);
+  assert.equal(card().hold.progress, 'queued');
+  assert.equal(card().approve, false);
+  assert.deepEqual(await check(), []);
+  assert.equal(fixes().length, 1);
+  saveRun({ ...fix, status: 'canceled' });
+  assert.deepEqual(await check(), []);
+  assert.equal(fixes().length, 1, 'a canceled task stays canceled on an unchanged check');
+});
+
+test('a conflict missed by an older check is repaired once even when both heads are unchanged', async () => {
+  const { old, other, saveRun, check, fixes, base, head } = await conflictRepo('old-conflict');
+  saveRun({ ...old, conflict: { at: old.ended, base: 'main' }, mergeCheck: { base, head, clean: false, at: old.ended } });
+  saveRun(other);
+  await check();
+  assert.equal(fixes().length, 1);
+  await check();
+  assert.equal(fixes().length, 1);
+});
+
+test('Git confirms a separate repair without a text citation and invalidates it when the repair branch is rewritten', async () => {
+  const { git, old, other, saveRun, check, card, fixes, repair, config, readRun } = await conflictRepo('carried');
+  const real = repair();
+  saveRun(old);
+  saveRun({ ...other, instruction: 'Something else' });
+  saveRun(real);
+  const [seen] = await check();
+  assert.equal(seen.fix, real.id);
+  assert.equal(seen.queued, false);
+  assert.equal(fixes().length, 0);
+  assert.equal(card().hold.fix.run, real.id);
+  assert.equal(card().hold.progress, 'ready');
+  const existing = queueFix(readRun(old.id), { approved: { at: old.ended }, config });
+  assert.equal(existing.fix.id, real.id);
+  assert.equal(existing.fix.ownerApproved, undefined);
+  assert.equal(readRun(real.id).ownerApproved, undefined);
+  git('branch', '-f', 'repair', 'unrelated');
+  await check();
+  assert.equal(fixes().length, 1);
+  assert.equal(card().hold.fix.run, fixes()[0].id);
+});
+
+test('local failed approvals only follow the generated repair and never a task that names the old one', async () => {
+  const { mergeRun } = await import('../src/merge.mjs');
+  const { old, other, saveRun, config, dir, fixes, readRun, head } = await conflictRepo('local-failure');
+  saveRun({ ...old, pullRequest: null, delivered: dir, deliveredCommit: head });
+  saveRun({ ...other, pullRequest: null, delivered: dir });
+  await assert.rejects(mergeRun(old.id, { by: 'owner' }, config), error => error.conflict === true);
+  assert.equal(fixes().length, 1);
+  assert.equal(fixes()[0].ownerApproved.run, old.id);
+  assert.equal(readRun(other.id).ownerApproved, undefined);
+});
+
+test('a local manual repair contains the old commits but cannot inherit a failed approval', async () => {
+  const { mergeRun, fixFor } = await import('../src/merge.mjs');
+  const { old, saveRun, readRun, repair, config, dir, fixes, head } = await conflictRepo('local-carried');
+  const newer = repair();
+  const manual = { ...newer, pullRequest: null, delivered: dir, deliveredCommit: newer.mergeCheck.head };
+  saveRun({ ...old, pullRequest: null, delivered: dir, deliveredCommit: head });
+  saveRun(manual);
+  await assert.rejects(mergeRun(old.id, { by: 'owner' }, config), error => error.conflict === true);
+  const failed = readRun(old.id);
+  assert.equal(fixes().length, 0);
+  assert.equal(fixFor(failed)?.id, manual.id);
+  assert.equal(readRun(manual.id).ownerApproved, undefined);
+  assert.equal(fixFor(failed, [{ ...manual, status: 'canceled' }]), null);
+  assert.equal(fixFor(failed, [{ ...manual, discarded: { by: 'owner' } }]), null);
+  assert.equal(fixFor(failed, [{ ...manual, fixOf: 'another' }]), null);
+  assert.equal(fixFor(failed, [{ ...manual, deliveredCommit: head }]), null);
 });

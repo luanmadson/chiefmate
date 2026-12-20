@@ -2714,7 +2714,7 @@ try {
     expect(fixCard?.approvedBefore?.run === 'smoke-merge-fail' && /already approved the content/.test(fixCard.approvedBefore.text) && cardOf('smoke-merge-fail').hold.progress === 'ready',
       `the fix of an approved run doesn't say so, or the old card doesn't show it ready: ${JSON.stringify(fixCard)}`);
     // A pull request waiting for the owner that no longer merges once its base moved: found in a bare copy of its own,
-    // marked in conflict, its fix queued once (the manager's own fix counts), the manager told; a clean one is left alone.
+    // marked in conflict, its fix queued once despite a text reference, the manager told; a clean one is left alone.
     const repo = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-check-'));
     try {
       const work = path.join(repo, 'work');
@@ -2751,7 +2751,7 @@ try {
       const byRun = id => found.find(f => f.run === id);
       const queued = allRuns().filter(x => x.fixOf === 'smoke-pr-conflict');
       expect(byRun('smoke-pr-conflict')?.clean === false && byRun('smoke-pr-conflict').queued && byRun('smoke-pr-conflict').files.join() === 'a.txt' && queued.length === 1 && queued[0].level === 2
-        && runNow('smoke-pr-conflict').conflict?.files.join() === 'a.txt' && byRun('smoke-pr-named')?.fix === 'smoke-manager-fix' && !byRun('smoke-pr-named').queued
+        && runNow('smoke-pr-conflict').conflict?.files.join() === 'a.txt' && byRun('smoke-pr-named')?.queued && runNow(byRun('smoke-pr-named').fix)?.fixOf === 'smoke-pr-named'
         && byRun('smoke-pr-clean')?.clean === true && !runNow('smoke-pr-clean').conflict && existsSync(path.join(workspacesDir, '.merge-check', 'cp', 'HEAD'))
         && byRun('smoke-pr-failed')?.clean === false && byRun('smoke-pr-failed').fix === 'smoke-failed-fix' && !byRun('smoke-pr-failed').queued,
       `the pull requests that no longer merge were not found, or their fix was queued twice: ${JSON.stringify(found)} ${JSON.stringify(queued)}`);
@@ -2759,7 +2759,7 @@ try {
         'a second check with nothing moved checked again, or queued another fix');
       const toldConflict = await news.flushNews();
       const conflictEvents = toldConflict?.events.filter(e => e.kind === 'conflict') ?? [];
-      expect(conflictEvents.length === 2 && conflictEvents.some(e => e.text.includes('Chiefmate queued its fix at once')) && conflictEvents.some(e => e.text.includes('smoke-manager-fix'))
+      expect(conflictEvents.length === 2 && conflictEvents.some(e => e.text.includes('Chiefmate queued its fix at once')) && !conflictEvents.some(e => e.text.includes('smoke-manager-fix'))
         && !conflictEvents.some(e => e.text.includes('smoke-pr-failed'))
         && composeMessage('Owner', [toldConflict]).includes('For the conflict events'), `the manager was not told of the pull requests in conflict: ${JSON.stringify(toldConflict)}`);
       if (toldConflict) removePending(toldConflict.id);

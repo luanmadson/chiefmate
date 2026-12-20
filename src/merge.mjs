@@ -232,8 +232,12 @@ function reportFailure(run, where, error, config, fixed = null) {
  * conflict, and why), so its card shows it and a new click doesn't try again, and queues the fix of a conflict. The
  * owner's Approve goes with that fix (queueFix's "approved"). Returns queueFix's { fix, queued }, or { fix: null }.
  */
-function recordFailure(run, where, error, by, config) {
+async function recordFailure(run, where, error, by, config) {
+  const proof = error.conflict ? await verifiedFix(run, config).catch(() => null) : null;
   const fresh = readRun(run.id) ?? run;
+  if (fresh.merged || fresh.discarded) return { fix: null };
+  if (proof) fresh.verifiedFix = proof;
+  else delete fresh.verifiedFix;
   const failed = {
     at: now(), by: by === 'manager' ? 'manager' : 'owner', how: where?.kind ?? null, base: baseOf(run, config, where),
     conflict: !!error.conflict, why: clip(String(error.detail ?? error.message).replace(/\s*[.]\s*$/, ''), 300),
@@ -328,7 +332,7 @@ export async function mergeRun(id, { by = 'owner', savePending = false, ownerSai
     }
     // The owner's own changes in the clone (savePendingFirst) are theirs to settle, never a conflict of the branch to fix.
     if (error.pending) error.conflict = false;
-    const fixed = recordFailure(run, where, error, by, config);
+    const fixed = await recordFailure(run, where, error, by, config);
     if (fixed.queued) nudgeQueue();
     const fix = fixed.fix ? ` ${t('Chiefmate queued the fix of the conflict: "{title}". Its card shows how it goes.', { title: fixed.fix.title })}`
       : fixed.obsolete ? ` ${t('It needs no fix: the work it replaced was merged already, so it can be closed.')}` : '';
@@ -719,16 +723,74 @@ export async function mergePr(text, { by = 'owner', head = '', ownerSaid = null 
 
 // ---------- A delivery that no longer merges: the fix of its conflict ----------
 
-/**
- * The fix of a run's conflict, the newest: a run queued for it ("fixOf"), or one of the same project queued since the
- * run ended whose instruction names it (the manager's). Never a canceled one. Null when there is none.
- */
+const newestFirst = (a, b) => String(b.created ?? '').localeCompare(String(a.created ?? ''));
+const linked = (old, r) => !!old.id && !!old.project && r.id !== old.id && r.project === old.project && r.fixOf === old.id;
+
+// A separate delivery can carry the old work. Text and board numbers are
+// never evidence. Only compare distinct branches for the same destination.
+function candidate(old, r) {
+  if (!old.branch || !r.branch || old.branch === r.branch || r.id === old.id || r.project !== old.project ||
+      r.fixOf || r.discarded || r.status !== 'done' || !(Date.parse(r.created) >= Date.parse(old.ended ?? old.created)) ||
+      (old.base && r.base && r.base !== old.base)) return false;
+  if (old.pullRequest) {
+    const from = prRef(old.pullRequest);
+    const to = prRef(r.pullRequest);
+    return !!from && from.repo === to?.repo && from.number !== to.number;
+  }
+  return !!old.delivered && !r.pullRequest && r.delivered === old.delivered;
+}
+
+const recordedTip = r => r.pullRequest ? r.mergeCheck?.head : r.deliveredCommit;
+
+/** Shared by the queue and the decision card. Git is checked in the
+ * background, never while drawing the app. Explicit links take precedence. */
 export function fixFor(old, runs = listRuns()) {
-  const since = String(old.ended ?? old.created ?? '');
-  return runs
-    .filter(r => r.id !== old.id && r.status !== 'canceled' && (r.fixOf === old.id
-      || (!r.fixOf && r.project === old.project && String(r.created ?? '') >= since && !!namedIn(String(r.instruction ?? ''), old))))
-    .sort((a, b) => String(b.created ?? '').localeCompare(String(a.created ?? '')))[0] ?? null;
+  const direct = runs.filter(r => linked(old, r) && r.status !== 'canceled').sort(newestFirst)[0];
+  if (direct) return direct;
+  const proof = old.verifiedFix;
+  if (!proof?.from || !proof.head || proof.head === proof.from || old.branch !== proof.source ||
+      (recordedTip(old) && recordedTip(old) !== proof.from)) return null;
+  return runs.find(r => r.id === proof.run && candidate(old, r) && r.branch === proof.branch &&
+    (!recordedTip(r) || recordedTip(r) === proof.head)) ?? null;
+}
+
+/** Check the actual tips in the merge-check copy or the owner's local
+ * delivery clone. A missing branch, object or repository proves nothing.
+ * Never add fixOf to manual work: that could carry an owner's approval. */
+async function verifiedFix(old, config, { dir, heads } = {}) {
+  const runs = listRuns();
+  if (runs.some(r => linked(old, r) && r.status !== 'canceled')) return null;
+  const candidates = runs.filter(r => candidate(old, r)).sort(newestFirst);
+  if (!candidates.length) return null;
+  if (old.pullRequest) {
+    const repository = config.projects?.[old.project]?.repository;
+    if (!repository) return null;
+    heads ??= await remoteHeads(repository, ROOT);
+    dir ??= await checkCopy(old.project, repository, WORKSPACES);
+  } else {
+    dir = localDeliveryClone(old, config);
+    if (!dir) return null;
+    const refs = await git(dir, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/' + old.branch,
+      ...candidates.map(r => 'refs/heads/' + r.branch));
+    if (refs.code !== 0) return null;
+    heads = branchHeads(refs.output);
+  }
+  const from = heads.get(old.branch);
+  if (!from || (old.deliveredCommit && !old.pullRequest && from !== old.deliveredCommit)) return null;
+  for (const r of candidates) {
+    const head = heads.get(r.branch);
+    if (!head || from === head || (recordedTip(r) && recordedTip(r) !== head)) continue;
+    const contains = () => git(dir, '--no-replace-objects', 'merge-base', '--is-ancestor', from, head);
+    let result = await contains();
+    if (old.pullRequest && result.code !== 0 && result.code !== 1) {
+      // A branch published since this bare copy was created can be missing.
+      const fetched = await exec('git', ['fetch', '-q', '--no-tags', 'origin',
+        'refs/heads/' + old.branch, 'refs/heads/' + r.branch], dir, { maxMinutes: 2 });
+      if (fetched.code === 0) result = await contains();
+    }
+    if (result.code === 0) return { run: r.id, source: old.branch, from, branch: r.branch, head };
+  }
+  return null;
 }
 
 /**
@@ -787,7 +849,7 @@ function fixInstruction(old, { base, clone }) {
  * Queues the fix of a run's conflict with its base branch, unless it has one (fixFor): a task with the manager's review,
  * at the run's level and for its board item, with the model and effort of the settings' "conflict_fix" (conflictLevels).
  * "approved" ({ at }: the owner's Approve that failed on the conflict) goes with it ("ownerApproved"), so the manager
- * merges it after its review; Chiefmate's own fix already there and not ended gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
+ * merges it after its review; Chiefmate's own fix already there and not ended gets it too, never a manual delivery that Git found to carry the work.
  * Returns { fix, queued }, with "dropped" when a value of "conflict_fix" was left out, or { fix: null, queued: false,
  * obsolete: { run, url } } for a fix whose own old run was merged since.
  */
@@ -796,7 +858,7 @@ export function queueFix(old, { base, approved = null, config = loadConfig(), ru
   // Chiefmate): what it replaced is in, so it has nothing left to bring and gets no fix of its own, only the word that it
   // can be closed ("obsolete", in fixNews and in the app's error).
   const replaced = old.fixOf ? runs.find(r => r.id === old.fixOf) ?? readRun(old.fixOf) : null;
-  if (replaced?.merged) return { fix: null, queued: false, obsolete: { run: replaced.id, url: replaced.pullRequest ?? null } };
+  if (replaced?.merged && replaced.project === old.project) return { fix: null, queued: false, obsolete: { run: replaced.id, url: replaced.pullRequest ?? null } };
   const mark = approved ? { run: old.id, at: approved.at } : null;
   const existing = fixFor(old, runs);
   if (existing) {
@@ -843,18 +905,23 @@ async function checkCopy(id, repository, workspaces) {
 async function remoteHeads(repository, cwd) {
   const r = await exec('git', ['ls-remote', '--heads', repository], cwd, { maxMinutes: 2 });
   if (r.code !== 0) throw new Error(`git ls-remote: ${clip(r.output, 300)}`);
-  return new Map(r.output.split(/\r?\n/).map(l => /^([0-9a-f]{40,64})\s+refs\/heads\/(.+)$/.exec(l.trim())).filter(Boolean).map(m => [m[2], m[1]]));
+  return branchHeads(r.output);
+}
+
+function branchHeads(output) {
+  return new Map(output.split(/\r?\n/).map(l => /^([0-9a-f]{40}|[0-9a-f]{64})\s+refs\/heads\/(.+)$/.exec(l.trim())).filter(Boolean).map(m => [m[2], m[1]]));
 }
 
 /**
- * Checks again the pull requests waiting for the owner whose branch or base branch moved since their last check
- * ("run.mergeCheck"): one that no longer merges cleanly is marked ("run.conflict", with its files) and gets its fix
+ * Recheck waiting pull requests when their branch, base or verified repair moved,
+ * or a known conflict has no repair on record. A conflict is marked ("run.conflict", with its files) and gets its fix
  * (queueFix, once, told to the manager as "conflict" news); one that merges again loses the mark. Only "project"'s
  * when given. Never throws: returns what it found, [{ run, clean, files, fix, queued }].
  */
 export async function checkDeliveries({ config = loadConfig(), project = null, workspaces = WORKSPACES } = {}) {
   const found = [];
-  const waiting = listRuns().filter(r => r.status === 'done' && r.pullRequest && r.branch && !r.merged && !r.discarded
+  const all = listRuns();
+  const waiting = all.filter(r => r.status === 'done' && r.pullRequest && r.branch && !r.merged && !r.discarded
     && (!project || r.project === project) && config.projects?.[r.project]?.repository && config.projects[r.project].merge_by_owner !== false
     && Date.now() - Date.parse(r.ended ?? r.created ?? 0) < WAITING_FOR);
   for (const [id, runs] of Map.groupBy(waiting, r => r.project)) {
@@ -865,17 +932,29 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
       for (const r of runs) {
         const base = baseOf(r, config);
         const tips = { base: heads.get(base), head: heads.get(r.branch) };
-        if (!tips.base || !tips.head || (r.mergeCheck?.base === tips.base && r.mergeCheck?.head === tips.head)) continue;
+        if (!tips.base || !tips.head) continue;
+        if (r.mergeCheck?.base === tips.base && r.mergeCheck?.head === tips.head) {
+          const failedSince = r.mergeFailed?.conflict && String(r.mergeFailed.at) >= String(r.mergeCheck.at);
+          if (!r.conflict && !failedSince) continue;
+          // Recover a conflict skipped by the old text match, or a manual
+          // repair whose branch moved. Respect a deliberate cancellation.
+          if (all.some(x => linked(r, x))) continue;
+          if (r.verifiedFix && heads.get(r.verifiedFix.branch) === r.verifiedFix.head && fixFor(r, all)) continue;
+          if (r.fixOf && all.some(x => x.id === r.fixOf && x.project === r.project && x.merged)) continue;
+        }
         dir ??= await checkCopy(id, repository, workspaces);
         const fetched = await exec('git', ['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`, `+refs/heads/${r.branch}:refs/remotes/origin/${r.branch}`], dir, { maxMinutes: 5 });
         if (fetched.code !== 0) throw new Error(`git fetch: ${clip(fetched.output, 300)}`);
         const result = await mergesCleanly(dir, tips.base, tips.head);
+        const proof = result && !result.clean ? await verifiedFix(r, config, { dir, heads }).catch(() => null) : null;
         const fresh = result && readRun(r.id);
         if (!fresh || fresh.merged || fresh.discarded) continue;
         // Already told: a conflict found before, or an Approve that failed on one (merge_failed), not found clean since.
         const failed = fresh.mergeFailed?.conflict && !(fresh.mergeCheck?.clean && String(fresh.mergeCheck.at) > String(fresh.mergeFailed.at));
         const known = !!fresh.conflict || !!failed;
         fresh.mergeCheck = { at: now(), base: tips.base, head: tips.head, clean: result.clean };
+        if (proof) fresh.verifiedFix = proof;
+        else delete fresh.verifiedFix;
         if (result.clean) delete fresh.conflict;
         else fresh.conflict = { at: fresh.conflict?.at ?? now(), base, files: result.files.slice(0, 50) };
         saveRun(fresh);
@@ -889,7 +968,7 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
           }
         }
         if (fixed.queued) nudgeQueue();
-        if (!result.clean && !known) {
+        if (!result.clean && (!known || fixed.queued)) {
           const files = result.files.length ? ` (files in conflict: ${clip(result.files.join(', '), 300)})` : '';
           reportEvent('conflict', `Pull request ${fresh.pullRequest} of run ${fresh.id} "${fresh.title}" (project ${id}, level ${fresh.level ?? '?'}) no longer merges cleanly into ${base}${files}, after ${base} moved. Its card in "${t('Needs you')}" shows it in conflict, with no Approve.${fixNews(fixed, true)}`, { config, project: fresh.project });
         }

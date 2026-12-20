@@ -7513,11 +7513,11 @@ test("a conflict's fix is told the files in conflict as its step starts, by name
   assert.equal(await conflictsNow(copy, { base: 'gone', branch: 'pr' }), null);
 });
 
-test("a conflict's fix: found by its mark or by the manager's instruction naming the run, never a canceled one, and where it stands", () => {
+test("a conflict's fix: a link counts, a reference or a canceled fix does not, and where it stands", () => {
   const old = { id: 'r1', project: 'p', branch: 'chiefmate/r1', pullRequest: 'https://github.com/o/r/pull/41', ended: '2026-11-27T10:00:00.000Z' };
   const run = (id, fields) => ({ id, project: 'p', status: 'queued', created: '2026-11-27T11:00:00.000Z', instruction: 'Something else', ...fields });
   assert.equal(fixFor(old, [old, run('a'), run('b', { project: 'q', instruction: 'Fix PR #41' })]), null);
-  assert.equal(fixFor(old, [run('c', { instruction: 'Solve the conflict of PR #41 with main' })])?.id, 'c');
+  assert.equal(fixFor(old, [run('c', { instruction: 'Solve the conflict of PR #41 with main' })]), null);
   assert.equal(fixFor(old, [run('d', { instruction: 'chiefmate/r1 into main', created: '2026-11-27T09:00:00.000Z' })]), null); // queued before the run ended
   assert.equal(fixFor(old, [run('e', { fixOf: 'r1', status: 'canceled' })]), null);
   assert.equal(fixFor(old, [run('f', { fixOf: 'r1' }), run('g', { fixOf: 'r1', created: '2026-11-27T12:00:00.000Z' })])?.id, 'g');
@@ -7531,8 +7531,11 @@ test("a conflict's fix: found by its mark or by the manager's instruction naming
 test("the owner's Approve that failed goes only with Chiefmate's own fix, never with a run that just names the old one", () => {
   const old = { id: 'r1', project: 'p', branch: 'chiefmate/r1', pullRequest: 'https://github.com/o/r/pull/41', ended: '2026-11-27T10:00:00.000Z' };
   const named = { id: 'm1', project: 'p', status: 'queued', created: '2026-11-27T11:00:00.000Z', instruction: 'A follow-up of PR #41: another feature' };
-  const found = queueFix(old, { approved: { at: '2026-11-27T10:30:00.000Z' }, config: { projects: { p: {} } }, runs: [named] });
-  assert.deepEqual([found.fix?.id, found.queued, found.fix?.ownerApproved], ['m1', false, undefined]);
+  const approved = { at: '2026-11-27T10:30:00.000Z' };
+  const marked = { id: 'fix', project: 'p', status: 'queued', fixOf: old.id, ownerApproved: { run: old.id, ...approved } };
+  const found = queueFix(old, { approved, config: { projects: { p: {} } }, runs: [named, marked] });
+  assert.equal(found.fix, marked);
+  assert.equal(named.ownerApproved, undefined);
 });
 
 // ---------- The owner's free terminal (src/terminal.mjs) ----------
