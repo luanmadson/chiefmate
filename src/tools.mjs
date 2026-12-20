@@ -977,9 +977,38 @@ export function watchPowerShell(guardFile, env) {
   };
 }
 
+// Keep credentials, query strings and fragments out of the step log. In a signed-in
+// browser even the path can identify a person or a session, so keep only the origin.
+function visitUrl(value, browser = false) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return browser ? url.origin : url.origin + url.pathname;
+  } catch {
+    return null;
+  }
+}
+
+// The start is often an empty placeholder. The completed action distinguishes a
+// query from opening a result or finding a pattern within it. Never copy results.
+function codexWebActions(item) {
+  if (item.status && item.status !== 'completed') return [];
+  const action = item.action;
+  if (action?.type === 'open_page') {
+    const url = visitUrl(action.url ?? item.query);
+    return url ? [{ kind: 'action', tool: 'WebFetch', input: { url } }] : [];
+  }
+  if (action?.type && action.type !== 'search') return [];
+  const list = Array.isArray(action?.queries) && action.queries.length ? action.queries : [action?.query || item.query];
+  const queries = list.filter(q => typeof q === 'string').map(q =>
+    q.trim().replace(/https?:\/\/\S+/gi, value => visitUrl(value) ?? '[URL]'));
+  return [...new Set(queries.filter(Boolean))].map(query => ({ kind: 'action', tool: 'WebSearch', input: { query } }));
+}
+
 /**
  * One event of Codex as what a step does: [{ kind: 'start' | 'say' | 'call' | 'done' | 'action' | 'end' | 'fail' |
- * 'usage', ... }]. call/done: an action that starts and ends (an interruption waits for it); action: one already over.
+ * 'usage', ... }]. call/done: an action that starts and ends (an interruption waits for it); action: one already over
+ * (unlogged: told to onEvent, kept out of the step's log).
  */
 export function codexEvents(event) {
   const item = event?.item ?? {};
@@ -1011,8 +1040,15 @@ export function codexEvents(event) {
       // A file deleted is no write: gone at the step's end, it is no quarantine.
       return done ? (item.changes ?? []).map(c => ({ kind: 'action', tool: { add: 'Write', delete: 'Delete' }[c.kind] ?? 'Edit', input: { file_path: c.path } })) : [];
     case 'web_search':
-      return started ? [{ kind: 'action', tool: 'WebSearch', input: { query: item.query } }] : [];
+      // Its start, often with no query yet, still counts as an action for the callers that allow none (src/digest.mjs,
+      // src/missionreader.mjs), but stays out of the step's log: the completed search records what was looked up.
+      if (started) return [{ kind: 'action', tool: 'WebSearch', input: {}, unlogged: true }];
+      return done ? codexWebActions(item) : [];
     case 'mcp_tool_call':
+      if (done && item.tool === 'browser_navigate' && item.status === 'completed' && !item.error && !item.result?.isError) {
+        const url = visitUrl(item.arguments?.url, true);
+        return url ? [{ kind: 'action', tool: 'WebFetch', input: { url } }] : [];
+      }
       return started ? [{ kind: 'action', tool: `mcp__${item.server}__${item.tool}`, input: {} }] : [];
     case 'todo_list':
       return started ? [{ kind: 'action', tool: 'TodoWrite', input: {} }] : [];
@@ -1216,7 +1252,7 @@ export function runTool(tool, options) {
           onEvent({ type: 'action', tool, text: e.text, failed: true });
           break;
         }
-        write({ type: 'assistant', message: { content: [{ type: 'tool_use', id: e.id ?? `a${Date.now()}`, name: e.tool, input: e.input }] } });
+        if (!e.unlogged) write({ type: 'assistant', message: { content: [{ type: 'tool_use', id: e.id ?? `a${Date.now()}`, name: e.tool, input: e.input }] } });
         onEvent({
           type: 'action', tool: e.tool, text: describeAction(e.tool, e.input, dir), doing: describeDoing(e.tool, e.input, dir), file: writtenFile(e.tool, e.input),
           command: shellCommand(e.tool, e.input),
