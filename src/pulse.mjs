@@ -84,7 +84,7 @@ const latest = times => times.filter(Boolean).reduce((a, b) => (!a || b > a ? b 
 export function sessionTurn(s) {
   if (s.status === 'starting') return 'opening';
   if (s.mode !== 'app') return s.status === 'login' ? 'owner' : s.alive ? null : 'opening';
-  return ['working', 'paused'].includes(s.phase) ? 'agent' : 'owner';
+  return ['working', 'paused', 'usage'].includes(s.phase) ? 'agent' : 'owner';
 }
 
 /**

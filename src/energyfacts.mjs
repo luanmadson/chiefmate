@@ -81,6 +81,10 @@ export function gatherFacts(at = Date.now()) {
   const queue = queueAhead(config, runs);
   const missions = missionsAhead({ missions: config.missions, schedule: state.schedule, free, blocked, at });
   const work = [...missions.work];
+  const sessions = listSessions();
+  for (const s of sessions) {
+    if (s.mode === 'app' && s.status === 'open' && s.usageWait?.until) work.push({ at: Math.max(at, time(s.usageWait.until)), what: s.name });
+  }
   for (const r of queue.later) {
     const when = Math.max(time(r.notBefore), free(r.project));
     // one ready but not startable (its turn, its account's room) waits for a run going on, which blocks by itself
@@ -115,7 +119,7 @@ export function gatherFacts(at = Date.now()) {
     running: live.size, starting: queue.starting, startable: queue.startable,
     overdue: missions.overdue, approved,
     turns: sessionTurnsGoingOn(),
-    windows: listSessions().filter(s => s.mode === 'window' && ['starting', 'open', 'login'].includes(s.status)).map(s => ({ name: s.name, worked: windowWorked(s) })),
+    windows: sessions.filter(s => s.mode === 'window' && ['starting', 'open', 'login'].includes(s.status)).map(s => ({ name: s.name, worked: windowWorked(s) })),
     answering: chat.responding,
     messages: cut || retry ? 0 : readPending().length,
     news: news.count > 0 && news.due <= at + 60_000,

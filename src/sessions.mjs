@@ -39,7 +39,7 @@ import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs'
 import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
-import { codexEnvironment, codexNotice, codexServers, codexStepArgs, codexWindowsSandbox, guardWorks, powerShellDenied, powerShellNotice, signedIn, spawnable, toolCommand, watchPowerShell, where, windowsToolAdvice } from './tools.mjs';
+import { codexEnvironment, codexNotice, codexPlan, codexServers, codexStepArgs, codexWindowsSandbox, guardWorks, powerShellDenied, powerShellNotice, signedIn, spawnable, toolCommand, watchPowerShell, where, windowsToolAdvice } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
@@ -47,7 +47,8 @@ import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, 
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
 import { memoryChangeWords } from './memory.mjs';
 import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, releaseWorkTree, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
-import { accountFor, outReason } from './switch.mjs';
+import { accountFor, outOfUsage, outReason } from './switch.mjs';
+import { codexUsage, refreshCodexUsage } from './codexaccount.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 import { testInstructions, testNotice, testRemainder } from './livework.mjs';
 
@@ -656,7 +657,7 @@ export async function endSession(id, { fresh = false, switched = null } = {}) {
         : switched ? t('You chose to work with {name} now: this session ended with its summary, and the new one starts from it. Its history stays here.', { name: switched })
           : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
     }
-    const ended = saveSession({ ...session, status: 'ended', ended: now(), endedBy: 'owner', queue: [], working: null, paused: null });
+    const ended = saveSession({ ...session, status: 'ended', ended: now(), endedBy: 'owner', queue: [], working: null, paused: null, usageWait: null });
     // "Work now": the summary for the next conversation, the manager told and the crew's paused runs back in the queue.
     if (session.work && OPEN.includes(session.status)) {
       const closing = closeWork(id, { fresh }).catch(error => console.error('Work now:', error.message));
@@ -857,7 +858,9 @@ function enqueue(session, item) {
   deliverSession(id);
   // A system notice waits for the end of the turn; a message of the owner's (or the manager's) reaches it now.
   const midTurn = !!going && item.by !== 'system' && !held() && reachTurn(going);
-  return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0, ...(midTurn ? { midTurn } : {}) };
+  const saved = readSession(id);
+  if (saved?.usageWait) return { ...item, queued: true, position: saved.queue.length, usageWait: saved.usageWait };
+  return { ...item, queued, position: queued ? (saved?.queue ?? []).length : 0, ...(midTurn ? { midTurn } : {}) };
 }
 
 // How long after a session's message to the manager the manager may answer it there (replyToSession).
@@ -920,9 +923,11 @@ export function tellProjectSessions(project, notice) {
 export function removeQueued(id, itemId) {
   const session = appSession(id);
   const queue = (session.queue ?? []).filter(m => m.id !== itemId);
+  if (!queue.length) delete session.usageWait;
   saveSession({ ...session, queue });
-  // Its images never reached the agent: they go at once.
-  deleteImages(`session/${id}`, (session.queue ?? []).find(m => m.id === itemId)?.images);
+  // A refused turn is already in the conversation. Keep its images there.
+  const removed = session.queue?.find(m => m.id === itemId);
+  if (!removed?.recorded) deleteImages(`session/${id}`, removed?.images);
   return queue;
 }
 
@@ -971,6 +976,7 @@ function turnText(config, session, items) {
   const owner = config.owner || 'the owner';
   const parts = [];
   if (session.interrupted) parts.push(`${owner} interrupted your previous turn at ${formatDateTime(session.interrupted)}. What you were doing then may be half done: check it before you carry on.`);
+  if (session.usageInterrupted) parts.push('Codex stopped the previous turn at its usage limit. Check what already took effect before continuing. Never repeat actions blindly.');
   if (session.leftRunning) parts.push(leftRunningText(owner, session.leftRunning));
   if (session.paused) parts.push(`Chiefmate paused your previous turn at ${formatDateTime(session.paused)}, at a safe point (once the actions under way had finished), to install an update of itself, and has restarted. Carry on where you left off.`);
   // The owner's @Name consultations since the previous turn: context for this one, never a turn of their own.
@@ -1065,6 +1071,26 @@ export function appInstructions(config, session, mcp = sessionMcp(config, sessio
   return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: libraryForWork(session.work.tree, session.cwd) })] : []), '', managerSystem(config, session)].join('\n');
 }
 
+// A live turn waits for an exhausted window, never for the crew's
+// preventive thresholds. Ignore readings past their reset. A newer reading
+// in the configured Codex home wins over the saved usage.
+function liveUsage(config) {
+  const account = codexAccount(config);
+  return account ? refreshCodexUsage(account) : codexUsage(codexPlan()) ?? {};
+}
+
+function codexWait(session, config) {
+  const usage = liveUsage(config);
+  const limit = outOfUsage(usage);
+  if (limit) return limit;
+  // An explicit refusal can arrive before Codex writes its usage. Wait for
+  // positive evidence of recovery or the scheduled retry, not a stale reading.
+  const old = session.usageWait;
+  if (old?.rejected && Date.parse(old.until) > Date.now() &&
+      !(Date.parse(usage.updated) > Date.parse(old.rejected) && usage.status === 'allowed')) return old;
+  return null;
+}
+
 /**
  * Starts the next turn of a session in the app, with its whole queue, when it is open and free; a turn paused for an
  * update carries on by itself. None starts while an update of Chiefmate is being installed. Returns whether one started.
@@ -1075,12 +1101,26 @@ export function deliverSession(id) {
   if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused && !session.midTurn)) return false;
   const items = session.queue ?? [];
   const config = loadConfig();
+  // Keep the original queue (first prompt, attachments and replies included)
+  // on disk. No history, tool call or working flag until usage is available.
+  if (session.tool === 'codex') {
+    const wait = codexWait(session, config);
+    if (wait) {
+      if (session.usageWait?.until !== wait.until || session.usageWait?.window !== wait.window) {
+        saveSession({ ...session, usageWait: wait });
+      }
+      return false;
+    }
+  }
+  delete session.usageWait;
   // calls: the actions under way (their id: { at, text, wait }); said: the agent's last words in this turn.
   // answered: Claude Code gave its answer, its process kept only by the commands the agent left in the background
   // (background: those commands); freed: why Chiefmate stopped them then ("message", "update", ...; see freeTurn).
   const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false, midTurn: false, calls: new Map(), said: null, answered: false, background: [], freed: null };
   live.set(id, turn);
+  if (session.tool === 'codex') turn.sent = session;
   for (const m of items) {
+    if (m.recorded) continue;
     if (m.by === 'system') note(id, m.text, { by: m.by, notice: m.id, sent: m.at, error: m.error });
     else remember(id, { kind: 'owner', id: m.id, text: m.text, ...replyField(m.replyTo), ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(m.images?.length ? { images: m.images } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
   }
@@ -1089,7 +1129,7 @@ export function deliverSession(id) {
   // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
   const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
   const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, consultNews: null, leftRunning: null, ...(folder ? { configDir: folder } : {}) });
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, usageInterrupted: null, paused: null, midTurn: null, consultNews: null, leftRunning: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
     // Claude Code going on after its answer: a turn of its own (a command it left in the background ended)
@@ -1312,6 +1352,21 @@ function finishTurn(id, turn, r) {
     const recorded = session.costActivity ??= [];
     if (!recorded.some(entry => entry.started === activity.started && entry.ended === activity.ended)) recorded.push(activity);
   }
+  // A rejected request before any work is safe to submit once more. Keep
+  // the previous thread, the exact messages and anything sent meanwhile.
+  // Never replay an action or a partial answer, even after a restart.
+  const sent = turn.sent;
+  if (r.refusedBeforeWork && !turn.ending && !turn.interrupted && session.status === 'open' &&
+      !r.denials?.length && sent?.queue?.length && !sent.queue.some(m => m.recorded)) {
+    const limit = outOfUsage(liveUsage(loadConfig()));
+    const usageWait = limit ?? { rejected: now(), until: new Date(Date.now() + 3600000).toISOString() };
+    saveSession({
+      ...session, usageWait, working: null, interrupted: sent.interrupted, usageInterrupted: sent.usageInterrupted, leftRunning: sent.leftRunning,
+      paused: sent.paused, midTurn: sent.midTurn, consultNews: [...(sent.consultNews ?? []), ...(session.consultNews ?? [])],
+      queue: [...sent.queue.map(m => ({ ...m, recorded: true })), ...(session.queue ?? [])],
+    });
+    return;
+  }
   // A turn that got to start counts: the next one resumes its session (Codex's thread, or Claude Code's own id).
   const started = session.tool === 'codex' ? r.session : turn.started || r.session ? session.toolSession : null;
   Object.assign(session, { working: null, lastTurn: { at: now(), ok: !!r.ok }, ...(started ? { toolSession: started, turns: (session.turns ?? 0) + 1, ...(turn.seen ? { seen: turn.seen } : {}) } : {}) });
@@ -1331,6 +1386,9 @@ function finishTurn(id, turn, r) {
   } else if (turn.interrupted && !turn.ending) {
     session.interrupted = now();
     note(id, t('You interrupted the agent. The conversation goes on: your next message tells it.'));
+  } else if (session.tool === 'codex' && r.limit && !turn.ending) {
+    session.usageInterrupted = now();
+    note(id, t('Codex reached its usage limit. The message was not sent again. Check what was done before continuing.'), { error: true });
   } else if (!r.ok && !turn.ending && r.error) {
     note(id, t('The turn ended with an error: {error}', { error: clip(r.error, 600) }), { error: true });
   }
@@ -1815,6 +1873,7 @@ function runCodex({ session, args, env, prompt, log, onEvent, guardFile }) {
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
   let failure = null;
+  let activity = false;
   let finished = false;
   let tokens;
   let canceled = null;
@@ -1835,8 +1894,12 @@ function runCodex({ session, args, env, prompt, log, onEvent, guardFile }) {
     try {
       event = JSON.parse(line);
     } catch {
+      activity = true; // Unknown output: no automatic replay.
       return;
     }
+    // Even a completed command with no matching start can have effects.
+    if (event.item ? !['error', 'reasoning'].includes(event.item.type)
+      : !['thread.started', 'turn.started', 'turn.failed', 'error'].includes(event.type)) activity = true;
     if (event.type === 'thread.started') thread = event.thread_id;
     else if (event.type === 'turn.completed') {
       finished = true;
@@ -1863,6 +1926,11 @@ function runCodex({ session, args, env, prompt, log, onEvent, guardFile }) {
       const ok = finished && !failure && !canceled;
       const error = canceled ?? failure ?? (ok ? null : t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: 'Codex', code, output: clip(stderr.trim(), 600) }));
       const result = { ok, canceled: !!canceled, error, session: thread ?? session.toolSession ?? null, tokens };
+      // Only an explicit provider error counts. A successful answer can quote the same words.
+      if (!finished && !canceled && /usage[ _-]limit[ _-]reached|(?:hit|reached|exceeded) (?:your |the )?(?:codex )?usage limit/i.test(failure ?? '')) {
+        result.limit = { text: failure, rejected: true };
+        result.refusedBeforeWork = !activity;
+      }
       // the consumption ledger, as a live session's Claude Code turn (src/consumption.mjs)
       recordSpend(spendEntry({ spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' }, result, tool: 'codex', resumed: !!session.toolSession }));
       resolve(result);
@@ -1891,12 +1959,14 @@ export function finishSessionRequest(id, requestId, by = 'owner') {
 }
 
 let checking = false;
-/** Every 15 seconds: the sessions waiting for Codex to be signed in open once it is. */
+/** Every 15 seconds: recheck Codex usage waits and sign-ins. */
 async function checkLogins() {
   if (checking) return;
   checking = true;
   try {
-    for (const s of listSessions().filter(x => x.status === 'login')) {
+    const records = listSessions();
+    for (const s of records) if (s.status === 'open' && s.usageWait) deliverSession(s.id);
+    for (const s of records.filter(x => x.status === 'login')) {
       if (!(await codexSignedIn())) continue;
       const open = (s.requests ?? []).find(r => r.status === 'open');
       if (open) finishSessionRequest(s.id, open.id, 'check');
@@ -1969,13 +2039,15 @@ export function checkIdleWork(at = Date.now(), close = closeWork) {
 }
 
 /**
- * Where a session in the app stands, for the app and the manager: "working" (a turn going on), "paused" (its turn
+ * Where a session in the app stands, for the app and the manager: "usage" (waiting for Codex usage),
+ * "working" (a turn going on), "paused" (its turn
  * paused for an update of Chiefmate, to carry on by itself), "permission" (it asks the owner to allow something),
  * "login" (Codex to sign in), "waiting" (the owner's turn) or "ended".
  */
 function appPhase(s) {
   if (s.status === 'ended') return 'ended';
   if (s.status === 'login') return 'login';
+  if (s.usageWait) return 'usage';
   if (live.get(s.id)?.pausing || s.paused) return 'paused';
   // a turn that answered, kept only by what it left running in the background, is not at work (freeTurn)
   if (live.has(s.id) && !live.get(s.id).answered) return 'working';
@@ -2026,7 +2098,7 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,
       blocks: s.blocks ?? [], missing: s.missing ?? [], request: (s.requests ?? []).find(r => r.status === 'open') ?? null,
       ...(app ? {
-        phase: appPhase(s), turn: turnOf(s.id), queued: (s.queue ?? []).length, turns: s.turns ?? 0, lastTurn: s.lastTurn ?? null,
+        phase: appPhase(s), usageWait: s.usageWait ?? null, turn: turnOf(s.id), queued: (s.queue ?? []).length, turns: s.turns ?? 0, lastTurn: s.lastTurn ?? null,
         said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession && !s.work?.continuedBy, asked: waitsForManager(s),
         // a crew member answering a consultation of this session (src/consult.mjs)
         consulting: s.consulting ? { name: s.consulting.name, agent: s.consulting.agent, since: s.consulting.at, by: s.consulting.by } : null,
@@ -2079,6 +2151,7 @@ function sessionLine(s, config) {
       ? `the agent is waiting since ${formatDateTime(s.turn.waiting.since)} (${clip(s.turn.waiting.said || s.turn.waiting.action, 120)}); a message reaches it at once`
       : `the agent is working (turn since ${formatDateTime(s.turn?.since)}${s.turn?.last ? `, last action: ${clip(s.turn.last.text, 100)}` : ''})`,
     paused: 'its turn is paused for an update of Chiefmate and carries on by itself after the restart',
+    usage: `waiting for Codex usage, automatic retry by ${formatDateTime(s.usageWait?.until)}`,
     permission: `asks the owner to allow: ${clip(s.request?.what, 120)}`,
     waiting: "the owner's turn (the agent waits for a message)",
   }[s.phase] ?? s.phase;

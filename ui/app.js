@@ -4946,6 +4946,7 @@ function sessionState(x) {
   if (x.mode === 'app' && x.consulting && ['working', 'waiting'].includes(x.phase)) return [t('{name} is answering', { name: x.consulting.name }), 'info'];
   if (x.mode === 'app') {
     return {
+      usage: [t('Waiting for Codex usage'), 'warn'],
       working: [t('Working'), 'info'], paused: [t('Paused for an update'), 'info'], permission: [t('Asks your permission'), 'warn'], waiting: [t('Your turn'), 'ok'], ended: [t('Ended'), 'neutral'],
     }[x.phase] ?? [t('Open'), 'ok'];
   }
@@ -5105,7 +5106,14 @@ async function pollLive() {
 }
 
 /** A session's phase, in words, for the line above the conversation. */
+function liveUsageRetry(x) {
+  return x.usageWait?.until && t('Automatic retry by {time} on Codex.', {
+    time: new Date(x.usageWait.until).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }),
+  });
+}
+
 function livePhaseLine(x) {
+  if (x.phase === 'usage') return t('Codex reached its limit. The queue resumes here automatically when usage is available.');
   if (x.status === 'login') return t('Sign in to Codex ("codex login" in a terminal): the session starts by itself afterwards.');
   const turn = x.phase === 'working' ? x.turn ?? {} : {};
   if (turn.waiting) {
@@ -5177,7 +5185,7 @@ function liveFeedHtml(x) {
     }
   }
   flush();
-  if (!liveChat.items.length) html += `<div class="msg system">${esc(liveChat.data ? t('No messages yet. Write below to start.') : t('Loading…'))}</div>`;
+  if (!liveChat.items.length && x.phase !== 'usage') html += `<div class="msg system">${esc(liveChat.data ? t('No messages yet. Write below to start.') : t('Loading…'))}</div>`;
   if (x.phase === 'working') {
     const last = x.turn?.last;
     const wait = x.turn?.waiting;
@@ -5432,12 +5440,13 @@ function phoneLiveHead(x, stop, paused) {
   const options = `<button type="button" class="button secondary" data-live-options aria-haspopup="dialog" aria-controls="live-options">${esc(t('Options'))}</button>`;
   // Permissions and logins take precedence over quiet time. The full reason and
   // release action remain available in the details, even when the screen is short.
-  const attention = ['login', 'permission'].includes(x.phase) || x.status === 'login' || x.turn?.waiting;
+  const attention = ['login', 'permission', 'usage'].includes(x.phase) || x.status === 'login' || x.turn?.waiting;
   const status = x.turn?.waiting ? [t('Waiting'), 'warn'] : !attention && paused && x.held?.length ? [t('Task paused'), 'warn']
     : !attention && paused && x.stale ? [t('Next message starts a new chat'), 'warn']
       : !attention && paused && x.quiet ? [t('Quiet since {time}', { time: clockTime(x.quiet) }), 'neutral'] : sessionState(x);
   return `<div class="live-mobile">${back}${stop}${options}</div>
-    <div class="live-topic"><b>${esc(subject)}</b>${stateHtml(status)}${queueTag(x)}</div>`;
+    <div class="live-topic"><b>${esc(subject)}</b>${stateHtml(status)}${queueTag(x)}</div>
+    ${x.usageWait ? `<div class="hint">${esc(liveUsageRetry(x))}</div>` : ''}`;
 }
 
 function drawLive() {
@@ -5450,7 +5459,7 @@ function drawLive() {
     return;
   }
   // The session from the app's state (memory, from the latest reading) or, until it has it, from the conversation.
-  const x = { ...(d?.session ?? {}), ...(allSessions().find(s => s.id === liveChat.id) ?? {}), ...(d?.session ? { phase: d.session.phase, turn: d.session.turn } : {}) };
+  const x = { ...(d?.session ?? {}), ...(allSessions().find(s => s.id === liveChat.id) ?? {}), ...(d?.session ? { phase: d.session.phase, turn: d.session.turn, usageWait: d.session.usageWait } : {}) };
   if (!x.id) return;
   const ended = x.status === 'ended';
   const system = openSystem(state?.projects?.find(p => p.id === x.project)?.devUrl);
@@ -5472,7 +5481,7 @@ function drawLive() {
       : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is free to work on this project meanwhile. When you write again, its task here pauses at a safe point, once the agent answers.', { time: shortDate(x.quiet) }))}</div>` : '';
   const facts = `<div class="live-title"><span class="primary">${sessionChip(x, 28, true)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} {count:turn|turns}', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${phoneQuery.matches ? actions : stop + actions + back}</span></div>
-    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>`;
+    <div class="live-phase${['permission', 'login', 'usage'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>`;
   const phone = phoneQuery.matches;
   const head = phone ? phoneLiveHead(x, stop, paused) : facts + paused;
   const key = JSON.stringify([phone, x.id, x.name, x.subject, x.status, x.phase, x.released, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]);
@@ -5493,11 +5502,12 @@ function drawLive() {
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
   const reachesNow = x.tool !== 'codex' && x.phase === 'working';
-  const queued = `${queueHead(queue.length, reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}${queue.map(m => `<div class="queued-msg" data-msg-id="${esc(m.id)}">
+  const retry = liveUsageRetry(x);
+  const queued = `${queueHead(queue.length, retry || (reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.')))}${queue.map(m => `<div class="queued-msg" data-msg-id="${esc(m.id)}">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
       ${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
-  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language(), phoneQuery.matches]), queue.length ? queued : '');
+  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, retry, language(), phoneQuery.matches]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
@@ -5631,6 +5641,7 @@ async function sendLive() {
     }
     // "@Name ...": a member of the crew was asked, with no turn of the agent (src/consult.mjs).
     if (m.consult) toast(t('Asked {name}: the answer shows here, and the agent gets it with your next message.', { name: m.consult.name }));
+    else if (m.usageWait) toast(t('Codex reached its limit. The queue resumes here automatically when usage is available.'));
     else if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
     else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();

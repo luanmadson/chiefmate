@@ -16,7 +16,7 @@ export function sessionKind(s) {
   if (s.mode !== 'app') return 'window';
   if (s.phase === 'paused') return 'paused';
   if (s.phase === 'permission' || (s.request?.kind === 'permission' && s.request.status === 'open')) return 'permission';
-  if (s.turn?.waiting) return 'waiting';
+  if (s.turn?.waiting || s.phase === 'usage') return 'waiting';
   if (s.phase === 'working' || (s.phase === 'waiting' && s.consulting)) return 'active';
   return s.phase === 'waiting' ? 'owner' : 'open';
 }
