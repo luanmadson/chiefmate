@@ -18,7 +18,7 @@ import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './t
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
-import { Sidebar, activeCount, activityTitle, projectActivity, shortActivity, stateWords, turnGroups } from './sidebar.js';
+import { Sidebar, activeWork, activityTitle, projectActivity, shortActivity, stateWords, turnGroups } from './sidebar.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, decisionFacts, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
@@ -1441,7 +1441,12 @@ window.addEventListener('hashchange', showView);
 function drawActiveSection(view) {
   const shortcut = view === 'log' ? 'operations' : view;
   const section = assistant() && !phoneQuery.matches && ['operations', 'crew', 'planning', 'deliveries'].includes(shortcut) ? shortcut : navHome(view);
-  for (const a of document.querySelectorAll('.nav a[data-view]')) a.classList.toggle('active', a.dataset.view === section);
+  for (const a of document.querySelectorAll('.nav a[data-view]')) {
+    const current = a.dataset.view === section;
+    a.classList.toggle('active', current);
+    if (current) a.setAttribute('aria-current', 'true');
+    else a.removeAttribute('aria-current');
+  }
 }
 
 phoneQuery.addEventListener('change', () => {
@@ -1825,21 +1830,24 @@ function drawFocus() {
     draw('#focus', html, html);
     return;
   }
-  const parts = [kindLabel(f.kind), f.title];
-  if (f.state === 'running') {
+  const running = f.state === 'running';
+  const title = running ? f.title : t('Next in the queue');
+  const parts = [];
+  if (running) {
     const run = going().find(r => r.id === f.run);
-    const step = run?.steps?.length > 1 ? [t('step {n} of {total}', { n: run.step ?? 1, total: run.steps.length })] : [];
-    parts.push(f.agent ? agentName(f.agent, f.project) : t('preparing'), ...step, ...(f.doing ? [f.doing] : []), t('for {time}', { time: elapsed(f.since) }));
-  }
-  else {
-    parts.unshift(t('Next in the queue'));
+    if (run?.steps?.length > 1) parts.push(t('step {n} of {total}', { n: run.step ?? 1, total: run.steps.length }));
+    if (f.doing) parts.push(f.doing);
+    parts.push(t('for {time}', { time: elapsed(f.since) }), f.agent ? agentName(f.agent, f.project) : t('preparing'), kindLabel(f.kind));
+  } else {
+    parts.push(f.title, kindLabel(f.kind));
     if (f.agent) parts.push(agentName(f.agent, f.project));
     if (f.notBefore && new Date(f.notBefore).getTime() > Date.now()) parts.push(t('not before {when}', { when: shortDate(f.notBefore) }));
   }
   const others = f.others ?? [];
   if (others.length) parts.push(t('and {count} more: {list}', { count: others.length, list: others.map(o => o.projectName).join(', ') }));
-  const html = `${label}<span class="focus-project">${projectLink(f.project, f.projectName)}</span><span class="focus-detail">${parts.map(esc).join(' · ')}</span>`;
-  $('#focus').title = [f.projectName, ...parts, f.summary].filter(Boolean).join(' · ');
+  const html = `${label}<span class="focus-project">${projectLink(f.project, f.projectName)}</span>
+    <span class="focus-title">${esc(title)}</span><span class="focus-detail">${parts.map(esc).join(' · ')}</span>`;
+  $('#focus').title = [f.projectName, title, ...parts, f.summary].filter(Boolean).join(' · ');
   draw('#focus', html, html);
 }
 
@@ -2650,17 +2658,30 @@ function activityNow() {
 function drawActivityAccess() {
   const news = online ? sidebar.news() : [];
   const link = $('.nav-projects-head');
+  const failures = news.filter(e => e.kind === 'failed').length;
+  const other = news.length - failures;
+  const failed = failures ? t('{count} {count:failure|failures}', { count: failures }) : '';
+  const fresh = other ? t('{count} new', { count: other }) : '';
+  const updates = failed && other ? `${failed} +${other}` : failed || fresh;
   link.classList.toggle('has-news', !!news.length);
-  link.classList.toggle('has-failure', news.some(e => e.kind === 'failed'));
-  $('#project-news').textContent = news.length ? t('{count} new', { count: news.length }) : '';
+  link.classList.toggle('has-failure', !!failures);
+  $('#project-news').textContent = updates;
   const button = $('#phone-now');
   button.hidden = !online;
   if (!online) return;
   const { runs, sessions } = activityNow();
-  const active = activeCount(runs, sessions);
+  const { count: active, projects } = activeWork(runs, sessions);
   const label = active ? t('{count} active', { count: active }) : t('Now');
-  button.setAttribute('aria-label', `${t('Activity and updates')} · ${label}`);
-  draw('#phone-now', label, `${icon(active ? 'run' : 'clock', active ? 'spin' : '')}<span>${esc(label)}</span>`);
+  const names = projects.map(projectName).join(' · ');
+  const summary = [t('Activity and updates'), label, names, failed, fresh].filter(Boolean).join(' · ');
+  button.setAttribute('aria-label', summary);
+  button.title = summary;
+  button.classList.toggle('has-news', !!updates);
+  button.classList.toggle('has-failure', !!failures);
+  const html = `<span class="activity-count">${icon(active ? 'run' : 'clock', active ? 'spin' : '')}${esc(label)}</span>
+    ${names ? `<span class="activity-names">${esc(names)}</span>` : ''}
+    ${updates ? `<span class="activity-unread">${esc(updates)}</span>` : ''}`;
+  draw('#phone-now', html, html);
 }
 
 function drawNavProjects() {

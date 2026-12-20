@@ -158,8 +158,11 @@ export function turnGroups(runs, sessions) {
   return { working, opening, waiting };
 }
 
-export function activeCount(runs, sessions) {
-  return turnGroups(runs, sessions).working.length;
+// Count simultaneous turns separately, even when their project only needs naming once.
+export function activeWork(runs, sessions) {
+  const { working } = turnGroups(runs, sessions);
+  const projects = new Set(working.map(({ run, session }) => (run ?? session).project).filter(Boolean));
+  return { count: working.length, projects: [...projects] };
 }
 
 export function activityTitle(activity, t) {
@@ -317,7 +320,7 @@ export class Sidebar {
       if (opened.length) this.mark(new Set(opened.map(eventKey)));
     });
     window.addEventListener('resize', () => this.position());
-    this.list.closest('nav').addEventListener('scroll', () => this.position());
+    this.list.closest('nav').addEventListener('scroll', () => this.position(), true);
   }
 
   hide() {
@@ -348,7 +351,8 @@ export class Sidebar {
     if (!this.anchor) return;
     const box = this.anchor.getBoundingClientRect();
     const menu = this.list.closest('nav').getBoundingClientRect();
-    if (!box.height || box.bottom <= menu.top || box.top >= menu.bottom) return this.hide();
+    const list = this.list.getBoundingClientRect();
+    if (!box.height || box.bottom <= Math.max(menu.top, list.top) || box.top >= Math.min(menu.bottom, list.bottom)) return this.hide();
     this.panel.style.left = `${menu.right - 1}px`;
     this.panel.style.top = `${Math.max(8, Math.min(box.top - 8, innerHeight - this.panel.offsetHeight - 8))}px`;
   }
