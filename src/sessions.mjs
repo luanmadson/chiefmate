@@ -255,6 +255,13 @@ export function managerAddress(config, id, { project = null, member = null } = {
   ].filter(Boolean).join('\n');
 }
 
+function moveInstructions(config, session) {
+  const p = config.projects?.[session.project];
+  if (process.platform !== 'win32' || session.mode !== 'app' || !session.work || session.work.tree ||
+      p?.deliver !== 'local' || !p.local_clone || session.cwd !== p.local_clone || path.dirname(session.cwd) !== path.join(os.homedir(), 'Documents')) return '';
+  return '\n\nTo propose a batch move of ordinary documents outside your project, use the app card only. Stay within one existing non-project folder directly under Documents. In your own ignored .tmp, write UTF-8 JSON like {"folder":"Archive","moves":[{"from":"Inbox/A.pdf","to":"Bills/A.pdf"}]}. List each file (up to 5000), keep its name, use existing folders, no scripts, credentials, technical files, links or overwrites. Never commit this list. Name it .tmp/file-moves-<sha256>.json with the lowercase SHA-256 of the exact bytes. Explain the scope and end your answer with [file-moves:<sha256>] alone on the last line, replacing <sha256> with the hash. Only the local owner can review and apply that batch. Never move it yourself or infer success from a message. Chiefmate reports the result on your next turn.';
+}
+
 /**
  * The manager's address as the session's instructions carry it on every turn (Claude Code's appended system prompt,
  * Codex's developer instructions), with the rule to check where work stands before stating it (checkBeforeStating):
@@ -262,7 +269,7 @@ export function managerAddress(config, id, { project = null, member = null } = {
  * hold for the whole session; and how to give the owner a file of this computer (fileRule, src/needs.mjs). The agent in
  * charge has its own (chargeSystem).
  */
-export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}\n\n${checkBeforeStating(config.owner || 'the owner')}\n\n## Files for ${config.owner || 'the owner'}\n\n${fileRule(config, session.project ?? null)}`;
+export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}\n\n${checkBeforeStating(config.owner || 'the owner')}\n\n## Files for ${config.owner || 'the owner'}\n\n${fileRule(config, session.project ?? null)}${moveInstructions(config, session)}`;
 
 /** The first message's line on the manager: the command, and where the rest is (managerSystem), said once. */
 export function managerPointer(config, id) {

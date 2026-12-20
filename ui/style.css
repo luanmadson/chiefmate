@@ -1427,6 +1427,13 @@ details summary { cursor: pointer; }
 .send-dialog .confirm-final { margin-top: 14px; }
 .send-actions { position: sticky; bottom: 0; margin: 14px -20px 0; padding: 12px 20px 16px; background: var(--panel); border-top: 1px solid var(--line); }
 .send-actions .button[hidden] { display: none; }
+.batch-dialog h2 { color: var(--strong); font-size: 1.15rem; margin: 0 0 10px; }
+.batch-dialog p { overflow-wrap: anywhere; }
+.batch-files { max-height: 47dvh; overflow: auto; margin-top: 12px; border: 1px solid var(--line); }
+.batch-files table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.batch-files th, .batch-files td { padding: 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; white-space: pre-wrap; border-bottom: 1px solid var(--line); }
+.batch-files th { position: sticky; top: 0; color: var(--strong); background: var(--bg); }
+.batch-files strong { display: block; color: var(--error); }
 @media (max-width: 600px) {
   .send-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .send-facts dt { margin-top: 6px; }

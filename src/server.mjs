@@ -32,6 +32,7 @@ import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
 import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, projectReviewer, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { fileMoveDesk } from './filemoves.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { assistantView, cleanSubject } from './assistant.mjs';
@@ -81,7 +82,7 @@ import { markArchived, missionStanding, standingOf } from './standing.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
   answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, withManager,
-  sessionRequests, sessionsState, sessionView, updateWork,
+  noteSession, sessionHistory, sessionRequests, sessionsState, sessionView, updateWork,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
@@ -984,6 +985,7 @@ export function fromAfar(route, body) {
     case '/api/project/dev':
       return { body: body.action === 'start' ? { ...body, background: true } : body };
     case '/api/project/open':
+    case '/api/file-moves':
     case '/api/files/open':
     // The owner's free terminal: a window on the computer, where the owner approves each of its actions.
     case '/api/terminal':
@@ -1129,6 +1131,7 @@ export function ownerOnly(route, body = {}) {
 }
 
 export function startServer() {
+  const moves = fileMoveDesk();
   const config = loadConfig();
   const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
@@ -1556,6 +1559,16 @@ export function startServer() {
           return reply(res, 200, { released: await releaseWorkTree(String(body.id ?? '')) });
         case '/api/session/queue/remove':
           return reply(res, 200, { queue: removeQueued(String(body.id ?? ''), String(body.item ?? '')) });
+        case '/api/file-moves': {
+          // Never available from afar, including a forged dryRun. This is
+          // outside the read-only viewer and has no entry in KEYLESS.
+          if (remote || !isOwner(req.headers)) return reply(res, 403, { error: 'request refused' });
+          if (updateInfo.installing || held()) throw new Error(t('Wait for the current operation to finish, then review the batch again.'));
+          const session = readSession(body.id);
+          const message = session && Number.isSafeInteger(body.n) && sessionHistory(session.id, body.n).items[0];
+          return reply(res, 200, await moves.request(body, loadConfig(), session, message,
+            text => noteSession(session.id, text, { by: 'system' })));
+        }
         case '/api/session/permission':
           return reply(res, 200, answerPermission(String(body.id ?? ''), String(body.request ?? ''), body.allow === true));
         case '/api/files/open':
@@ -2086,5 +2099,5 @@ export function startServer() {
     remoteServer?.closeAllConnections();
     return new Promise(resolve => server.close(() => resolve()));
   };
-  return { server, port, remote, close };
+  return { server, port, remote, close, movingFiles: moves.busy };
 }
