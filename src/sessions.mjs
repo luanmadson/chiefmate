@@ -50,6 +50,7 @@ import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MI
 import { accountFor, outOfUsage, outReason } from './switch.mjs';
 import { codexUsage, refreshCodexUsage } from './codexaccount.mjs';
 import { keepOutOfGit } from './workspace.mjs';
+import { liveGitResult, liveGitRule } from './livegit.mjs';
 import { testInstructions, testNotice, testRemainder } from './livework.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
@@ -1068,7 +1069,8 @@ const browserSystem = owner => `The project's browser (Playwright's tools) stays
  */
 export function appInstructions(config, session, mcp = sessionMcp(config, session), { standing = true } = {}) {
   const owner = config.owner || 'the owner';
-  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: libraryForWork(session.work.tree, session.cwd) })] : []), '', managerSystem(config, session)].join('\n');
+  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(standing && session.work ? [workStanding(config, session, { cloneOf: libraryForWork(session.work.tree, session.cwd) })] : []), '', managerSystem(config, session),
+    ...(session.work ? [liveGitRule(config.projects?.[session.project], session.tool)].filter(Boolean) : [])].join('\n');
 }
 
 // A live turn waits for an exhausted window, never for the crew's
@@ -1839,7 +1841,17 @@ export function codexItem(event, dir) {
     case 'command_execution':
       if (!done) return { type: 'action', text: t('Ran: {command}', { command: clip(bareCommand(item.command), 140) }) };
       if (powerShellDenied(item)) return { type: 'action', failed: true, text: powerShellNotice() };
+      const checked = liveGitResult(bareCommand(item.command), item.aggregated_output, item.status === 'failed' || !!item.exit_code);
+      if (checked) return { type: 'action', failed: checked !== 'current', text: {
+        current: t('This checkout includes the latest version of the base branch on GitHub.'),
+        behind: t('This checkout may be missing changes from GitHub. Check the differences before editing.'),
+        stale: t('Git could not refresh the local tracking reference. Check the remote version before editing.'),
+        unknown: t('The GitHub version could not be verified. Do not assume this checkout is up to date.'),
+      }[checked] };
       if (gitWriteDenied(item)) {
+        if (/\bgit(?:\.exe)?\s+fetch\b/i.test(item.command)) {
+          return { type: 'action', failed: true, text: t('Git could not write the tracking reference. Verify the remote version directly before editing.') };
+        }
         return { type: 'action', failed: true, text: t('Git could not write to this repository. Check which changes were saved before continuing. A separate working copy can help.') };
       }
       return item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0)

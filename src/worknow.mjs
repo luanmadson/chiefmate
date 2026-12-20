@@ -24,6 +24,7 @@ import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
 import { consultable, liveText, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
+import { liveGitRule } from './livegit.mjs';
 import { createLiveTree, releaseLiveTree, restoreLiveTree, reviewLiveTree, verifyLiveTree } from './livework.mjs';
 import { LEAD, readMemory } from './leads.mjs';
 import { projectCodes } from './matters.mjs';
@@ -302,6 +303,8 @@ This conversation owns only ${where.dir}, a Git worktree at ${where.tree.base}. 
     parts.push(...memberSections(config, projectId, profile));
   }
   parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions, apart, drawers: !!profile.member && !!workMemoryKey(config, { project: projectId, member: profile.member }) }));
+  const gitCheck = liveGitRule(project, profile.tool);
+  if (gitCheck) parts.push(gitCheck);
   if (where.tree) parts.push('For this conversation, follow the separate checkout rule above even if older project notes name another folder. Never switch to a branch already in use elsewhere. If the common base is behind, report it and plan updates in your own worktree.');
   parts.push(where.about
     ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and ${openingAnswer(owner, '', apart)}`
