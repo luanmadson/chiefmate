@@ -739,6 +739,13 @@ Chiefmate then opens a second listener, on `127.0.0.1:4748`, for Serve alone. It
 
 The Planning section is your board: what is to be done in each project, kept by you and by the manager.
 
+**Reserving Chiefmate maintenance.** From an external Codex or Claude terminal in the installation, run `node src/cli.mjs plan claim <item>` before starting work on an open Chiefmate to-do with no run. Wait for confirmation. The local server gives one session the reservation and tells others who holds it. If the reply is lost, check `plan show <item>` and repeat the claim from the same session. Keep the reservation number for the following commands.
+
+- Use `plan progress <item> --claim <number> --stage testing --worktree <folder>` to check ownership and record activity. Give only the folder name. Run it again before publishing or installing. Stop if the server cannot confirm. A reservation gives no approval or additional permissions.
+- Use `plan release <item> --claim <number> --note "Reason"` to leave the item open, or `plan finish <item> --claim <number> --note "Result" --pr <url>` when done. The pull request is optional. While reserved, even a merge leaves the item open for final checks.
+- In **Planning**, select **Reserved** and open the task to see the session, steps and history. After 30 minutes without an update, a warning appears. The reservation survives restarts and has no automatic expiry. Once the previous session has stopped, the owner can release it or transfer it in the local app using the receiving terminal's `plan identity`. This does not stop a terminal or lock files.
+- Use a distinct session for each terminal. Codex supplies the thread ID. For Claude, launch each terminal with its own random `CHIEFMATE_CONTROL_SESSION` when the tool has no unique session ID. The board stores only a derived label. Use `node src/cli.mjs plan --help` for all options.
+
 - **Each item** has a number, a project, a matter, a title, an optional description, a priority (high, medium or low), a status (proposed, waiting for your decision, approved, future, to do, queued, in progress, waiting for you, completed, discarded), when it was created and last updated, an optional agent to do it and an optional link to a run (its id) or a pull request.
 - **Matters and references.** Each item belongs to a matter of its project: the subject as you would name it in a conversation ("Busca da capa", "Concursos"), a handful per project, so a project's page shows its work by subject (see "Project pages"). The manager names them when it adds, proposes, triages or queues an item; a proposal made during a run takes the matter of that run's item. A name is kept as the project first wrote it: "busca da capa" joins "Busca da capa". Each item is written by its project's code and its number, `AP-682`: the code is the project's `code` in the settings, or two to four letters taken from its name; every command takes `682`, `#682` or `AP-682`, and refuses a code that is not the item's project's. In the app, the matter shows under the project in the list, **Edit** changes it (the project's matters suggested) and the form below the list takes one.
 - **Every task has its item.** A task or a request to a team lead queued without `--plan` (from the manager, from your project's page or from a request of the agent in charge) gets an item of its own on the board, with its matter, that follows its run as below and takes the run's title and summary until someone edits them; canceled, or with its work discarded, it closes as discarded, so it never comes back as a decision. A mission, the fix of a conflict and a run queued for an item get none.
@@ -1303,7 +1310,7 @@ node src/cli.mjs plan matters [--project <id>]
                                               each project's matters and their open items, and the open items with none
 node src/cli.mjs plan matters rename <project> "<matter>" "<new name>"
                                               renames a matter, or joins it to another of the project's
-node src/cli.mjs plan done <n>                marks an item as completed
+node src/cli.mjs plan done <n>                marks an unreserved item as completed (plan finish for a reservation)
 node src/cli.mjs plan propose <project> "..." for the crew: proposes an item (--summary "<1-2 sentences>", --agent <member>,
                                               --priority, --matter: else the matter of its run's item); the manager
                                               triages it, you decide

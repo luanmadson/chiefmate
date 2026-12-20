@@ -49,6 +49,7 @@ import { codexFixPart, conflictNote, fixConflicts } from './merge.mjs';
 import { prepareRepair, stageRepair, verifyRepair } from './repair.mjs';
 import { matterName, parseItemRef, projectCodes } from './matters.mjs';
 import { planItems } from './planning.mjs';
+import { checkUnclaimed } from './claims.mjs';
 import { citeContext, nowNote } from './prcites.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
@@ -261,6 +262,10 @@ export function createRun({
   const work = instruction === BUILDER_TASK && prompt?.trim() ? prompt : instruction;
   title = given.title || title || shortTitle(work) || t('Untitled');
   const summary = given.summary || (mission ? clip(mission.description, 400) : '') || shortSummary(work);
+  if (plan != null && plan !== '') {
+    const { n } = parseItemRef(plan);
+    checkUnclaimed(planItems().find(item => item.id === n));
+  }
   const base = `${stamp()}-${slug(missionId ?? agent ?? LEAD)}`;
   let id = base;
   for (let n = 2; existsSync(runFile(id)); n++) id = `${base}-${n}`;

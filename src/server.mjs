@@ -61,7 +61,7 @@ import { cancelStop, held, logPower, powerInfo, powerPreview, rebootRefusal, set
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
 import { describePr, openPrs, settlePr } from './openprs.mjs';
-import { changePlan, parseStatus, planItem, planItems, PRIORITIES, setMatter, STATUSES } from './planning.mjs';
+import { changeClaim, changePlan, parseStatus, planItem, planItems, PRIORITIES, setMatter, STATUSES } from './planning.mjs';
 import { matterKey, matterName, projectCodes, taskRef } from './matters.mjs';
 import { matterThread } from './thread.mjs';
 import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './radar.mjs';
@@ -986,6 +986,7 @@ export function fromAfar(route, body) {
       return { body: body.action === 'start' ? { ...body, background: true } : body };
     case '/api/project/open':
     case '/api/file-moves':
+    case '/api/planning/claim':
     case '/api/files/open':
     // The owner's free terminal: a window on the computer, where the owner approves each of its actions.
     case '/api/terminal':
@@ -2026,6 +2027,15 @@ export function startServer() {
           if (body.action === 'focus') return reply(res, 200, { browser: await focusBrowser(pid) });
           if (body.action === 'close') return reply(res, 200, { browser: await closeBrowser(pid) });
           return reply(res, 400, { error: 'unknown action' });
+        }
+        case '/api/planning/claim': {
+          // The local app handles explicit overrides. No agent, remote request
+          // (including dry runs) or ordinary planning action can take a claim.
+          const override = ['free', 'transfer'].includes(body.action);
+          if (remote || !isOwner(req.headers) || (override && (!origin || req.headers['sec-fetch-site'] !== 'same-origin'))) {
+            return reply(res, 403, { error: 'request refused' });
+          }
+          return reply(res, 200, { item: body.action === 'show' ? planItem(body.id) : changeClaim(body) });
         }
         case '/api/planning':
           return reply(res, 200, { item: await changePlan({ ...body, via: remote ? 'remote' : body.via === 'cli' ? 'cli' : 'app' }) });

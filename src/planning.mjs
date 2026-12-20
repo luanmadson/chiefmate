@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { applyClaim, checkUnclaimed } from './claims.mjs';
 import { archivedProjects, archivedState } from './standing.mjs';
 import { afterWaits, parseAfter } from './after.mjs';
 import { parseArea } from './consumption.mjs';
@@ -166,6 +167,8 @@ export function readBoard() {
   if (existsSync(BOARD_FILE)) {
     const board = readJson(BOARD_FILE, null);
     if (board && Array.isArray(board.items)) return board;
+    // A transient read failure must not replace the board and its reservations.
+    throw new Error(t('Cannot read the planning board. No changes were saved.'));
   }
   let items = [];
   let imported = null;
@@ -204,6 +207,26 @@ function findIn(board, id) {
 }
 
 export const planItem = id => findIn(readBoard(), id);
+
+// Only the dedicated local owner endpoint calls this. No await or callbacks
+// between reading the current holder and saving the item with its history.
+export function changeClaim(body) {
+  const board = readBoard();
+  const item = findIn(board, body.id);
+  const before = { ...item };
+  if (applyClaim(item, body)) {
+    if (['progress', 'finish'].includes(body.action) && body.pr !== undefined) {
+      if (typeof body.pr !== 'string' || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(body.pr)) {
+        throw new Error(t('Give the GitHub pull request address.'));
+      }
+      applyFields(item, { pr: body.pr });
+      if (body.action === 'finish') item.claimHistory.at(-1).result = item.pr;
+    }
+    saveBoard(board);
+    if (body.action === 'finish') itemChanged(before, item, 'owner');
+  }
+  return item;
+}
 
 // ---------- Following the linked run ----------
 
@@ -342,7 +365,7 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
     const carries = k => k === linked && known[k]?.state === 'merged' && later(known[k].at, item.pr_linked);
     const merged = keys.filter(k => known[k]?.state === 'merged' && (carries(k) || !(known[k].at && item.created && known[k].at < item.created))).map(k => known[k]);
     item.pr_outcomes = known;
-    const done = !item.run && (linked ? carries(linked) : keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status));
+    const done = !item.claim && !item.run && (linked ? carries(linked) : keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status));
     if (done) Object.assign(item, { status: 'done', pr: linked ? known[linked].url : merged[0].url, done_by_pr: now() });
     item.updated = now();
     told.push({ before, item, fresh: fresh.map(k => known[k]), merged: merged.filter(o => fresh.some(f => f.url === o.url)) });
@@ -356,6 +379,9 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
     if (item.status === 'done') {
       itemChanged(before, item, 'outside');
       reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: ${before.pr ? 'its pull request' : 'the pull request it names'}, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config, project: item.project });
+    } else if (item.claim) {
+      reportEvent('merged', `Board item #${item.id} is reserved by ${item.claim.session}. The session will report the final result. ${fresh.map(o => o.url + ' ' + o.state).join(', ')}.`, { routine: true, config, project: item.project });
+      continue;
     } else if (merged.length) {
       // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work. With a run of
       // its own, the item follows that run. Its own, merged before the link: a reference, not all of its work.
@@ -417,6 +443,7 @@ function syncRun(run) {
   // replaced moves nothing.
   const claims = item => run.plan != null && item.id === Number(run.plan) && item.run !== run.id && !run.discarded && !(item.run && String(item.run) > String(run.id) && !run.merged);
   for (const item of board.items) {
+    if (item.claim) continue;
     if (claims(item)) {
       Object.assign(item, { run: run.id, run_status: null });
       // The matter it was queued with goes to an item that has none.
@@ -579,6 +606,7 @@ export function addItem(fields, { by = null } = {}) {
 export function updateItem(id, fields, { by = null } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
+  checkUnclaimed(item);
   applyFields(item, fields, by, board.items);
   item.updated = now();
   // Even edits in the same millisecond invalidate an earlier automatic decision.
@@ -592,6 +620,7 @@ export function updateItem(id, fields, { by = null } = {}) {
 export function archiveItem(id, archived = true) {
   const board = readBoard();
   const item = findIn(board, id);
+  checkUnclaimed(item);
   item.archived = archived ? now() : null;
   item.updated = now();
   saveBoard(board);
@@ -607,6 +636,7 @@ export function setMatter(ids, name) {
   if (!list.length) throw new Error('Which items? node src/cli.mjs plan matter "<name>" <n> [<n> ...]');
   const items = [...new Set(list.map(id => findIn(board, id)))];
   for (const item of items) {
+    checkUnclaimed(item);
     applyFields(item, { matter: name ?? '' }, null, board.items);
     item.updated = now();
   }
@@ -626,6 +656,7 @@ export function renameMatter(project, from, to) {
   const items = board.items.filter(i => i.project === target && i.matter && matterKey(i.matter) === key);
   if (!items.length) throw new Error(`${target} has no matter "${matterName(from)}": node src/cli.mjs plan matters --project ${target}`);
   const name = sameMatter(board.items.filter(i => !items.includes(i)), target, to);
+  items.forEach(checkUnclaimed);
   for (const item of items) Object.assign(item, { matter: name, updated: now() });
   saveBoard(board);
   return items;
@@ -696,6 +727,7 @@ const TRIAGE_FROM = ['proposed', 'triaged', 'future', 'todo'];
 export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool, model, effort, matter, after } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
+  checkUnclaimed(item);
   if (item.archived || !TRIAGE_FROM.includes(item.status)) throw new Error(`Item #${item.id} is ${item.archived ? 'archived' : item.status}: only proposed, future or to-do items are triaged.`);
   if (recommend == null || recommend === '') throw new Error(`Recommend something: --recommend ${RECOMMENDATIONS.join('|')}.`);
   applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined, matter: matter ?? undefined, after: after ?? undefined }, null, board.items);
@@ -716,6 +748,7 @@ export function triageItem(id, { priority, agent, recommend, note, risk, order, 
 export async function decideItem(id, decision, { reason, by = 'owner', tool, model, effort, via = 'app', news = null, undoable = true, grace = 0, autopilotConfig } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
+  checkUnclaimed(item);
   if (item.archived) throw new Error(`Item #${item.id} is archived: restore it first.`);
   const stamp = now();
   const before = Object.fromEntries(UNDONE_FIELDS.map(k => [k, item[k] ?? null]));
@@ -761,6 +794,7 @@ const UNDONE_FIELDS = ['status', 'rank', 'approved_at', 'discarded_at', 'discard
 export function itemUndoBlock(entry) {
   const item = readBoard().items.find(i => i.id === Number(entry.undo?.item));
   if (!item) return 'gone';
+  if (item.claim) return 'changed';
   if (entry.to === 'approved') {
     if (item.status === 'approved' && !item.run) return null;
     const run = item.run && readRun(item.run);
@@ -894,6 +928,7 @@ async function startNext(scope) {
   const { createRun } = await import('./runs.mjs'); // here, not at the top: runs.mjs is heavy and the board is read alone too
   const started = [];
   for (const item of next.values()) {
+    if (planItem(item.id).claim) continue;
     try {
       if (item.decided_by === 'autopilot') {
         // The dynamic imports above can yield. Recheck the actual item and the
@@ -999,7 +1034,7 @@ async function planChange(body, by) {
 // ---------- For the manager ----------
 
 // An item in the situation: its reference ("AP-682"), its project, its matter and its title.
-const shortOf = codes => i => `${taskRef(i, codes)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${clip(i.title, 90)}`;
+const shortOf = codes => i => `${taskRef(i, codes)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${clip(i.title, 90)}${i.claim ? ` (reserved by ${i.claim.session}, ${i.claim.stage})` : ''}`;
 const PROPOSAL_STAGES = ['proposed', 'triaged', 'approved'];
 
 /**
