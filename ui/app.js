@@ -4403,6 +4403,7 @@ function drawBridge() {
   else if (online && update.waiting && update.blocked === 'changes') updateLine = t('Update waiting: files were changed by hand here');
   else if (online && update.waiting && update.blocked === 'checks') updateLine = t('Update not installed: the new version failed its checks');
   else if (online && update.waiting && update.blocked === 'merge') updateLine = t("Update waiting: this installation's branch has commits of its own");
+  else if (online && update.waiting && update.browserWait) updateLine = t('Automatic update waiting for you in the browser until {time} at the latest.', { time: clockTime(update.browserWait.until) });
   else if (online && update.waiting && update.mode === 'wait') updateLine = t('Update approved: it installs when the crew is free');
   else if (online && update.waiting) updateLine = t('Update approved: it installs on the next check, pausing the work going on');
   // An update going on: what it is doing now. Waiting for the manager, the owner may interrupt its answer.
@@ -10819,6 +10820,7 @@ $('#bridge').addEventListener('click', async event => {
     const runs = going().length;
     const text = [
       runs ? t('{count:The run going on pauses|The {count} runs going on pause} at a safe point: each agent finishes the action under way, and its step resumes the same session after the update, told that Chiefmate was updated.', { count: runs }) : t('No run is going on.'),
+      state.update?.browserWait ? t('Updating now can close the browser and interrupt your sign-in.') : '',
       state.manager.responding ? t('The manager is answering: the update waits for the answer to end (you can interrupt it here meanwhile).') : '',
       t('Then Chiefmate installs the new version, checks it and restarts. The paused runs and the messages in the queue resume by themselves. If the checks fail, Chiefmate stays on the current version and resumes the same way.'),
     ].filter(Boolean).join(' ');

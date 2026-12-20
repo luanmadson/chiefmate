@@ -1880,7 +1880,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
-    step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null, talkTurn: false, talkEnded: null, halting: false, waiting: false, waitingSince: null, wake: null,
+    step: index + 1, agent: step.agent, browser, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null, talkTurn: false, talkEnded: null, halting: false, waiting: false, waitingSince: null, wake: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
   });
   if (brought?.status === 'carried') {
@@ -1983,6 +1983,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     isHeld: () => Date.now() < l.heldUntil || !!l.waiting,
     log: path.join(runDir(run.id), `${name}.jsonl`),
     onEvent: event => {
+      browser.observe(event);
       takeBrowser(event, { project: run.project, owner: `run:${run.id}` });
       if (event.type === 'action') {
         seq++;

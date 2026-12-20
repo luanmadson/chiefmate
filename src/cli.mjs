@@ -1893,6 +1893,7 @@ function updateLine(u) {
     if (u.blocked === 'changes') return "It can't be installed: Chiefmate's files were changed by hand in this installation.";
     if (u.blocked === 'merge') return "It can't be installed: this installation's branch has commits of its own.";
     if (u.blocked === 'checks') return 'It failed its checks, so Chiefmate stayed on the current version.';
+    if (u.browserWait) return `Automatic update waiting for your browser interaction to finish, until ${formatDateTime(u.browserWait.until)} at the latest.`;
     return u.mode === 'wait' ? 'It installs once the crew, the manager and the live sessions are free ("auto_update_mode": "wait").' : 'It installs on the next check.';
   }
   const paused = [
@@ -2136,7 +2137,7 @@ async function main() {
       if (!process.env.CHIEFMATE_SMOKE) {
         const { startQueue } = await import('./queue.mjs');
         const { startSchedule } = await import('./schedule.mjs');
-        const { startUpdates } = await import('./update.mjs');
+        const { browserLogin, startUpdates } = await import('./update.mjs');
         const { doingNow, live, pauseAll } = await import('./runs.mjs');
         const { nudgeQueue, resume } = await import('./queue.mjs');
         const { pauseSessionTurns, reopenWindows, resumeSessions, sessionTurnsGoingOn, startSessions } = await import('./sessions.mjs');
@@ -2217,6 +2218,7 @@ async function main() {
         startSessions();
         startUpdates({
           ...pausing,
+          browserBusy: () => [...live.values()].some(l => browserLogin(l)),
           isBusy: () => live.size > 0 || managerBusy() || sessionTurnsGoingOn() || movingFiles(),
           pauseRuns: () => pauseAll('update'),
           beforeRestart: close,
@@ -3145,6 +3147,7 @@ async function main() {
         if (!going.length) console.log('No run is going on.');
         else console.log(['These runs would pause at a safe point and resume after the restart:', ...going.map(r => `  ${r.title} [${r.id}], step ${r.step ?? '-'}: ${r.agent ?? 'preparing'}`)].join('\n'));
         if (s.manager.responding) console.log(`The manager is answering: the update waits for the answer to end${has('--interrupt-manager') ? ' (with --interrupt-manager, it is interrupted)' : ' (add --interrupt-manager to interrupt it)'}.`);
+        if (s.update.browserWait) console.log('Updating now can close the browser while you sign in.');
         console.log('Nothing was done. Add --yes to update now.');
         return;
       }

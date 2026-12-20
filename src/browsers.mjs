@@ -186,14 +186,22 @@ export function stepBrowser() {
   const key = randomUUID();
   const keep = path.join(BROWSERS, 'step-' + key + '.json');
   const records = new Set();
+  // Only the tool name matters here. Neither the page nor its contents
+  // are needed to know when a step is sharing a browser with the owner.
+  let active = false;
   return {
     key,
+    get active() { return active; },
+    observe(event) {
+      if (usesBrowser(event)) active = !event.tool.endsWith('__browser_close');
+    },
     attach(record) {
       if (!records.size) writeJson(keep, { stepOwner: process.pid });
       records.add(record);
       return keep;
     },
     async close() {
+      active = false;
       if (!records.size) return;
       // The marker also covers a bridge that has not disconnected yet. Its
       // host sees the missing marker on its next tick.

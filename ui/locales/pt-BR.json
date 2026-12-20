@@ -432,6 +432,8 @@
   "Updates stopped: Chiefmate is on the branch {branch}, which is not on GitHub": "Atualizações paradas: o Chiefmate está no branch {branch}, que não existe no GitHub",
   "Updates stopped: Chiefmate is on the branch {branch}, not on {main}": "Atualizações paradas: o Chiefmate está no branch {branch}, não na {main}",
   "Update not installed: the new version failed its checks": "Atualização não instalada: a versão nova não passou nas verificações",
+  "Automatic update waiting for you in the browser until {time} at the latest.": "Atualização adiada para não interromper seu acesso no navegador. A espera vai até, no máximo, {time}.",
+  "Updating now can close the browser and interrupt your sign-in.": "Atualizar agora pode fechar o navegador e interromper seu login.",
   "Update approved: it installs when the crew is free": "Atualização aprovada: instala quando a equipe estiver livre",
   "{count} {count:answer|answers} · {steps} {steps:review|reviews}": "{count} {count:resposta|respostas} · {steps} {steps:revisão|revisões}",
   "{count} {count:step|steps} · {minutes} min": "{count} {count:etapa|etapas} · {minutes} min",

@@ -21,9 +21,10 @@ import { run } from './workspace.mjs';
  * ("changes", "merge", "checks" or "timeout"); installing: the update going on now ({ since, by: "owner" or "auto",
  * stage: "pausing", "manager" or "installing", paused: the runs paused for it, sessions: the live sessions paused for
  * it, waitingFor: the runs it still waits for, while pausing ({ run, title, project, doing }), interruptManager }),
- * else null. offMain: the installation out of the main branch (see offMain), else null.
+ * else null. browserWait: a pending automatic update's grace period BEFORE pausing anything.
+ * offMain: the installation out of the main branch (see offMain), else null.
  */
-export const updateInfo = { checked: null, waiting: 0, blocked: null, mode: 'pause', installing: null, offMain: null };
+export const updateInfo = { checked: null, waiting: 0, blocked: null, mode: 'pause', installing: null, browserWait: null, offMain: null };
 
 /** "auto_update_mode": "pause" (the default) or "wait". */
 export const updateMode = (config = loadConfig()) => (config.auto_update_mode === 'wait' ? 'wait' : 'pause');
@@ -130,14 +131,45 @@ async function installable({ branch, behind }) {
   return true;
 }
 
+const LOGIN_GRACE_MS = 15 * 60_000;
+
+/** A live step using its browser with the owner. An old request may have
+ * just been answered after its wait timed out. Use the owner's answer
+ * time in that case, never the agent's activity or a check's completion. */
+export function browserLogin(l, at = Date.now()) {
+  if (!l.step || !l.browser?.active || l.cancelRequest || l.pauseRequest) return false;
+  const recent = value => {
+    const time = Date.parse(value ?? '');
+    return time <= at && at - time < LOGIN_GRACE_MS && time >= (Date.parse(l.started ?? '') || 0);
+  };
+  const asked = (l.memory?.requests ?? []).some(r => {
+    if (r.step !== l.step) return false;
+    if (r.status === 'done') return (r.by === 'owner' || !!r.ownerSaid) && recent(r.done);
+    return r.status === 'open' && !r.deferred && !r.waitEnded && (r.wait || !!r.opened) && (recent(r.at) || l.heldUntil > at);
+  });
+  return asked || (l.memory?.talk ?? []).some(m => m.step === l.step && m.who === 'owner' && recent(m.at));
+}
+
 /** Looks for an approved update and, when there is one, installs it as "auto_update_mode" says. */
 async function check() {
   // No update comes in while Chiefmate stops for the owner (it goes in at the next start).
   if (!hooks || updateInfo.installing || stopping()) return;
   const found = await look();
   updateInfo.mode = updateMode();
-  if (!found?.behind || found.target === failedTarget || !(await installable(found))) return;
-  if (updateInfo.mode === 'wait' && hooks.isBusy()) return;
+  if (!found?.behind || found.target === failedTarget || !(await installable(found))) {
+    updateInfo.browserWait = null;
+    return;
+  }
+  if (updateInfo.installing || stopping()) return;
+  if (updateInfo.mode === 'wait') {
+    updateInfo.browserWait = null;
+    if (hooks.isBusy()) return;
+  } else if (hooks.browserBusy?.()) {
+    // Never reset this deadline for another check, interaction or newer
+    // approved version. The manager and the other runs stay free meanwhile.
+    updateInfo.browserWait ??= { until: new Date(Date.now() + LOGIN_GRACE_MS).toISOString() };
+    if (Date.now() < Date.parse(updateInfo.browserWait.until)) return;
+  }
   begin('auto', false, found);
 }
 
@@ -148,6 +180,13 @@ function checkOnce() {
 }
 
 function begin(by, interruptManager, found) {
+  // A manual update and the browser recheck can finish their Git reads
+  // together. Only one may ask the crew to pause.
+  if (updateInfo.installing) {
+    if (interruptManager) updateInfo.installing.interruptManager = true;
+    return;
+  }
+  updateInfo.browserWait = null;
   updateInfo.installing = { since: now(), by, stage: 'pausing', paused: [], sessions: [], waitingFor: [], interruptManager, target: found.target };
   install(updateInfo.installing, hooks).catch(error => {
     console.error('Update:', error);
@@ -307,7 +346,8 @@ export async function checkNow() {
  * mode waits for none), crewBusy() (runs going on), crewWaiting() (those runs, for the app: { run, title, project,
  * doing }), pauseRuns() (asks every run going on to pause; returns the ids it asked), sessionsBusy() and
  * pauseSessions() (the same for the turns of the live sessions in the app), managerAnswering(), interruptManager(),
- * resume() (the queue, the manager's messages and the sessions go on) and beforeRestart().
+ * browserBusy() (a crew browser with recent owner interaction), resume() (the queue, the manager's messages
+ * and the sessions go on) and beforeRestart().
  */
 export function startUpdates(options) {
   hooks = { ...options, apply };
@@ -315,4 +355,10 @@ export function startUpdates(options) {
   const tick = () => checkOnce().catch(error => console.error('Update:', error));
   setTimeout(tick, 60_000);
   setInterval(tick, 10 * 60_000);
+  // During a login only inspect local state. Recheck Git and the working
+  // tree before installing, including when the owner finished early.
+  setInterval(() => {
+    const wait = updateInfo.browserWait;
+    if (wait && (Date.now() >= Date.parse(wait.until) || !hooks.browserBusy?.())) tick();
+  }, 15_000).unref?.();
 }
