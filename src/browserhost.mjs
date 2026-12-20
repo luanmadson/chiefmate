@@ -1,7 +1,8 @@
 // The browser of a live session in the app, kept open between its turns. Each turn is a process of Claude Code that
 // ends (or is stopped for a message sent meanwhile, an update, the owner's Interrupt) with every process it started, and
 // Playwright's MCP server closes its browser with it. So Playwright's server runs in a process of its own, outside that
-// tree ("host"), and what Claude Code starts is only a bridge to it:
+// tree ("host"), and what Claude Code starts is only a bridge to it. Codex ends every process its tools started with its
+// turn, this host among them: a Codex session's agent waits for a sign-in in the same turn (browserSystem, src/sessions.mjs).
 //   node browserhost.mjs bridge <record> <session file> <profile> -- <Playwright's command> [arguments]
 // The bridge starts the host when there is none, and passes the messages (MCP's JSON lines) both ways over a local pipe,
 // whose name and key are in the record (data/browsers/<project>/host-<owner>-<server>.json, out of the crew's reach).
