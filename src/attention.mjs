@@ -219,7 +219,8 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   // Important: the reading of the account's usage page needs you to sign in (one card, with the button that opens the
   // window), or fails otherwise (the usage shown may be stale). One id per cause: seen, it stays seen while the cause
   // lasts, and comes back once a day ("remind"); a failure while Claude Code still reports the account's usage (within
-  // USAGE_FRESH) says so and, once seen, stays seen: Usage keeps its line.
+  // USAGE_FRESH) says so and, once seen, stays seen: Usage keeps its line. So does claude.ai's security check ("blocked"):
+  // no passing failure, told once.
   // With several Claude accounts (src/accounts.mjs), each one's reading, on a profile of its own, named.
   for (const account of many ? readerAccounts(config) : [null]) {
     const reader = readerStatus(account ?? undefined);
@@ -235,7 +236,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       const reported = (account ? readUsage(account) : usage)?.updated;
       const fresh = !!reported && ago(reported, USAGE_FRESH);
       const text = t('Reading claude.ai: {problem}', { problem: reader.error }) + (fresh ? ` ${t('The usage shown still comes from Claude Code, reported {when}.', { when: formatDateTime(reported) })}` : '');
-      add({ id: `reader:${reader.cause ?? 'other'}${tag}`, level: 'important', kind: 'reader', title: `${t('Usage reading failed')}${named}`, text, view: 'usage', at: reader.failing_since ?? reader.attempted ?? null, ...(fresh ? {} : { remind: DAY }) });
+      add({ id: `reader:${reader.cause ?? 'other'}${tag}`, level: 'important', kind: 'reader', title: `${t('Usage reading failed')}${named}`, text, view: 'usage', at: reader.failing_since ?? reader.attempted ?? null, ...(fresh || reader.cause === 'blocked' ? {} : { remind: DAY }) });
     }
   }
   // The board's items waiting for the owner. Important: a delivery to approve (a pull request, or a branch with its card)

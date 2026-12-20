@@ -2318,7 +2318,6 @@ async function main() {
     case 'status': {
       const s = await api('/api/state');
       const account = s.usage.account;
-      const percent = v => `${Math.round((v ?? 0) * 100)}%`;
       const going = s.running ?? (s.current ? [s.current] : []);
       if (s.power && s.power.mode !== 'on') console.log(`Power: ${powerLine(s.power)}`);
       if (s.steer) console.log(`Focus: ${s.steer.line}`);
@@ -2327,7 +2326,17 @@ async function main() {
       for (const x of s.sessions?.open ?? []) console.log(`Session: ${x.name} [${x.id}] (${x.tool}${x.project ? `, ${x.project}` : ''}), ${x.alive ? 'open' : x.status} since ${formatDateTime(x.started)}`);
       console.log(`Queue: ${s.queue.map(r => `${r.title} [${r.id}]`).join('; ') || 'empty'}`);
       for (const line of frontLines(s.fronts)) console.log(line);
-      console.log(`Account: 5-hour window ${percent(account.five_hour?.used)}, plan week ${percent(account.seven_day?.used)}`);
+      // each account by name, with when it was measured: a window renewed with no reading since says so (windowText)
+      const { windowText } = await import('./manager.mjs');
+      const measured = u => `measured ${u?.updated ? formatDateTime(u.updated) : 'never'}`;
+      for (const a of s.accounts?.length ? s.accounts : [{ name: 'Claude', usage: account }]) {
+        console.log(`Account ${a.name}${a.default ? ' (default)' : ''}: ${a.credit ? 'API account' : `${windowText(a.usage?.five_hour, '5-hour window')}, ${windowText(a.usage?.seven_day, 'plan week')}; ${measured(a.usage)}`}`);
+      }
+      if (s.codex) {
+        const u = s.codex.usage;
+        // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
+        console.log(`Account ${s.codex.name} (Codex): ${u.five_hour || !u.seven_day ? `${windowText(u.five_hour, '5-hour window')}, ` : ''}${windowText(u.seven_day, 'plan week')}; ${measured(u)}`);
+      }
       console.log(`Claude Code: ${s.ai.claude.found ? s.ai.claude.version : 'not found'}`);
       console.log(`Chiefmate ${s.version}${s.update.waiting ? `, update waiting (${s.update.waiting} change(s))` : ''}`);
       for (const m of s.missions) console.log(`Mission ${m.id} (${m.project}): ${m.schedule}${m.standing && m.standing !== 'active' ? ` (${m.standing})` : ''}${m.next ? `, next ${formatDateTime(m.next)}` : ''}`);
@@ -3274,8 +3283,11 @@ async function main() {
         return;
       }
       const { accountLabel, listAccounts, projectAccount } = await import('./accounts.mjs');
-      const { readUsage } = await import('./store.mjs');
+      const { readUsage, shownUsage } = await import('./store.mjs');
       const { sessionNow } = await import('./spending.mjs');
+      // a window renewed with no reading since says so, never its old share (shownUsage, windowText)
+      const { windowText } = await import('./manager.mjs');
+      const measured = u => `measured ${u.updated ? formatDateTime(u.updated) : 'never'}`;
       const { identityText, identityView } = await import('./identity.mjs');
       const config = loadConfig();
       const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
@@ -3284,7 +3296,7 @@ async function main() {
       const { creditText } = await import('./credit.mjs');
       const { latestSwitches, switchText } = await import('./switch.mjs');
       for (const a of listAccounts(config)) {
-        const u = readUsage(a);
+        const u = shownUsage(readUsage(a));
         const s = sessionNow(config, undefined, Date.now(), a);
         const v = identityView(a);
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === a.id);
@@ -3294,7 +3306,7 @@ async function main() {
         if (v.assist) console.log(`  ${assistLine(v.assist)}`);
         if (v.confirmed) console.log(`  last confirmed ${formatDateTime(v.confirmed.at)} by ${v.confirmed.by}: ${identityText(v.confirmed.now)}`);
         if (a.api) console.log(`  API account (only its projects' steps): ${creditText(a)}; ${s.parallel} run(s) at a time`);
-        else console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}`);
+        else console.log(`  ${windowText(u.five_hour, '5-hour window')}; ${windowText(u.seven_day, 'plan week')}; ${measured(u)}`);
         if (!a.api) console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }
@@ -3302,15 +3314,18 @@ async function main() {
       const codex = codexAccount(config);
       if (codex) {
         const { refreshCodexUsage } = await import('./codexaccount.mjs');
-        const { signedIn } = await import('./tools.mjs');
-        const u = refreshCodexUsage(codex);
+        const { codexSignIn } = await import('./tools.mjs');
+        // read even where Chiefmate's data can't be written (the manager's restricted environment): "unsaved" says so
+        const u = shownUsage(refreshCodexUsage(codex));
         const s = sessionNow(config, undefined, Date.now(), codex);
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === codex.id);
         console.log(`${accountLabel(codex)}: the Codex account (the crew's and team leads' steps of its projects, and the crew's chosen for Codex in others), ${codex.configDir ? `its own folder, ${codex.configDir}` : "Codex's own folder (~/.codex)"}${codex.codex.standby ? `; ON STANDBY until ${config.owner || 'the owner'} turns it on (a project goes there only for a test: account-use ${codex.id} --project <id> --test)` : ''}`);
-        console.log(`  signed in: ${(await signedIn('codex')) ? 'yes' : 'NO: sign it in with "codex login"'}${u.plan ? `; plan ${u.plan}` : ''}`);
+        const signed = { yes: 'yes', no: 'NO: sign it in with "codex login"', unknown: "can't be checked from here (Codex could not be asked: a restricted environment?)" }[await codexSignIn()];
+        console.log(`  signed in: ${signed}${u.plan ? `; plan ${u.plan}` : ''}`);
         // a plan with only a week (ChatGPT Pro) has no 5-hour window to show
-        const five = u.five_hour || !u.seven_day ? `5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; ` : '';
-        console.log(`  ${five}plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}; measured ${u.updated ? formatDateTime(u.updated) : 'never'}`);
+        const five = u.five_hour || !u.seven_day ? `${windowText(u.five_hour, '5-hour window')}; ` : '';
+        const unsaved = u.unsaved ? ` (read now, not kept: this environment can't write Chiefmate's data, ${u.unsaved}; the one kept is from ${u.kept ? formatDateTime(u.kept) : 'never'}, and Chiefmate keeps the new one when it reads again)` : '';
+        console.log(`  ${five}${windowText(u.seven_day, 'plan week')}; ${measured(u)}${unsaved}`);
         console.log(`  ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}; model ${codex.codex.model ?? "Codex's default"}, effort ${codex.codex.effort ?? "the member's"}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }
