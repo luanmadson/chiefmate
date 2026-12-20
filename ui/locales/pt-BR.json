@@ -879,6 +879,7 @@
   "{agent} stopped on an error of the AI service: the run stopped there and delivered nothing; resume it once the connection is back. {error}": "{agent} parou num erro do serviço de IA: a execução parou ali e não entregou nada; retome-a quando a conexão voltar. {error}",
   "The AI service could not be reached: the run waits for the connection and goes on from where it stopped by itself (try {tries}, next at {when}).": "O serviço de IA não respondeu: a execução espera a conexão e continua sozinha de onde parou (tentativa {tries}, a próxima às {when}).",
   "{title}: no connection to the AI service": "{title}: sem conexão com o serviço de IA",
+  "The step by {agent} failed. Nothing was delivered. Resume the run to continue from this step. {error}": "A etapa de {agent} falhou. Nada foi entregue. Retome a execução para continuar dessa etapa. {error}",
   "The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. {error}": "A revisão final do gerente falhou: nada foi entregue sem o veredito dela; retome a execução para revisar de novo. {error}",
   "The team lead changed files, which it may not do: the changes were dropped": "O chefe de equipe mexeu em arquivos, o que ele não pode fazer: as mudanças foram descartadas",
   "planning": "planejamento",

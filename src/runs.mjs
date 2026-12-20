@@ -1092,16 +1092,19 @@ export const connection = {
 const networkNote = wait => t('The AI service could not be reached: the run waits for the connection and goes on from where it stopped by itself (try {tries}, next at {when}).', { tries: wait.tries, when: formatDateTime(wait.until) });
 
 /**
- * Why the run stops after a step, with nothing delivered, or null: a step ended by an error of the API (the following
- * ones would fail as well, and its partial work would go out as done), or the manager's final review that failed (the
- * work would go out without its verdict). The owner's retry (resume in src/queue.mjs) goes on from that step.
+ * An unfinished assignment cannot be replaced by a favorable review. Only
+ * the lead's read-only opinion can fall back to the manager's own review.
+ * Transient service errors and usage waits are already pending at this point.
  */
-export function stopAfterStep(step, { name = step.agent, finalReview = false } = {}) {
+export function stopAfterStep(step, { name = step.agent, finalReview = false, replacement = null } = {}) {
   if (step.status !== 'failed') return null;
   const error = clip(step.error || t('no reason given'), 300);
   if (step.apiError) return t('{agent} stopped on an error of the AI service: the run stopped there and delivered nothing; resume it once the connection is back. {error}', { agent: name, error });
   if (finalReview) return t("The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. {error}", { error });
-  return null;
+  if (step.agent === LEAD && step.role === 'plan') return t("The team lead's planning failed: {error}", { error });
+  if (step.agent === LEAD && step.role === 'review' && replacement?.agent === 'manager' &&
+      !replacement.delegated && ['pending', 'running', 'done'].includes(replacement.status)) return null;
+  return t('The step by {agent} failed. Nothing was delivered. Resume the run to continue from this step. {error}', { agent: name, error });
 }
 
 /** If the account the step ran on ran out in the middle of it, when it resets: the step goes on in its session then (src/resume.mjs). */
@@ -1871,6 +1874,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   delete step.shelfDropped;
   // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
   Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: tool === 'claude' ? toolEffort(tool, agent.effort) : effort, levels: levels.model || levels.effort ? 'task' : 'member', promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : account.codex ? { account: account.id } : {}) });
+  // A sign-in or guard failure below must not inherit an earlier service
+  // error and get requeued as though the network were still down.
+  delete step.apiError;
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
@@ -2835,8 +2841,20 @@ export async function execute(run, { front = false } = {}) {
     let checked = null; // the checks that let a delegated review skip the manager's: nothing changed after them
     for (;;) {
       const order = [...run.steps.map(step => ({ step, finalReview: false })), ...(run.review ? [{ step: run.review, finalReview: true }] : [])];
+      if (l.cancelRequest) break;
+      // Check before choosing more work AND before leaving for delivery.
+      // A restart or targeted retry may have kept an earlier failed step,
+      // even alongside an old approval or with no pending steps at all.
+      for (const { step, finalReview } of order) {
+        if (step.status !== 'failed') continue;
+        const stop = stopAfterStep(step, {
+          name: t(agents[step.agent]?.name ?? step.agent), finalReview,
+          replacement: step === run.steps.at(-1) ? run.review : null,
+        });
+        if (stop) throw new Error(stop);
+      }
       const index = order.findIndex(x => x.step.status === 'pending' || x.step.status === 'running');
-      if (index < 0 || l.cancelRequest) break;
+      if (index < 0) break;
       if (l.pauseRequest) return await pauseForUpdate();
       const { step, finalReview } = order[index];
       // The team lead approved the run in its final review (delegated review, src/leads.mjs): the manager's review is
@@ -2943,22 +2961,11 @@ export async function execute(run, { front = false } = {}) {
       }
       // a step that reached the service: a later cut starts a wait of its own, its day counted afresh
       if (!step.apiError) networkBefore = null;
-      // A step that the API cut for a day (or with an error that waiting does not fix), or a failed final review, stops
-      // the run: nothing is delivered as done (the steps after it keep their place).
-      const stop = !l.cancelRequest && stopAfterStep(step, { name: t(agents[step.agent]?.name ?? step.agent), finalReview });
-      if (stop) throw new Error(stop);
-      if (!l.cancelRequest && step.status === 'failed' && config.missions?.[run.mission]?.steps?.[index]?.codex_reader) {
-        throw new Error(step.error || t('The mission did not confirm all required reader operations. Check the results and resume.'));
-      }
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     // The steps are over: the files they left in .tmp/ are kept in the run's own folder first.
     if (keepFinalFiles(run, log)) saveRun(run);
     keptFiles = true;
-    const planning = run.steps.find(s => s.agent === LEAD && s.role === 'plan');
-    if (planning?.status === 'failed' && !l.cancelRequest) {
-      throw new Error(t("The team lead's planning failed: {error}", { error: clip(planning.error || t('no reason given'), 300) }));
-    }
 
     if (l.cancelRequest) {
       Object.assign(run, { status: 'canceled', ended: now(), note: l.cancelRequest });

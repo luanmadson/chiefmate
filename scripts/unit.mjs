@@ -9517,7 +9517,7 @@ test('parallel fronts in the app: the tag with who marked it, the waits, the men
   assert.equal(frontsKey([plain], null), frontsKey([plain], null));
 });
 
-test("a step ended by an error of the API stops the run: never delivered as done; the usage limit and the agent's own errors don't", () => {
+test("a failed assignment or final review stops delivery, while a pending step waits", () => {
   // Claude Code's result with no connection (its own words, from a real call to a host that does not resolve)
   const offline = { type: 'result', subtype: 'success', is_error: true, api_error: 'connection_failed', result: "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)" };
   assert.equal(apiErrorKind(offline), 'connection_failed');
@@ -9535,11 +9535,11 @@ test("a step ended by an error of the API stops the run: never delivered as done
   assert.equal(stepApiError({ ok: false, interrupted: true, apiError: 'connection_failed' }), null);
   assert.equal(stepApiError({ ok: true, apiError: 'connection_failed' }), null);
 
-  // the run stops after a failed step only when the API ended it
+  // API failures keep the advice on reconnecting.
   const failed = { agent: 'generalist', status: 'failed', apiError: 'connection_failed', error: "Ended with an error (success). API Error: Can't reach the API server (ENOTFOUND)" };
   const stop = stopAfterStep(failed, { name: 'Ana' });
   assert.equal(stop, "Ana stopped on an error of the AI service: the run stopped there and delivered nothing; resume it once the connection is back. Ended with an error (success). API Error: Can't reach the API server (ENOTFOUND)");
-  assert.equal(stopAfterStep({ ...failed, apiError: undefined }), null, 'a crew step that failed for another reason still goes to the review');
+  assert.match(stopAfterStep({ ...failed, apiError: undefined }), /Nothing was delivered/);
   assert.equal(stopAfterStep({ ...failed, status: 'done' }), null);
   assert.equal(stopAfterStep({ ...failed, status: 'pending' }), null, 'a step paused by the usage limit');
   assert.ok(stopAfterStep({ ...failed, error: 'x'.repeat(2000) }).length < 500, 'the error is clipped');
@@ -9547,7 +9547,7 @@ test("a step ended by an error of the API stops the run: never delivered as done
   const review = { agent: 'manager', status: 'failed', error: 'went over the time limit (60 min)' };
   assert.equal(stopAfterStep(review, { finalReview: true }), "The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. went over the time limit (60 min)");
   assert.equal(stopAfterStep({ ...review, status: 'done' }, { finalReview: true }), null);
-  assert.equal(stopAfterStep(review), null, "a crew member's step that failed is not the final review");
+  assert.match(stopAfterStep(review), /Nothing was delivered/, 'the manager as an ordinary crew member');
 });
 
 test("the owner at work live on a project hears of its events at once, and the manager's answer reaches that session", async () => {
