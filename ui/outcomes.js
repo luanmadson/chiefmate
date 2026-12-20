@@ -59,6 +59,10 @@ export function cardOutcomes(c, t) {
       line: c.url ? t('Closes it on GitHub without merging; it can be reopened there.') : t('Leaves the branch in your clone, not merged.'),
     });
   } else if (c.kind === 'merge') {
+    if (c.localReview && !['running', 'unavailable'].includes(c.localReview)) {
+      add({ action: 'check-review', label: c.localReview === 'recorded' ? t('Check review') : t('Request final review'),
+        line: t('Checks the version before showing or requesting an independent opinion. No approval or merge.') });
+    }
     if (c.hold?.retry) add({ action: 'retry', label: t('Try again'), line: t('Tries the merge again now: once its cause is fixed.') });
     else if (c.approve) {
       // Failed checks never make Approve the main button: with no recommendation, none is filled.
