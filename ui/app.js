@@ -4314,11 +4314,13 @@ function drawChatQueue() {
     toast(t('The message you were editing is no longer in the queue: it was delivered or removed.'));
   }
   $('#chat-queue').hidden = !list.length;
-  // After an answer cut off by the usage limit, the queue (the news included) waits for the renewal. The time comes
+  // Before a turn or after an answer cut off by the limit, the queue waits for usage. The time comes
   // first: on a phone the head is one line, and its end may not fit.
   const cutUntil = g.cut?.until;
   const today = cutUntil && new Date(cutUntil).toDateString() === new Date().toDateString();
-  const waiting = cutUntil && (today
+  const waiting = g.cut?.before ? t('Usage resets {time}. The manager will answer automatically when available.', {
+    time: new Date(cutUntil).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }),
+  }) : cutUntil && (today
     ? t('They go at {time}, when the usage renews, after the answer that was cut off.', { time: clockTime(cutUntil) })
     : t('They go on {time}, when the usage renews, after the answer that was cut off.', { time: `${new Date(cutUntil).toLocaleDateString(locale(), { weekday: 'short' }).replace(/\.$/, '')} ${clockTime(cutUntil)}` }));
   // Yours reach the answer going on at its next safe point; the news and the agents' messages wait for its end.
@@ -4350,7 +4352,7 @@ function drawChatQueue() {
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
       ${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
-  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phoneQuery.matches]), list.length ? head + items.join('') : '');
+  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, g.cut?.before, interruptSendsNow(), language(), phoneQuery.matches]), list.length ? head + items.join('') : '');
 }
 
 function drawSuggestions() {
@@ -10614,6 +10616,7 @@ async function sendMessage(text) {
 function toastSent(sent, interrupt = true) {
   if (sent.midAnswer) return toast(t('It reaches the manager at its next safe point, in this answer.'));
   if (!sent.queued) return;
+  if (sent.waitingForUsage || state?.manager?.cut?.before) return toast(t('Queued. The manager will answer automatically when usage is available.'));
   toast(state?.manager?.cut ? t('In the queue: the usage limit ran out, so it goes at the renewal, after the answer that was cut off.')
     : interrupt && interruptSendsNow() ? t('In the queue: it goes when the manager finishes this answer, or at once if you click Interrupt.') : t('In the queue: it goes when the manager finishes this answer.'));
 }

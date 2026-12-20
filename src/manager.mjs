@@ -1,6 +1,6 @@
 // The manager keeps a conversation on Claude Code or Codex and hands it over by summary between tools.
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ import { refreshCodexUsage } from './codexaccount.mjs';
 import { prepareCodexManager, runCodexManager } from './managercodex.mjs';
 import { codexHome } from './tools.mjs';
 import { deleteImages, imageFiles, takeImages, withImages } from './attachments.mjs';
-import { compactTokens, limitWarning, loginLine, runClaude } from './claude.mjs';
+import { claudeInfo, compactTokens, executable, limitWarning, loginLine, logins, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
 import { creditText } from './credit.mjs';
@@ -554,6 +554,7 @@ export function sendToManager(text, { sender = null, images = null, replyTo = nu
   }
   savePending(list);
   deliverPending(sender ? {} : { owner: true });
+  if (waitingToStart) return { ...item, queued: true, position: list.length, waitingForUsage: true };
   const midAnswer = !sender && reachesNow() && pauseAnswer();
   return { ...item, position: queued ? list.length : 0, ...(midAnswer ? { midAnswer: true } : {}) };
 }
@@ -591,7 +592,7 @@ export function deliverNews(events) {
   const item = joinNews(list, events);
   savePending(list);
   deliverPending();
-  return item;
+  return waitingToStart ? { ...item, queued: true } : item;
 }
 
 // Joins events to the news item of the queue (one at most), or adds one. Returns the item.
@@ -627,6 +628,13 @@ export function removePending(id) {
   if (!item) return null;
   const rest = list.filter(m => m.id !== id);
   savePending(rest);
+  if (waitingToStart?.before) {
+    if (rest.length) waitingToStart.items = rest.length;
+    else {
+      waitingToStart = null;
+      clearTimeout(wakeTimer);
+    }
+  }
   // Its images never reached anyone: they go at once.
   deleteImages('manager', item.images);
   return rest;
@@ -656,14 +664,30 @@ export function deliverPending({ owner = false, gather } = {}) {
     wakeAt(cut);
     return false;
   }
-  const items = [...(cut?.items ?? []), ...readPending()];
+  const pending = readPending();
+  const items = [...(cut?.items ?? []), ...pending];
+  if (!items.length) {
+    waitingToStart = null;
+    return false;
+  }
+  // Select once, before taking anything off disk or showing a message in
+  // the transcript. A known Codex limit is not an interrupted answer.
+  const chosen = nextAnswer();
+  if (chosen?.account.codex && !chosen.spare && chosen.out?.why === 'limit') {
+    const { until, window } = chosen.out;
+    waitingToStart = { before: !cut, at: cut?.at ?? pending[0].at, until, window, items: items.length };
+    if (pending.some(m => !m.queued)) savePending(pending.map(m => ({ ...m, queued: true })));
+    wakeAt(waitingToStart);
+    return false;
+  }
+  waitingToStart = null;
+  clearTimeout(wakeTimer);
   if (cut) {
     delete state.manager.cut;
     saveState(state);
   }
-  if (!items.length) return false;
   savePending([]);
-  answer(items, cut, { gather }).catch(error => {
+  answer(items, cut, { gather, chosen }).catch(error => {
     // answer() handles its own failures: this is the last resort, and it never throws
     try {
       console.error('Manager:', error.stack ?? error.message);
@@ -856,7 +880,26 @@ function giveBack(items, cut) {
   return back.length + (cut?.items?.length ?? 0);
 }
 
-// ---------- The plan's usage running out in the middle of an answer ----------
+// ---------- The plan's usage running out before or during an answer ----------
+
+// Only the queue's display and wake time. The messages stay editable in
+// pending.json. Startup calls deliverPending and checks the accounts anew.
+let waitingToStart = null;
+
+// A cross-tool spare needs an actual Claude installation. During a sign-in
+// check wait for its result. A program on PATH is checked by checkClaude.
+function claudeSpareReady(account) {
+  const login = logins[account.id];
+  if (claudeInfo.found === false || login?.signedOut || login?.error || ((login || claudeInfo.checked) && !login?.checked) ||
+      Date.parse(login?.expires ?? '') <= Date.now()) return false;
+  const file = executable();
+  if (!path.isAbsolute(file)) return claudeInfo.found === true;
+  try {
+    return !!statSync(file, { throwIfNoEntry: false })?.isFile();
+  } catch {
+    return false;
+  }
+}
 
 // The conversation goes on this long after the renewal the usage reader gives; until then, it looks again this often
 // for a reading that shows the usage back sooner (a free reset, another session's call that went through).
@@ -873,7 +916,10 @@ const cutUsage = cut => (cut?.account ? refreshCodexUsage(findAccount(loadConfig
  * that one is out (its plan's usage ran out, or no one signed in) and another account of the settings can answer, that
  * one, for that answer only. The conversation goes with it (followConversation in answer()), never in the middle of one.
  */
-export const answerAccount = (config = loadConfig(), options = {}) => accountFor(managerAccount(config), { config, usageOf: refreshCodexUsage, ...options });
+export function answerAccount(config = loadConfig(), options = {}) {
+  const account = managerAccount(config);
+  return accountFor(account, { config, usageOf: refreshCodexUsage, ...(account.codex ? { spareReady: claudeSpareReady } : {}), ...options });
+}
 
 // answerAccount, or null when it can't be read now (the settings being edited)
 function nextAnswer() {
@@ -933,10 +979,11 @@ export function cutDue(cut, usage = cutUsage(cut), at = Date.now(), next = undef
   return !cut.again && Date.parse(usage.updated ?? '') > Date.parse(cut.at) && usage.status !== 'rejected' && !outOfUsage(usage, at);
 }
 
-/** The conversation cut off by the limit, while it waits for the renewal: { at, until, window, items }, else null. */
+/** The manager's usage wait. "before" means no answer has started yet. */
 export function limitWait(state = readState(), usage = undefined, at = Date.now(), next = undefined) {
   const cut = state.manager?.cut;
-  return cut && !cutDue(cut, usage ?? cutUsage(cut), at, next) ? { at: cut.at, until: cut.until, window: cut.window ?? null, items: cut.items?.length ?? 0 } : null;
+  return cut && !cutDue(cut, usage ?? cutUsage(cut), at, next)
+    ? { at: cut.at, until: cut.until, window: cut.window ?? null, items: cut.items?.length ?? 0 } : waitingToStart;
 }
 
 // Looks again at the renewal, or sooner (LIMIT_CHECK_MS). Never keeps Chiefmate running by itself.
@@ -1172,7 +1219,7 @@ const delivered = m => ({ at: m.at, queued: true, delivered: now(), ...(m.edited
  * to finish what it was doing or change course. resuming: the answer cut off by the usage limit this one finishes;
  * its messages are in the conversation already. gather: what puts the situation together (a stand-in in the tests).
  */
-async function answer(items, resuming = null, { gather = situation } = {}) {
+async function answer(items, resuming = null, { gather = situation, chosen } = {}) {
   // Set before anything else, so a message sent meanwhile goes to the queue.
   Object.assign(chat, { responding: true, interrupting: false, partial: '', partialAt: null, actions: [], cancel: null, pause: null, pausing: false, since: now(), quiet: false });
   let state = null;
@@ -1208,7 +1255,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     // another account, or in the folder its account had before a move, is brought into this one's folder first
     // (src/resume.mjs); one found nowhere starts afresh. While its own account is out and another can answer
     // (answerAccount), this answer runs on that one; the owner reads it in one line, once per stretch.
-    const chosen = answerAccount(config);
+    chosen ??= answerAccount(config);
     const account = chosen.account;
     const tool = account.codex ? 'codex' : 'claude';
     const { model, effort } = managerLevels(tool, manager, account, config);
@@ -1550,7 +1597,7 @@ async function renewIfFull() {
   const session = state.manager?.session;
   const config = loadConfig();
   // Not while an answer cut off by the usage limit waits: it goes on first, in this conversation.
-  if (!session || !c?.used || !c.window || c.used / c.window < renewShare(c.window, config) || chat.responding || held() || state.manager?.cut) return;
+  if (!session || !c?.used || !c.window || c.used / c.window < renewShare(c.window, config) || chat.responding || held() || state.manager?.cut || waitingToStart) return;
   const manager = loadAgents(config).manager;
   if (!manager) return;
   Object.assign(chat, { responding: true, renewing: true, interrupting: false, partial: '', actions: [], since: now() });
