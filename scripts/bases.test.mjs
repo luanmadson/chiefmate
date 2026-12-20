@@ -68,9 +68,16 @@ test('on each base, text reads at 8.5:1 or more, and muted text and the states a
     }
     assert.ok(ratio(c['on-accent'], c.accent) >= 4.5, `${b.id}: the main button's text`);
   }
-  // Board's frame is dark: its own tones read on it
-  const frame = { ...colors('lousa'), ...block(':root[data-base="lousa"] :is(.app-header, .nav, .tabbar)') };
+  // Board's frame is dark: its own tones read on it, including the usage links
+  const frame = { ...colors('lousa'), ...block(':root[data-base="lousa"] :is(.app-header, .nav, .tabbar, .statusbar)') };
   for (const fg of ['text', 'muted', 'faint', 'accent', 'urgent', 'important']) assert.ok(ratio(frame[fg], colors('lousa').nav) >= 4.5, `Board's frame: ${fg}`);
+  for (const { id } of BASES) {
+    const bar = id === 'lousa' ? frame : colors(id);
+    if (id === 'papel') Object.assign(bar, block(':root[data-base="papel"] .statusbar'));
+    for (const fg of ['text', 'strong', 'muted', 'warn', 'error']) {
+      for (const bg of ['nav', 'hover']) assert.ok(ratio(bar[fg], bar[bg]) >= 4.5, `${id}: status bar ${fg} on ${bg}`);
+    }
+  }
 });
 
 test('no fixed white tint is left: a light base would lose it', () => {
