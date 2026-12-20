@@ -1,14 +1,77 @@
 // The Windows launcher must leave the app free and pass the tool's arguments, input, output and exit code unchanged.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { backgroundCpus, spawnBackground } from '../src/background.mjs';
 
 const available = os.availableParallelism();
 const expected = process.platform === 'win32' ? backgroundCpus(available) : available;
+const launcher = fileURLToPath(new URL('./check-runner.mjs', import.meta.url));
+
+test('the external npm checks use the launcher and leave the server and status commands alone', () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(scripts.check, 'node scripts/check-runner.mjs scripts/check.mjs');
+  assert.equal(scripts.smoke, 'node scripts/check-runner.mjs scripts/smoke.mjs');
+  assert.ok(scripts.test.startsWith('node scripts/check-runner.mjs --test scripts/unit.mjs '));
+  assert.ok(scripts.test.includes('scripts/background.test.mjs'));
+  assert.equal(scripts.start, 'node src/cli.mjs server');
+  assert.equal(scripts.status, 'node src/cli.mjs status');
+});
+
+async function check(args) {
+  const child = spawn(process.execPath, args, { windowsHide: true });
+  let out = '', err = '';
+  child.stdout.on('data', data => { out += data; });
+  child.stderr.on('data', data => { err += data; });
+  child.stdin.end('one\ntwo\n');
+  const [code] = await once(child, 'close');
+  return { out, err, code };
+}
+
+test('external checks share a processor set, keep it when nested and report a failing child', async () => {
+  const arg = 'two words & 100%';
+  const sample = [
+    "const { execFileSync } = require('node:child_process');",
+    "const count = require('node:os').availableParallelism();",
+    "const mask = process.platform === 'win32' ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id ' + process.pid + ').ProcessorAffinity.ToInt64()'], { windowsHide: true, encoding: 'utf8' }).trim() : null;",
+    "const nested = execFileSync(process.execPath, [process.argv[1], '-p', 'require(\"node:os\").availableParallelism()'], { encoding: 'utf8' });",
+    "const input = require('node:fs').readFileSync(0, 'utf8');",
+    "console.log(JSON.stringify({ mask, count, nested: +nested, arg: process.argv[2], input }));",
+    "console.error('intentional failure'); process.exitCode = 7;",
+  ].join('\n');
+  const run = () => check([launcher, '-e', sample, launcher, arg]);
+  const results = await Promise.all([run(), run()]);
+  const limit = process.platform === 'win32' ? Math.min(available, backgroundCpus(os.cpus().length || available)) : available;
+  const masks = results.map(({ code, out, err }) => {
+    assert.equal(code, 7, err);
+    assert.equal(err.trim(), 'intentional failure');
+    const { mask, ...details } = JSON.parse(out);
+    assert.deepEqual(details, { count: limit, nested: limit, arg, input: 'one\ntwo\n' });
+    if (process.platform === 'win32') assert.notEqual(BigInt(mask), 0n);
+    return mask;
+  });
+  assert.equal(masks[0], masks[1]);
+  assert.equal(os.availableParallelism(), available);
+});
+
+test('a refused Windows processor limit fails the check before it starts', { skip: process.platform !== 'win32' }, async () => {
+  const sample = [
+    "require('node:os').availableParallelism = () => 16;",
+    "require('node:child_process').spawnSync = () => ({ status: 1 });",
+    "require('node:module').syncBuiltinESMExports();",
+    "process.argv = [process.execPath, process.argv[1], '-e', 'console.log(123)'];",
+    "import(require('node:url').pathToFileURL(process.argv[1]).href);",
+  ].join('\n');
+  const result = await check(['-e', sample, launcher]);
+  assert.equal(result.code, 1, result.err);
+  assert.match(result.err, /check did not start/);
+  assert.equal(result.out, '');
+});
 
 test('background work shares half the logical processors, with one at least and eight at most', () => {
   assert.deepEqual([1, 2, 3, 4, 7, 16, 32, 64].map(backgroundCpus), [1, 1, 1, 2, 3, 8, 8, 8]);
