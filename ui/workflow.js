@@ -127,3 +127,35 @@ export function resultLine(run) {
   const line = (Array.isArray(done) ? done : [done]).find(s => typeof s === 'string' && s.trim());
   return line ?? (typeof change === 'string' ? change : '');
 }
+
+// A run, the review step and the owner's decision are independent facts.
+// Use the run id or the complete PR URL, never a number from a title.
+export function runFacts(run, decisions, log, managerSettles) {
+  const failed = run.status === 'failed' || !!run.steps?.some(step => step.status === 'failed');
+  const reviewed = !!run.steps?.some(step => step.review && step.status === 'done') || run.review?.status === 'done';
+  const record = log.find(e => e.kind === 'merge' && ((run.id && e.ref === run.id) || (run.pullRequest && e.ref === run.pullRequest))
+    && ['merged', 'discarded'].includes(e.to));
+  const card = run.id && decisions.find(c => c.kind === 'merge' && c.run === run.id);
+  const merged = !!run.merged || (!run.discarded && !card && record?.to === 'merged');
+  const discarded = !!run.discarded || (!run.merged && !card && record?.to === 'discarded');
+  const delivered = !!(run.pullRequest || run.delivered || card || merged || discarded);
+  const needs = !!(run.needsYou || (card && !card.hold && !managerSettles(card) && !card.thirdParty));
+  return { failed, reviewed, merged, discarded, delivered, needs, attention: !!(failed || needs || card?.hold) };
+}
+
+// The board also contains manual work. Flag gaps for inspection without
+// changing a status or declaring a missing run to be a failed one.
+export function boardSignal(item, running, queued) {
+  if (item.archived || !['queued', 'in_progress'].includes(item.status)) return '';
+  if (!item.run) return 'unlinked';
+  if (running.some(r => r.id === item.run)) return 'running';
+  const wait = queued.find(r => r.id === item.run);
+  if (wait) return wait.waitsAfter?.length || wait.hold || wait.accountHold || wait.waitsForCopy ? 'blocked' : 'queued';
+  if (['done', 'failed', 'canceled'].includes(item.run_status)) return 'ended';
+  return item.run_status === 'paused' ? 'paused' : 'unknown';
+}
+
+export function pullRequestLabel(url) {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i.exec(url ?? '');
+  return match ? `${match[1]} #${match[2]}` : null;
+}

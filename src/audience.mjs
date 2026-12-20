@@ -212,6 +212,39 @@ function pageRow(p) {
   return where ? { path: where, pages: num(p.paginas), entries: num(p.entradas), exits: num(p.saidas), measuredPages: num(p.paginasMedidas), exitRate: num(p.taxaDeSaida) } : null;
 }
 
+// Optional activity from the same aggregate response. Event counts are not
+// visits. A missing day must never turn into a zero or a partial weekly total.
+function activityOf(r) {
+  const end = date(r.hoje) && Date.parse(`${r.hoje}T00:00:00Z`);
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const daily = new Map(list(r.dias, 60).filter(d => obj(d) && date(d.dia)).map(d => [d.dia, d]));
+  const week = key => {
+    if (!Number.isFinite(end)) return null;
+    let total = 0;
+    for (let i = 0; i < 7; i++) {
+      const day = new Date(end - i * 86400000).toISOString().slice(0, 10);
+      const n = count(daily.get(day)?.[key]);
+      if (n == null) return null;
+      total += n;
+    }
+    return count(total);
+  };
+  const started = week('comecos');
+  const finished = week('terminos');
+  const downloads = count(r.totais?.ultimos7?.downloads) ?? week('downloads');
+  const games = list(r.jogosPorTipo, 50).map(g => {
+    const name = obj(g) && label(g.tipo, 80);
+    if (!name || /[?#/]/.test(name)) return null;
+    return { name, started: count(g.comecos), finished: count(g.terminos) };
+  }).filter(Boolean);
+  const pages = list(r.paginas, 50).map(p => {
+    const path = obj(p) && pagePath(p.caminho);
+    return path && count(p.downloads) > 0 ? { path, downloads: p.downloads } : null;
+  }).filter(Boolean).sort((a, b) => b.downloads - a.downloads);
+  if (started == null && finished == null && downloads == null && !games.length && !pages.length) return null;
+  return { started, finished, downloads, outside: count(r.downloadsForaDoSite), games, pages };
+}
+
 /**
  * An answer of the audience format, version 1, in Chiefmate's own shape (English names), with only what it knows:
  * unknown keys are dropped, missing or null blocks stay null, lists are capped, and what could be a person's (e-mails,
@@ -235,6 +268,7 @@ export function normalizeAudience(raw) {
   }
   return {
     format: AUDIENCE_FORMAT,
+    activity: activityOf(r),
     generated: ISO(r.geradoEm),
     timeZone: label(r.fuso, 60),
     today: date(r.hoje),
@@ -321,6 +355,7 @@ function snapshotOf(data, day) {
     sources: data.sources && { visits: data.sources.visits, withSource: data.sources.withSource, list: top(data.sources.list, 20) },
     countries: data.countries && { visits: data.countries.visits, withCountry: data.countries.withCountry, list: top(data.countries.list, 20) },
     newsletter: data.newsletter,
+    ...(data.activity ? { activity: data.activity } : {}),
   };
 }
 
@@ -561,6 +596,7 @@ export function projectAudience(id, project, { dir = AUDIENCE_DIR, status = read
     } : null,
     series,
     breakdowns: data ? {
+      activity: data.activity ?? null,
       sections: data.sections, pages: data.pages, entries: data.entries, exits: data.exits, sources: data.sources, countries: data.countries, newsletter: news,
       period: data.period, since: { counting: data.countingSince, sources: data.sourcesSince, exits: data.exitsSince, countries: data.countriesSince }, timeZone: data.timeZone,
     } : null,

@@ -1,5 +1,6 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
-import { accountReading, agenda, dependencies, needsTotal, noticeWindow, queueOverview, resultLine, resultOf, searchWords, suspendedMission, windowReading } from './workflow.js';
+import { accountReading, agenda, boardSignal, dependencies, needsTotal, noticeWindow, pullRequestLabel, queueOverview, resultLine, resultOf, runFacts, searchWords, suspendedMission, windowReading } from './workflow.js';
+import { adjustmentOptions, showAdjustments } from './filepreview.js';
 import { appPath, offered, onThisComputer } from './afar.js';
 import { fileMoveOffer, reviewMoves } from './filemoves.js';
 import { face as portrait, faceColor, faceStates, keepFaces } from './faces.js';
@@ -29,9 +30,9 @@ import { choiceHtml, menuKey, profileItems } from './choose.js';
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
-import { AgentContext, historyFilter, rulesAddress } from './agentcontext.js';
+import { AgentContext, historyFilter as contextHistoryFilter, rulesAddress } from './agentcontext.js';
 import { Audience, audienceAddress } from './audience.js';
-import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters, trackOf } from './radar.js';
+import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters, reviewTag, scoreCell, trackOf } from './radar.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickArrowHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
@@ -544,7 +545,13 @@ function runState(status) {
 /** A run's state, with "Waiting for you" while one of its steps waits for the owner. */
 const runLabel = r => (r?.needsYou && ['running', 'queued', 'waiting', 'paused'].includes(r.status) ? [t('Waiting for your action'), 'warn'] : runState(r?.status));
 
-const historyLabel = r => resultOf(r, decisionsNow(), managerSettles, t) ?? runLabel(r);
+const factsForRun = r => runFacts(r, decisionsNow(), decisionLogNow(), managerSettles);
+function historyLabel(r) {
+  const facts = factsForRun(r);
+  if (r.status === 'done' && facts.merged && !facts.failed) return [t('Integrated'), 'ok'];
+  if (facts.failed) return [r.status === 'failed' ? t('Failed') : t('Failed step'), 'error'];
+  return resultOf({ ...r, merged: facts.merged, discarded: facts.discarded }, decisionsNow(), managerSettles, t) ?? runLabel(r);
+}
 const stateHtml = ([label, kind]) => `<span class="state state-${kind}">${esc(label)}</span>`;
 
 /** A final summary (of a step or a run): what was done, what changes for you, and whether you are needed. */
@@ -1020,6 +1027,11 @@ const currentView = () => (channelPage() ? 'channel' : pageProject() ? 'project'
 const deliveries = new Deliveries({
   api, t, esc, locale, draw, toast, openFile, view: () => (instructionsAddress(location.hash) ? 'instructions' : currentView()), faceChip: (id, project) => faceChip(id, project),
   project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+  trail: id => workLinks(id, { page: 'deliveries' }),
+  taskLink: entry => {
+    const item = entry.run && planItemsNow().find(i => i.project === entry.project && i.run === entry.run);
+    return item ? tidHtml(item) : '';
+  },
   cardChanged: () => state && currentView() === 'project' && pageTab() === 'overview' && drawProjectPage(),
   archived: id => archived(id), projectBadge: (id, plain) => projectBadge(id, plain),
 });
@@ -1045,8 +1057,8 @@ const contextInstructions = new Instructions(instructionsUi, {
 // changes in the instructions' history.
 const agentInstructions = new Instructions(instructionsUi, {
   box: '#rules-changes',
-  get agent() { return historyFilter(agentContext.key()).agent; },
-  get project() { return historyFilter(agentContext.key()).project; },
+  get agent() { return contextHistoryFilter(agentContext.key()).agent; },
+  get project() { return contextHistoryFilter(agentContext.key()).project; },
   get empty() { return t("No change to this agent's instructions yet: each one shows here, with the lines that changed."); },
   shown: () => currentView() === 'rules' && !!$('#rules-changes'),
 });
@@ -1240,13 +1252,14 @@ function showView() {
   if (phoneQuery.matches) attnOpen = false; // and, on a phone, the notices to their line
   // A run's page on a phone takes the list's place, from its top ("All runs" goes back to it).
   const log = $('#view-log');
-  if (phoneQuery.matches && log.classList.contains('run-open') !== !!run) {
+  if (log.classList.contains('run-open') !== !!run) {
     if (run) logTop = log.scrollTop;
     log.classList.toggle('run-open', !!run);
     requestAnimationFrame(() => (log.scrollTop = run ? 0 : logTop)); // once it is on the screen
   } else log.classList.toggle('run-open', !!run);
   if (state) drawAlerts();
   if (state) drawNavProjects();
+  if (state && view === 'log') drawLog();
   if (state && (view === 'decisions' || managerTab() === 'needs')) drawDecisions();
   if (view === 'decisions' && state) drawToday();
   if (view === 'projects' && state) drawProjectsList();
@@ -2659,6 +2672,8 @@ function drawNavProjects() {
 function onActivityRead() {
   if (!online || !state) return;
   drawActivityAccess();
+  if (currentView() === 'log') drawLog();
+  if (currentView() === 'decisions') drawToday();
   if (currentView() === 'projects') drawProjectsList();
   if (currentView() === 'project') drawProjectStatus(pageProject(), projectPage.data);
 }
@@ -2845,7 +2860,7 @@ const endedRowHtml = r => {
   const item = runItem(r);
   const [label, tone] = historyLabel(r);
   const lead = r.status !== 'done' ? runLead(r.status) : `<span class="lead state-${tone}">${icon(tone === 'ok' ? 'check' : tone === 'warn' ? 'flag' : 'info')}</span>`;
-  return `<a class="row" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}>${lead}<span class="main"><span class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</span><span class="d">${esc([label, resultLine(r)].filter(Boolean).join(' · '))}</span></span><span class="w">${esc(whenShort(r.ended))}</span></a>`;
+  return `<a class="row" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}>${lead}<span class="main"><span class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</span><span class="d">${esc([unreadRun(r) && t('New'), label, resultLine(r)].filter(Boolean).join(' · '))}</span></span><span class="w">${esc(whenShort(r.ended))}</span></a>`;
 };
 
 /** A part's head (the design's): its icon, its name, how many it holds and, at its right, the section with all of it. */
@@ -2869,7 +2884,7 @@ function drawStats({ working, opening, waiting }, { rows, counts }, ended) {
   const heldChats = waiting.length - heldTasks;
   const paused = waiting.filter(x => x.kind === 'paused').length;
   const showSources = !permissions && !login && !paused;
-  const failed = ended.filter(x => x.status === 'failed').length;
+  const failed = ended.filter(x => factsForRun(x).failed).length;
   const stat = (key, n, name, label, notes, target) => {
     const note = notes.filter(Boolean).join(' · ');
     const highlight = key === 'queue' && counts.decision ? ' has-decisions' : '';
@@ -2942,14 +2957,15 @@ function drawToday() {
         && (a.href || a.closest('.now-group')?.id === focused.closest('.now-group')?.id));
     (next ?? document.getElementById(focused.id))?.focus({ preventScroll: true });
   }
-  // Since yesterday: what ended in the last day, by project (in the settings' order), each project's latest three.
+  // Keep project order. Surface failures, pending decisions and unseen results before ordinary completions.
   const since = Date.now() + skew - 86_400_000;
   const ended = (state.history ?? []).filter(r => mine(r) && r.ended && Date.parse(r.ended) >= since).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended));
   todayTitle('#today-done-title', { icon: 'clock', title: t('Since yesterday'), count: ended.length, href: '#log', more: t('History') });
   const order = (state.projects ?? []).map(p => p.id);
   const groups = [...new Set(ended.map(r => r.project))].sort((a, b) => (order.indexOf(a) + 1 || 1e3) - (order.indexOf(b) + 1 || 1e3));
   const group = id => {
-    const list = ended.filter(r => r.project === id);
+    const priority = r => factsForRun(r).attention ? 0 : unreadRun(r) ? 1 : 2;
+    const list = ended.filter(r => r.project === id).sort((a, b) => priority(a) - priority(b));
     const name = id ? projectName(id) : t('No project');
     const head = id ? `${projectTile(id)}<a href="${esc(projectHash(id))}">${esc(name)}</a>` : `${icon('sistema')}<span>${esc(name)}</span>`;
     const more = list.length > 3 ? `<a class="more-row" href="${esc(id ? projectHash(id, 'tasks') : '#log')}">${esc(t('and {count} more in the project', { count: list.length - 3 }))}</a>` : '';
@@ -3979,6 +3995,7 @@ function imagesHtml(conversation, ids) {
 /** An attached image, whole, in the file viewer (#viewer): fit to the screen or at its size, and a tab of its own. */
 function openAttachment(link) {
   viewer.token++;
+  releaseLocalPdf();
   Object.assign(viewer, { info: { kind: 'image', name: t('Attached image'), ref: {} }, zoom: false, sheet: 0, gallery: [], index: -1 });
   $('#viewer-name').textContent = t('Attached image');
   $('#viewer-name').title = '';
@@ -6164,21 +6181,81 @@ function allRuns() {
   return list.filter(r => !seen.has(r.id) && seen.add(r.id)).sort((x, y) => (y.created ?? '').localeCompare(x.created ?? ''));
 }
 
+const unreadRun = r => sidebar.news(r.project).some(e => e.type === 'run' && e.id === r.id);
+let historyFilter = 'all';
+const historySearch = $('#history-search');
+const historyProject = $('#history-project');
+historySearch.addEventListener('input', () => drawLog());
+historyProject.addEventListener('change', () => drawLog());
+$('#history-filters').addEventListener('click', e => {
+  const key = e.target.closest('[data-history-filter]')?.dataset.historyFilter;
+  if (!key) return;
+  historyFilter = key;
+  drawLog();
+  $('#history-filters .active')?.focus({ preventScroll: true });
+});
+$('#history-clear').addEventListener('click', () => {
+  historySearch.value = historyProject.value = '';
+  historyFilter = 'all';
+  drawLog();
+});
+
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[data-log-project]');
+  if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  historyFilter = 'all';
+  historySearch.value = '';
+  const id = link.dataset.logProject;
+  if (![...historyProject.options].some(o => o.value === id)) historyProject.add(new Option(projectName(id), id));
+  historyProject.value = id;
+  drawLog();
+  logTop = 0;
+  $('#view-log').scrollTop = 0;
+});
+
 function drawLog() {
-  const list = allRuns();
-  const rows = list.map(r => {
-    const details = [kindLabel(r.kind), projectName(r.project), ...runToolsLabel(r), originLabel(r.origin), r.pullRequest ? t('pull request opened') : ''].filter(Boolean).join(' · ');
-    return `<tr class="clickable${r.id === selectedRun ? ' selected' : ''}" data-select="${esc(r.id)}">
-      <td class="num">${shortDate(r.created)}</td>
-      <td><span class="primary">${esc(r.title)}</span>${resultLine(r) ? `<span class="secondary">${esc(resultLine(r))}</span>` : summaryLine(r)}<span class="secondary">${esc(details)}</span></td>
-      <td>${stateHtml(historyLabel(r))}</td>
-      <td class="num">${r.started ? esc(elapsed(r.started, r.ended ?? Date.now())) : '—'}</td>
-    </tr>`;
-  });
-  const html = list.length
-    ? `<table class="table"><thead><tr><th>${esc(t('Date'))}</th><th>${esc(t('Run'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Time'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`
-    : `<div class="empty">${esc(t('No runs yet.'))}</div>`;
-  draw('#log-list', JSON.stringify([selectedRun, list.map(r => [r.id, r.title, r.summary, r.status, r.ended, r.pullRequest, r.needsYou, r.tools, historyLabel(r), resultLine(r)]), Math.floor(Date.now() / 60000)]), html);
+  if (!state) return;
+  const runs = allRuns();
+  const projects = [...new Set(runs.map(r => r.project).filter(Boolean))].sort((a, b) => projectName(a).localeCompare(projectName(b), locale()));
+  const chosen = historyProject.value;
+  if (chosen && !projects.includes(chosen)) projects.push(chosen);
+  const options = [['', t('All projects')], ...projects.map(id => [id, projectName(id)])];
+  const menu = planOptions(options, chosen);
+  if (!historyProject.matches(':focus')) draw('#history-project', menu, menu);
+  const match = searchWords(historySearch.value);
+  const items = new Map(planItemsNow().filter(i => i.run).map(i => [i.run, i]));
+  const rows = [];
+  for (const r of runs) {
+    if (chosen && r.project !== chosen) continue;
+    const i = items.get(r.id);
+    if (!match([r.id, r.title, r.summary, resultLine(r), r.project, projectName(r.project), i && itemRef(i), i?.matter])) continue;
+    const f = factsForRun(r);
+    rows.push({ r, i, ...f, fresh: unreadRun(r), unreviewed: r.status === 'done' && !f.reviewed });
+  }
+  const filters = [['all', t('All')], ['attention', t('Needs attention')], ['fresh', t('Unread results')], ['delivered', t('Deliveries')], ['unreviewed', t('No review recorded')]];
+  const chips = filters.map(([key, label]) => {
+    const n = key === 'all' ? rows.length : rows.filter(x => x[key]).length;
+    return `<button type="button" class="tab${key === historyFilter ? ' active' : ''}" aria-pressed="${key === historyFilter}" data-history-filter="${key}">${esc(label)} <b class="num">${n}</b></button>`;
+  }).join('');
+  draw('#history-filters', chips, chips);
+  $('#history-clear').hidden = !chosen && !historySearch.value && historyFilter === 'all';
+  const body = rows.filter(x => historyFilter === 'all' || x[historyFilter]).map(({ r, i, fresh, reviewed }) => {
+    const review = r.status === 'done' ? (reviewed ? t('Review completed') : t('No review recorded')) : '';
+    const metadata = [kindLabel(r.kind), ...runToolsLabel(r), originLabel(r.origin)].filter(Boolean).join(' · ');
+    const project = r.project ? `${projectTile(r.project, 'sm')} ${esc(projectName(r.project))}` : esc(t('No project'));
+    const selected = pageRun() === r.id;
+    const line = resultLine(r) || r.summary;
+    return `<tr class="history-entry${selected ? ' selected' : ''}"${projectStyle(r.project)}><td>
+      <button class="history-open" type="button" data-select="${esc(r.id)}" title="${esc(metadata)}"${selected ? ' aria-current="page"' : ''}>
+        <span class="history-meta">${project}${i ? `<span class="tid">${esc(itemRef(i))}</span>` : ''}${fresh ? `<strong>${esc(t('New'))}</strong>` : ''}<time>${esc(shortDate(r.ended || r.started || r.created))}</time></span>
+        <span class="history-title">${esc(titleIn(r.title, r.project))}</span>
+        ${line && line !== r.title ? `<span class="history-line">${esc(line)}</span>` : ''}
+        <span class="history-verdict">${stateHtml(historyLabel(r))}${review ? `<span>${esc(review)}</span>` : ''}${r.started ? `<span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}</span>
+      </button></td></tr>`;
+  }).join('');
+  const html = body ? `<table class="table history-table"><tbody>${body}</tbody></table>`
+    : `<div class="empty">${esc(runs.length ? t('No item matches these filters.') : t('No runs yet.'))}</div>`;
+  draw('#log-list', html, html);
 }
 
 async function refreshDetail(force = false) {
@@ -6197,6 +6274,7 @@ async function refreshDetail(force = false) {
     }
   }
   const r = detail;
+  if (r.id !== selectedRun) return;
   const steps = [...r.steps, ...(r.review ? [{ ...r.review, review: true }] : [])];
   const canResume = ['paused', 'waiting', 'failed', 'canceled'].includes(r.status);
   const canCancel = ['running', 'queued', 'waiting', 'paused'].includes(r.status);
@@ -6257,6 +6335,7 @@ async function refreshDetail(force = false) {
     : `<div class="label">${esc(t('Final summary'))}</div>${outcomeHtml(r.outcome)}`;
   const html = `
     <h2>${esc(r.title)}</h2>
+    ${workLinks(r.project, { run: r.id, task: runItem(r), page: 'report' })}
     ${inShort ? `${inShort}${actions}${branchLine}` : ''}
     ${r.summary && r.summary.trim() !== r.title?.trim() ? `<p class="run-summary">${esc(r.summary)}</p>` : ''}
     <div class="hint">${stateHtml(historyLabel({ ...r, needsYou: (r.requests ?? []).filter(x => x.status === 'open').length }))} · <span class="num">${shortDate(r.created)}</span> · ${esc(projectName(r.project))}${(brief?.tools ?? []).length ? ` · ${esc(runToolsLabel(brief).join(' · '))}` : ''} · ${esc(originLabel(r.origin))}${r.started ? ` · <span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}${brief?.reviewedBy ? ` · ${esc(t('Reviewed by: {who}', { who: reviewerText(brief) }))}` : ''}</div>
@@ -6266,7 +6345,7 @@ async function refreshDetail(force = false) {
     ${inShort ? '' : actions}
     ${runFilesHtml(r)}${keptFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
   $('#log-detail').dataset.filesRun = r.id; // the paths in its reports are looked for in the run's files first
-  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at, r.compare, r.brief]), html);
+  draw('#log-detail', html, html);
 }
 
 // ---------- Usage ----------
@@ -7106,7 +7185,7 @@ async function refreshProjectPage() {
   if (pageProject() === id && state) drawProjectPage();
 }
 
-const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-you', '#project-thread', '#project-missions', '#project-team', '#project-summary', '#project-matters', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
+const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-links', '#project-you', '#project-thread', '#project-missions', '#project-team', '#project-summary', '#project-matters', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
 // Each tab and the part of the page it shows.
 const TAB_PARTS = {
   overview: '#project-overview', talk: '#project-talk', missions: '#project-missions', team: '#project-team', live: '#project-live', tasks: '#project-tasks', files: '#project-files', context: '#project-context',
@@ -7414,6 +7493,28 @@ function drawProjectNeeds(id, p) {
  * At a glance, its summary in cards: the crew now (the Crew section, on the project), the last run (its tab), the board
  * (Planning, filtered by the project) and the deliveries waiting for you (Deliveries, filtered by it).
  */
+// Contextual shortcuts are read-only. When a project has multiple live
+// conversations, show the subjects instead of choosing one on the owner's behalf.
+function workLinks(id, { page, run, task } = {}) {
+  if (!id || !state.projects.some(p => p.id === id)) return '';
+  const link = (href, label) => `<a href="${esc(href)}">${esc(label)}</a>`;
+  const active = online ? state.sessions.open.filter(x => x.project === id && x.mode === 'app' && x.status !== 'ended') : [];
+  const subject = x => link(sessionHash(x), x.subject || x.name || t('Live conversation open'));
+  const chat = active.length === 1 ? link(sessionHash(active[0]), t('Resume conversation')) : active.length > 1
+    ? `<details data-keep-open="talk-${esc(id)}"><summary>${esc(t('{count} {count:conversation|conversations}', { count: active.length }))}</summary>
+        ${active.map(subject).join('')}</details>` : '';
+  const parts = [
+    !['project', 'task'].includes(page) && link(projectHash(id), projectName(id)),
+    page !== 'task' && task && tidHtml(task),
+    page === 'task' && run && link('#log/' + encodeURIComponent(run), t('See the run')),
+    (page !== 'project' || active.length > 1) && chat,
+    page !== 'deliveries' && link('#deliveries/' + encodeURIComponent(id), t('Project deliveries')),
+    `<a href="#planning" data-project-planning="${esc(id)}">${esc(t('Planning'))}</a>`,
+    page !== 'report' && `<a href="#log" data-log-project="${esc(id)}">${esc(t('History'))}</a>`,
+  ].filter(Boolean);
+  return parts.length ? `<nav class="work-links" aria-label="${esc(t('Related work'))}">${parts.join('')}</nav>` : '';
+}
+
 function drawProjectSummary(id, p, info) {
   const runs = going().filter(a => a.project === id);
   const queued = online ? queueOrder().filter(r => r.project === id).length : 0;
@@ -7434,7 +7535,9 @@ function drawProjectSummary(id, p, info) {
   const note = state.charge?.[id]?.work?.notes?.[0];
   const cut = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n - 1)}…` : String(s ?? ''));
   const lastWork = note ? card('live', t('Your last session'), `<span class="primary">${esc(cut(note.done, 140))}</span><span class="hint">${esc(note.open ? t('Left open: {open}', { open: cut(note.open, 140) }) : relative(note.at))}</span>`) : '';
-  const html = `<div class="project-summary">${card('', t('Crew now'), crewNow, `#crew/${encodeURIComponent(id)}`)}${card('tasks', t('Last run'), result)}${card('', t('Planning'), board, '#planning', ` data-project-planning="${esc(id)}"`)}${deliveries.cardHtml(id)}${lastWork}${audience.card(id)}</div>`;
+  const shortcuts = workLinks(id, { page: 'project' });
+  draw('#project-links', shortcuts, shortcuts);
+  const html = `<div class="project-summary">${card('', t('Crew now'), crewNow, `#crew/${encodeURIComponent(id)}`)}${card('tasks', t('Last run'), result, last?.id ? '#log/' + encodeURIComponent(last.id) : projectHash(id, 'tasks'))}${card('', t('Planning'), board, '#planning', ` data-project-planning="${esc(id)}"`)}${deliveries.cardHtml(id)}${lastWork}${audience.card(id)}</div>`;
   draw('#project-summary', html, html);
 }
 
@@ -7648,7 +7751,7 @@ function drawTaskPage() {
     `<span class="mi">${i.proposed_by ? avatarHtml(i.proposed_by === 'owner' ? 'owner' : i.proposed_by, i.project, 'sm') : icon('idea')}${esc(who ? t('proposed by {who}, {when}', { who, when: relative(i.created) }) : t('opened {when}', { when: relative(i.created) }))}</span>`,
     approvalWords(i) ? metaItems([['', approvalWords(i), 'info']], esc) : '',
   ].join('');
-  const head = `<div class="crumb">${crumb}</div><h1>${esc(i.title)}</h1><div class="mis big">${marks}</div>`;
+  const head = `<div class="crumb">${crumb}</div><h1>${esc(i.title)}</h1><div class="mis big">${marks}</div>${boardNote(i)}${workLinks(i.project, { page: 'task', run: i.run })}`;
   draw('#task-head', head, head);
   // Its card in Needs you: by the task, its run or its pull request.
   const cards = decisionsNow().filter(c => !c.standing && !managerSettles(c) && (c.item === i.id || (i.run && c.run === i.run) || (i.pr && c.url === i.pr)));
@@ -9151,6 +9254,7 @@ function planState(status, item = null) {
   // One waiting on a pull request someone else reviews ("waitsReview", src/pushes.mjs): theirs, not yours.
   const delivery = item && status === 'waiting_owner' && deliveryFor(item);
   if (delivery && managerSettles(delivery)) return [t('With the manager'), 'info'];
+  if (item && status === 'triaged' && boardCard(item) && managerSettles(boardCard(item))) return [t('With the manager'), 'info'];
   if (item?.withManager && ['waiting_owner', 'triaged'].includes(status)) return [t('With the manager'), 'info'];
   if (status === 'waiting_owner' && item?.waitsReview) return [t('Waiting for a third-party review'), 'info'];
   switch (status) {
@@ -9194,8 +9298,9 @@ const projectOptions = (list, selected) => optionGroups(list.map(pair => [pair[0
 function prLink(pr) {
   if (!pr) return '';
   const number = /\/pull\/(\d+)/.exec(pr)?.[1];
-  const text = number ? `PR #${number}` : pr;
-  return /^https?:\/\//.test(pr) ? `<a href="${esc(pr)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
+  const repo = pullRequestLabel(pr);
+  const text = repo ? repo.split('/')[1] : number ? `PR #${number}` : pr;
+  return /^https?:\/\//.test(pr) ? `<a href="${esc(pr)}" title="${esc(repo ?? pr)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
 }
 
 function planLinks(i) {
@@ -9208,13 +9313,53 @@ function planLinks(i) {
 // The board level belongs to the proposal. The delivery has its own decision.
 function deliveryFor(i) {
   if (i.status !== 'waiting_owner') return null;
-  return decisionsNow().find(c => c.kind === 'merge' && (i.run ? i.run === c.run : i.pr ? i.pr === c.url : c.item === i.id));
+  return decisionsNow().find(c => c.kind === 'merge' && c.project === i.project &&
+    ((i.run && i.run === c.run) || (i.pr && i.pr === c.url) || (c.item === i.id && !i.run && !i.pr)));
+}
+
+function boardCard(i) {
+  if (!['triaged', 'waiting_owner'].includes(i.status)) return null;
+  return deliveryFor(i) ?? decisionsNow().find(c => c.project === i.project && c.item === i.id && c.kind !== 'merge');
+}
+
+function ownerWaiting(i, onlyBoard = false) {
+  if (!['triaged', 'waiting_owner'].includes(i.status) || i.withManager || i.waitsReview) return false;
+  const card = boardCard(i);
+  if (card) return !onlyBoard && !card.standing && !card.seen && ownerDecides(card);
+  return i.status === 'waiting_owner';
 }
 
 function approvalWords(i) {
   const card = deliveryFor(i);
   return [i.level && t('Task level {level}', { level: i.level }),
     card?.approval && t('Delivery level {level}', { level: card.approval })].filter(Boolean).join(' · ');
+}
+
+function liveBoardSignal(i) {
+  if (!online) return '';
+  return boardSignal(i, going(), queueOrder());
+}
+
+function boardNote(i) {
+  const signal = liveBoardSignal(i);
+  const warnings = {
+    unlinked: t('No linked run'),
+    ended: t('Linked run ended'),
+    unknown: t('Not in the live queue'),
+    paused: t('Paused'),
+    blocked: t('Blocked'),
+  };
+  const text = warnings[signal];
+  return text ? `<span class="board-warning">${icon('warn')}${esc(text)}</span>` : '';
+}
+
+function decisionLink(i) {
+  const card = boardCard(i);
+  if (!card || card.standing) return '';
+  const who = card.hold ? t('On hold') : managerSettles(card) ? t('With the manager') : t('Waiting for a third-party review');
+  return ownerDecides(card)
+    ? `<a href="#decisions" class="board-decision" data-prerequisite="${esc(card.id)}">${esc(card.seen ? t('Left for later') : t('Open decision'))} →</a>`
+    : `<span class="secondary">${esc(who)}</span>`;
 }
 
 function planRow(i) {
@@ -9246,7 +9391,8 @@ function planRow(i) {
     // The pull requests it names only in its text, once merged or closed on GitHub (followCitedPrs, src/planning.mjs).
     ...Object.values(i.pr_outcomes ?? {}).map(o => {
       const fill = { number: /\/pull\/(\d+)/.exec(o.url ?? '')?.[1] ?? '?', date: shortDate(o.at ?? o.seen) };
-      return o.state === 'merged' ? t('PR #{number} merged on GitHub on {date}', fill) : t('PR #{number} closed on GitHub without merging on {date}', fill);
+      const repo = pullRequestLabel(o.url)?.split(' #')[0];
+      return [repo, o.state === 'merged' ? t('PR #{number} merged on GitHub on {date}', fill) : t('PR #{number} closed on GitHub without merging on {date}', fill)].filter(Boolean).join(' · ');
     }),
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
@@ -9257,7 +9403,7 @@ function planRow(i) {
       </details></td>
     <td>${projectLink(i.project)}${i.matter ? `<span class="secondary plan-matter">${esc(i.matter)}</span>` : ''}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
-    <td><select class="inline-select state-${planState(i.status, i)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select><span class="secondary">${esc(approvalWords(i))}</span></td>
+    <td><select class="inline-select state-${planState(i.status, i)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select><span class="secondary">${esc(approvalWords(i))}</span>${boardNote(i)}${decisionLink(i)}</td>
     <td${i.run || i.pr ? '' : ' class="nothing"'}>${planLinks(i)}</td>
     <td class="row-actions"><div class="plan-actions">${i.archived || i.status === 'discarded'
       ? `<button type="button" class="button secondary small" data-plan-restore="${i.id}">${esc(t('Restore'))}</button>`
@@ -9284,10 +9430,11 @@ function visibleItems() {
   const matches = searchWords(f.query);
   const codes = projectCodes();
   const list = planItemsNow().filter(i =>
-    matches([taskRef(i, codes), `#${i.id}`, i.title, i.matter, i.project, projectName(i.project)])
+    matches([taskRef(i, codes), `#${i.id}`, i.title, i.matter, i.project, projectName(i.project), pullRequestLabel(i.pr)])
     && (f.status === 'archived' ? !!i.archived : !i.archived)
     && (f.status === 'open' ? !CLOSED_ITEMS.includes(i.status)
-      : f.status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) && !i.waitsReview
+      : f.status === 'check' ? ['unlinked', 'ended', 'unknown'].includes(liveBoardSignal(i))
+      : f.status === 'waiting' || f.status === 'board-only' ? ownerWaiting(i, f.status === 'board-only')
       // "Waiting for your action": not one waiting for someone else's review ("waitsReview")
       : ['all', 'archived'].includes(f.status) || (i.status === f.status && !(f.status === 'waiting_owner' && i.waitsReview)))
     && (!f.project || i.project === f.project) && (!f.priority || i.priority === f.priority));
@@ -9328,9 +9475,13 @@ function drawPlanning(force = false) {
     ? `<p class="plan-needs">${esc(t('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
     : '';
   const hereLine = here
-    ? `<p class="plan-needs plan-here">${esc(t('{count} {count:item waits|items wait} for your action here, on the board.', { count: here }))} <button type="button" class="button secondary small" data-plan-quick="waiting_owner">${esc(t('Show them'))}</button></p>`
+    ? `<p class="plan-needs plan-here">${esc(t('{count} {count:item waits|items wait} for your action here, on the board.', { count: here }))} <button type="button" class="button secondary small" data-plan-quick="board-only">${esc(t('Show them'))}</button></p>`
     : '';
-  const decisions = line || hereLine || order ? `<div class="panel plan-decisions">${line}${hereLine}${order}</div>` : '';
+  const shortcuts = [
+    needs ? `<a class="button small" href="#needs-you">${esc(t('Pending items'))} · ${needs}</a>` : '',
+    here ? `<button class="button secondary small" type="button" data-plan-quick="board-only">${esc(t('Only on the board'))} · ${here}</button>` : '',
+  ].join('');
+  const decisions = line || hereLine || order ? `<div class="panel plan-decisions"><div class="plan-shortcuts">${shortcuts}</div>${line}${hereLine}${order}</div>` : '';
   const turn = approved.length
     ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">${esc(itemRef(i))}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';
@@ -9344,9 +9495,10 @@ function drawPlanning(force = false) {
   if (!$('#planning-waiting').contains(document.activeElement) && !dragging) draw('#planning-waiting', highlight, highlight);
 
   // Quick filters: the proposals, what waits for you and what was discarded, each with its count.
-  const count = status => items.filter(i => !i.archived && !archived(i.project) && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) && !i.waitsReview : i.status === status)).length;
-  const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
-    .map(([key, label, n]) => `<button type="button" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
+  const count = status => items.filter(i => !i.archived && !archived(i.project) && (status === 'waiting' ? ownerWaiting(i) : i.status === status)).length;
+  const checkCount = items.filter(i => !archived(i.project) && ['unlinked', 'ended', 'unknown'].includes(liveBoardSignal(i))).length;
+  const quick = [['open', t('Open items')], ['waiting', t('Waiting for you'), count('waiting')], ['check', t('Check status'), checkCount], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
+    .map(([key, label, n]) => `<button type="button" aria-pressed="${planFilter.status === key}" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
   draw('#planning-quick', quick, quick);
 
   const projects = planProjects();
@@ -9355,7 +9507,7 @@ function drawPlanning(force = false) {
   $('#board-search').disabled = editingItem !== null;
   const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')]], planFilter.project)}${projectOptions(projects, planFilter.project)}</select></label>
     <label><span>${esc(t('Priority'))}</span><select data-plan-filter="priority">${planOptions([['', t('All priorities')], ...state.planning.priorities.map(p => [p, priorityLabel(p)])], planFilter.priority)}</select></label>
-    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
+    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['board-only', t('Only on the board')], ['check', t('Check status')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
     <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Recently updated')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 
@@ -9377,7 +9529,9 @@ function drawPlanning(force = false) {
   // the items of an archived project (hibernated or retired) in the folded section at the end, under another name than
   // the board's own "Archived" filter; all of them in view when that project is the one filtered
   const [list, aside] = planFilter.project ? [visibleItems(), []] : splitAside(visibleItems());
-  $('#board-results').textContent = t('{count} {count:item|items}', { count: list.length }) + (aside.length ? ` · ${t('Archived ({count})', { count: aside.length })}` : '');
+  const scope = planFilter.project ? `${projectName(planFilter.project)} · ` : '';
+  $('#board-results').textContent = scope + t('{count} {count:item|items}', { count: list.length }) + (aside.length ? ` · ${t('Archived ({count})', { count: aside.length })}` : '');
+  if (planFilter.status === 'check') $('#board-results').textContent += ' · ' + t('Check whether these tasks are manual or need a status update. Nothing has been changed.');
   const empty = items.length ? t('No item matches these filters.') : t('The board is empty. Add the first item below, or ask the manager.');
   const table = body => `<table class="table plan-table"><thead><tr><th>#</th><th>${esc(t('Item'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Run or PR'))}</th><th></th></tr></thead><tbody>${body}</tbody></table>`;
   // in the archive, each project's items under a row of its name and badge: its state said once
@@ -9486,34 +9640,31 @@ function radarSpark(series) {
     <span class="hint">${esc(`${first.label}: ${first.value} → ${last.label}: ${last.value}`)}</span></div>`;
 }
 
-/** Potential (up) by effort (right): the best bets are up and to the left. Each point is an idea's number. */
-function radarChart(ideas) {
-  if (!ideas.length) return '';
-  const [w, h, left, bottom, top, right] = [420, 250, 44, 36, 12, 12];
-  const x = v => left + ((v - 0.5) * (w - left - right)) / 5;
-  const y = v => h - bottom - ((v - 0.5) * (h - bottom - top)) / 5;
-  const grid = [1, 2, 3, 4, 5].map(v => `<line class="grid" x1="${x(v)}" x2="${x(v)}" y1="${top}" y2="${h - bottom}"/><line class="grid" x1="${left}" x2="${w - right}" y1="${y(v)}" y2="${y(v)}"/>
-    <text class="tick" x="${x(v)}" y="${h - bottom + 14}" text-anchor="middle">${v}</text><text class="tick" x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
-  // Ideas on the same spot sit side by side.
-  const spots = new Map();
-  for (const i of ideas) {
-    const key = `${i.scores.effort}-${i.scores.potential}`;
-    spots.set(key, [...(spots.get(key) ?? []), i]);
-  }
-  const points = [...spots.values()].flatMap(group => group.map((i, n) => {
-    const [cx, cy] = [x(i.scores.effort) + (n - (group.length - 1) / 2) * 20, y(i.scores.potential)];
-    const tip = `#${i.id} ${i.title} · ${radarState(i.status)[0]} · ${t('Potential')} ${i.scores.potential} · ${t('Effort')} ${i.scores.effort} · ${t('Risk')} ${i.scores.risk}`;
-    return `<g class="radar-point state-${radarState(i.status)[1]}" data-radar-goto="${i.id}" tabindex="0"><title>${esc(tip)}</title><circle class="hit" cx="${cx}" cy="${cy}" r="12"/><circle cx="${cx}" cy="${cy}" r="8"/><text x="${cx}" y="${cy + 3.5}" text-anchor="middle">${i.id}</text></g>`;
-  })).join('');
-  const best = `<rect class="radar-best" x="${x(0.5)}" y="${y(5.5)}" width="${x(2.5) - x(0.5)}" height="${y(3.5) - y(5.5)}"/><text class="radar-best-label" x="${x(0.5) + 6}" y="${y(5.5) + 14}">${esc(t('Best bets'))}</text>`;
-  const statuses = [...new Set(ideas.map(i => i.status))];
-  const legend = statuses.map(s => stateHtml(radarState(s))).join('');
-  return `<div class="panel radar-chart"><div class="label">${esc(t('Potential × effort'))}</div>
-    <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(t('Potential × effort'))}">${best}${grid}
-      <text class="axis" x="${(left + w - right) / 2}" y="${h - 4}" text-anchor="middle">${esc(t('Effort (1 small, 5 large)'))}</text>
-      <text class="axis" transform="translate(12 ${(top + h - bottom) / 2}) rotate(-90)" text-anchor="middle">${esc(t('Potential'))}</text>${points}</svg>
-    <div class="radar-legend">${legend}</div>
-    <p class="hint">${esc(t('Each point is an idea, by its number. Up and to the left: more potential for less effort. Click a point to see its card.'))}</p></div>`;
+// A score pair can contain many ideas. A cell opens that exact set.
+function radarChart(ideas, selected) {
+  if (!ideas.length && !selected) return '';
+  const counts = new Map();
+  for (const i of ideas) counts.set(scoreCell(i), (counts.get(scoreCell(i)) ?? 0) + 1);
+  const scale = [1, 2, 3, 4, 5];
+  const cell = (p, e) => {
+    const key = `${p}-${e}`;
+    const count = counts.get(key) ?? 0;
+    const label = t('Potential {potential}, effort {effort}, {count} {count:idea|ideas}', { potential: p, effort: e, count });
+    return `<button type="button" data-score-cell="${key}" aria-pressed="${key === selected}" aria-label="${esc(label)}"
+      ${!count && key !== selected ? 'disabled' : ''}>${count || '–'}</button>`;
+  };
+  const grid = [...scale].reverse().map(p => `<span>${p}</span>${scale.map(e => cell(p, e)).join('')}`).join('');
+  const selection = selected ? `<button class="button secondary small" type="button" data-score-cell="">${esc(t('Clear score selection'))}</button>` : '';
+  return `<details class="score-map" data-keep-open="score-map"${selected ? ' open' : ''}>
+    <summary>${icon('grid')}${esc(t('Potential by effort'))} · ${esc(t('{count} active {count:idea|ideas}', { count: ideas.length }))}</summary>
+    <div class="score-layout"><div><div class="label">${esc(t('Potential'))} ↑</div>
+    <div class="score-grid">${grid}<span></span>${scale.map(e => `<span>${e}</span>`).join('')}</div>
+    <div class="label">${esc(t('Effort'))} →</div></div>
+    <div><p>${esc(t('Each number counts ideas. Select it to see the matching cards below.'))}</p>${selection}</div></div></details>`;
+}
+
+function reviewWord(key) {
+  return ({ investigate: t('Worth investigating'), changed: t('Removed after review'), excluded: t('Screened out'), unknown: t('No classification recorded') })[key];
 }
 
 function radarCard(i) {
@@ -9527,6 +9678,11 @@ function radarCard(i) {
       : `<p class="radar-note">${esc(t('It became a project.'))} ${i.project ? projectLink(i.project) + projectBadge(i.project, true) : ''}</p>`;
   return `<article class="panel radar-card" id="radar-idea-${i.id}" data-idea="${i.id}">
     <div class="radar-head"><span class="num">#${i.id}</span><h3>${esc(i.title)}</h3>${stateHtml(radarState(i.status))}</div>
+    <div class="idea-origin"><strong data-review="${reviewTag(i)}">${esc(reviewWord(reviewTag(i)))}</strong>
+      <span>${esc(trackOf(i.title) || t('No track'))}</span>
+      <span>${esc(t('Updated {when}', { when: whenShort(i.updated ?? i.created) }))}</span>
+      ${i.project && i.status !== 'project' ? projectLink(i.project) : ''}
+      ${i.plan ? `<a href="${esc(taskHash(i.plan))}">${esc(t('Item #{number}', { number: i.plan }))}</a>` : ''}</div>
     <p class="radar-summary">${esc(i.summary)}</p>
     <div class="radar-scores">${['potential', 'effort', 'risk'].map(k => radarScore(k, i.scores[k])).join('')}</div>
     ${radarSpark(i.series)}
@@ -9562,11 +9718,12 @@ function radarFiltersHtml(f, tracks, inUse) {
   const trackOptions = tracks.length
     ? pick('track', t('Track'), option('', t('All tracks'), f.track) + tracks.map(x => option(x.track, `${x.track === NO_TRACK ? t('No track') : x.track} (${x.count})`, f.track)).join(''))
     : '';
-  const open = f.open ?? wideQuery.matches;
+  const open = f.open ?? false;
   const more = inUse ? ` <span class="counter">${inUse}</span>` : '';
   return `<div class="radar-filters">
     <div class="radar-find">
       <label class="radar-search"><span class="visually-hidden">${esc(t('Search the ideas'))}</span><input type="search" data-radar-filter="q" value="${esc(f.q)}" placeholder="${esc(t('Search title or summary'))}" maxlength="80" autocomplete="off" enterkeyhint="search"></label>
+      ${pick('review', t('Screening'), option('', t('All classifications'), f.review) + ['investigate', 'changed', 'excluded', 'unknown'].map(k => option(k, reviewWord(k), f.review)).join(''))}
       ${pick('sort', t('Order'), sorts.map(([v, label]) => option(v, label, f.sort)).join(''))}
       <button type="button" class="button secondary small radar-more-toggle${inUse ? ' in-use' : ''}" data-radar-more aria-expanded="${open}" aria-controls="radar-filter-more">${esc(t('Filters'))}${more}</button>
     </div>
@@ -9622,8 +9779,11 @@ function drawRadar() {
   const waiting = f.sort === 'potential'
     ? t('{count} new {count:idea waits|ideas wait} for you. Start at the top: the highest potential comes first.', { count: fresh })
     : t('{count} new {count:idea waits|ideas wait} for you.', { count: fresh });
+  const investigate = radarView(ideas, { ...f, cell: '', review: 'investigate' }).cards.length;
   const summary = ideas.length
     ? `<div class="panel radar-overview"><p>${esc(fresh ? waiting : t('No new idea waiting for you. The crew adds more each week.'))}</p>
+      <button type="button" class="radar-review" aria-pressed="${f.review === 'investigate'}" data-investigate>${esc(t('{count} to investigate', { count: investigate }))}</button>
+      <span class="hint">${esc(t('Research leads only. No investment recommendation.'))}</span>
       <div class="radar-counts" role="group" aria-label="${esc(t('Show only these statuses'))}">${counts.map(chip).join('')}</div></div>`
     : `<div class="empty">${esc(t('The radar is empty. A weekly mission researches 2 to 4 ideas, with sources; ask the manager to create it.'))}</div>`;
   draw('#radar-summary', summary, summary);
@@ -9640,7 +9800,7 @@ function drawRadar() {
     : '';
   draw('#radar-count', count, count);
 
-  const chart = radarChart(view.cards);
+  const chart = radarChart(view.grid, f.cell);
   draw('#radar-chart', chart, chart);
   const { discarded } = view;
   const none = ideas.length && !view.shown
@@ -9652,6 +9812,10 @@ function drawRadar() {
   draw('#radar-list', list, list);
 }
 $('#radar-summary').addEventListener('click', event => {
+  if (event.target.closest('[data-investigate]')) {
+    setRadarFilters({ review: radarFilters.review === 'investigate' ? '' : 'investigate', cell: '' });
+    return;
+  }
   const status = event.target.closest('[data-radar-status]')?.dataset.radarStatus;
   if (!status) return;
   const on = radarFilters.statuses.includes(status);
@@ -9678,11 +9842,12 @@ $('#view-radar').addEventListener('click', event => {
   setRadarFilters(clearedFilters(radarFilters));
 });
 $('#radar-chart').addEventListener('click', event => {
-  const id = event.target.closest('[data-radar-goto]')?.dataset.radarGoto;
-  if (id) document.getElementById(`radar-idea-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-});
-$('#radar-chart').addEventListener('keydown', event => {
-  if (event.key === 'Enter') event.target.closest('[data-radar-goto]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const cell = event.target.closest('[data-score-cell]')?.dataset.scoreCell;
+  if (cell === undefined) return;
+  setRadarFilters({ cell: radarFilters.cell === cell ? '' : cell });
+  const button = document.querySelector(`[data-score-cell="${cell}"]`);
+  button?.focus({ preventScroll: true });
+  if (radarFilters.cell) $('#radar-count').scrollIntoView({ block: 'start' });
 });
 
 // "I want this", "Later", "Discard" and "Back to the radar".
@@ -10552,7 +10717,6 @@ async function refresh() {
   drawMissions();
   drawCrew();
   drawSpeechDialog();
-  drawLog();
   drawUsage();
   drawSpending();
   drawAutopilot();
@@ -10562,6 +10726,7 @@ async function refresh() {
   drawPlanning();
   drawRadar();
   drawNavProjects();
+  drawLog();
   if (currentView() === 'decisions') drawToday();
   if (currentView() === 'projects') drawProjectsList();
   if (currentView() === 'system') drawSystem();
@@ -11012,6 +11177,8 @@ document.addEventListener('click', async event => {
         location.hash = '#planning';
         return toast(t('Finish editing the item first.'));
       }
+      planFilter.status = 'open';
+      planFilter.priority = '';
       planFilter.project = target.dataset.projectPlanning;
       planFilter.query = $('#board-search').value = '';
       boardTop = 0;
@@ -11053,8 +11220,8 @@ document.addEventListener('click', async event => {
       if (project) giveTask(project, target.dataset.assign);
     } else if (target.dataset.select) {
       selectedRun = target.dataset.select;
-      // On a phone, the run's page has its own address, so going back leads to the list.
-      if (phoneQuery.matches) {
+      // Opening a history result should keep a way back to the filtered list.
+      if (phoneQuery.matches || target.closest('#log-list') || currentView() === 'log') {
         event.preventDefault();
         location.hash = `#log/${encodeURIComponent(selectedRun)}`;
       } else if (pageRun()) history.replaceState(null, '', `#log/${encodeURIComponent(selectedRun)}`);
@@ -11270,7 +11437,16 @@ function fileSize(n) {
   return `${(n / 1024 ** 2).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
 }
 
+function releaseLocalPdf() {
+  if (!viewer.info?.localUrl) return;
+  URL.revokeObjectURL(viewer.info.localUrl);
+  delete viewer.info.localUrl;
+}
+
 async function openFile(ref, { gallery = null, related = null } = {}) {
+  // A click inside the viewer is canceled if it closes while loading.
+  // A new click from the page survives an earlier dialog's delayed close event.
+  const inside = $('#viewer').open;
   // Files that came together stay above the viewer while one of them is open; any other file leaves them.
   viewer.related = related ?? (viewer.related.some(r => sameRef(r.ref, ref)) ? viewer.related : []);
   const token = ++viewer.token;
@@ -11278,12 +11454,14 @@ async function openFile(ref, { gallery = null, related = null } = {}) {
   try {
     info = await api(fileUrl('info', ref));
   } catch (error) {
+    if (token !== viewer.token || (inside && !$('#viewer').open)) return;
     // Outside the viewer's folders, or in none of the project's copies: perhaps a file of your user folder.
     if (ref.path && !ref.file && (error.status === 404 || error.data?.reason === 'outside')) return openOnComputer(ref.path, error);
     toast(error.message);
     return;
   }
-  if (token !== viewer.token) return;
+  if (token !== viewer.token || (inside && !$('#viewer').open)) return;
+  releaseLocalPdf();
   const list = gallery ?? (info.gallery ?? []).map(g => ({ path: g.path, name: g.name }));
   const index = list.findIndex(g => sameRef(g, info.ref));
   Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index, table: { mode: 'chart', value: null, group: null, data: null } });
@@ -11310,6 +11488,7 @@ async function openOnComputer(file, viewerError = null) {
 /** A path to copy, with a line on it (#path-dialog). */
 function pathDialog(title, file, text) {
   $('#path-dialog-title').textContent = title;
+  $('#path-dialog-pdf').hidden = !/\.pdf$/i.test(file ?? '');
   $('#path-dialog-text').textContent = text;
   $('#path-dialog-path').textContent = file;
   if (!$('#path-dialog').open) $('#path-dialog').showModal();
@@ -11335,7 +11514,7 @@ function stepGallery(by) {
 
 function drawViewer(token = viewer.token) {
   const { info } = viewer;
-  const raw = fileUrl('raw', info.ref);
+  const raw = info.localUrl ?? fileUrl('raw', info.ref);
   $('#viewer-name').textContent = info.name;
   $('#viewer-name').title = info.ref.path ?? info.ref.file;
   // The copy a relative path was found in: the newest, when several copies of the project have it (src/files.mjs).
@@ -11361,10 +11540,11 @@ function drawViewer(token = viewer.token) {
   body.dataset.kind = info.kind;
   body.scrollTop = 0;
   const loading = `<div class="empty">${esc(t('Loading…'))}</div>`;
-  const failed = error => token === viewer.token && (body.innerHTML = `<div class="empty">${esc(error.message)}</div>`);
+  const current = () => token === viewer.token && $('#viewer').open;
+  const failed = error => current() && (body.innerHTML = `<div class="empty">${esc(error.message)}</div>`);
   if (info.dir) {
     body.innerHTML = loading;
-    api(fileUrl('list', { path: info.ref.path })).then(data => token === viewer.token && (body.innerHTML = folderHtml(data, true)), failed);
+    api(fileUrl('list', { path: info.ref.path })).then(data => current() && (body.innerHTML = folderHtml(data, true)), failed);
   } else if (info.kind === 'image') {
     const nav = viewer.gallery.length > 1
       ? `<button type="button" class="viewer-nav prev" data-viewer="prev" aria-label="${esc(t('Previous'))}">‹</button><button type="button" class="viewer-nav next" data-viewer="next" aria-label="${esc(t('Next'))}">›</button>`
@@ -11378,14 +11558,24 @@ function drawViewer(token = viewer.token) {
   } else if (info.kind === 'markdown' || info.kind === 'text') {
     body.innerHTML = loading;
     api(fileUrl('text', info.ref)).then(data => {
-      if (token !== viewer.token) return;
+      if (!current()) return;
       const note = data.truncated ? `<p class="hint viewer-note">${esc(t('Only the beginning of this file is shown.'))}</p>` : '';
+      const choices = /\.html?$/i.test(info.name) ? adjustmentOptions(data.text) : [];
+      if (choices.length) {
+        body.innerHTML = note + '<section class="adjustments"></section>';
+        showAdjustments(body.querySelector('.adjustments'), choices, { t, esc });
+        const source = document.createElement('details');
+        source.className = 'viewer-source';
+        source.innerHTML = `<summary>${esc(t('Source text'))}</summary><pre class="viewer-text">${esc(data.text)}</pre>`;
+        body.append(source);
+        return;
+      }
       body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text, { doc: info.ref })}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
     }, failed);
   } else if (info.kind === 'table') {
     body.innerHTML = loading;
     api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => {
-      if (token !== viewer.token) return;
+      if (!current()) return;
       viewer.table.data = data;
       drawTableView();
     }, failed);
@@ -11425,8 +11615,47 @@ function folderHtml(data, inViewer = false) {
     </button></li>`).join('');
   const empty = data.entries.length ? '' : `<li class="empty">${esc(t('This folder is empty.'))}</li>`;
   const more = data.more ? `<li class="hint">${esc(t('Only the first {count} items are listed.', { count: data.entries.length }))}</li>` : '';
-  return `<ul class="file-browser${inViewer ? ' in-viewer' : ''}">${up}${rows}${empty}${more}</ul>`;
+  const search = data.entries.length ? `<div class="folder-search"><input type="search" data-folder-filter aria-label="${esc(t('Find in folder'))}" placeholder="${esc(t('Find in folder'))}"><span role="status">${esc(t('{count} {count:item|items}', { count: data.entries.length }))}</span></div>` : '';
+  return `${search}<ul class="file-browser${inViewer ? ' in-viewer' : ''}">${up}${rows}${empty}${more}</ul>`;
 }
+
+document.addEventListener('input', event => {
+  const input = event.target.closest('[data-folder-filter]');
+  if (!input) return;
+  const match = searchWords(input.value);
+  let count = 0;
+  for (const name of input.parentElement.nextElementSibling.querySelectorAll('.file-name')) {
+    const visible = match([name.textContent]);
+    name.closest('li').hidden = !visible;
+    if (visible) count++;
+  }
+  input.nextElementSibling.textContent = t('{count} {count:item|items}', { count });
+});
+
+// A user-selected PDF stays on this device. It does not grant the server
+// access to the folder or send the document to an agent.
+const localPdf = () => `<button type="button" class="button secondary small" data-pick-pdf>${esc(t('Open a PDF from this device'))}</button>`;
+const pdfInput = $('#local-pdf');
+document.addEventListener('click', event => {
+  if (event.target.closest('[data-pick-pdf]')) pdfInput.click();
+});
+pdfInput.addEventListener('change', async () => {
+  const file = pdfInput.files?.[0];
+  pdfInput.value = '';
+  if (!file) return;
+  const token = ++viewer.token;
+  try {
+    if (!/\.pdf$/i.test(file.name) || await file.slice(0, 5).text() !== '%PDF-') return toast(t('Select a PDF file.'));
+    if (token !== viewer.token) return;
+    if ($('#path-dialog').open) $('#path-dialog').close();
+    releaseLocalPdf();
+    const localUrl = URL.createObjectURL(new Blob([file], { type: 'application/pdf' }));
+    const info = { name: file.name, size: file.size, mtime: file.lastModified, ref: {}, kind: 'pdf', localUrl };
+    Object.assign(viewer, { info, gallery: [], related: [], zoom: false });
+    $('#viewer').showModal();
+    drawViewer(token);
+  } catch (e) { toast(e.message); }
+});
 
 // What a run created or changed, by run: { at, status, data, loading }. Read again when its status changes, and every
 // 30 seconds while it goes on.
@@ -11524,7 +11753,7 @@ function drawProjectFiles(id) {
       ...rel.map((name, i) => `<button type="button" class="link-button" data-folder="${esc(at(i + 1))}">${esc(name)}</button>`)].join(' / ')}</div>`;
   }
   const html = `<div class="panel">
-      <div class="label">${esc(t('Files'))}</div>
+      <div class="folder-head"><div class="label">${esc(t('Files'))}</div>${localPdf()}</div>
       <p class="hint">${esc(t('Read only: open images, PDFs, tables and texts. Private files (.env, keys, .git) never show.'))}</p>
       ${roots && !roots.length ? `<div class="empty">${esc(t('No folder of this project on this computer yet.'))}</div>` : ''}
       ${choices ? `<div class="tabs file-roots">${choices}</div>` : ''}
@@ -11540,6 +11769,16 @@ document.addEventListener('submit', event => instructions.submit(event) || conte
 for (const query of [narrowQuery, phoneQuery]) query.addEventListener('change', drawInstructions);
 
 document.addEventListener('click', event => {
+  // Adjustment documents have a read-only native representation in the viewer.
+  const link = event.target.closest('a[href]');
+  if (link && link.origin === location.origin && link.pathname === '/api/files/raw' && !link.hasAttribute('download') && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    const params = new URL(link.href).searchParams;
+    if (/^(?:ajustes|adjustments)\.html?$/i.test(baseName(params.get('path') ?? params.get('file') ?? ''))) {
+      event.preventDefault();
+      openFile(Object.fromEntries(params));
+      return;
+    }
+  }
   if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event) || agentInstructions.click(event) || audience.click(event)) return;
   const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root], [data-open-folder]');
   if (!el) return;
@@ -11594,7 +11833,8 @@ $('#viewer-body').addEventListener('change', event => {
 });
 $('#viewer-close').addEventListener('click', () => $('#viewer').close());
 $('#viewer').addEventListener('close', () => {
-  viewer.token++;
+  if ($('#viewer').open) return;
+  releaseLocalPdf();
   $('#viewer-body').innerHTML = ''; // stops a PDF or a large image from staying in memory
 });
 // Phones: a swipe to the side goes to the next or previous image.

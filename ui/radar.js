@@ -7,7 +7,7 @@ export const RADAR_WHEN = ['created:7', 'created:30', 'created:90', 'updated:7',
 export const NO_TRACK = '-'; // the track filter's value for the ideas with no prefix in their title
 const DAY = 86400000;
 
-export const RADAR_DEFAULTS = Object.freeze({ q: '', sort: 'potential', statuses: [], track: '', potential: 0, effort: 0, risk: 0, when: '', open: null });
+export const RADAR_DEFAULTS = Object.freeze({ q: '', sort: 'potential', statuses: [], track: '', review: '', cell: '', potential: 0, effort: 0, risk: 0, when: '', open: null });
 
 /** The stored choice, cleaned: anything unknown or broken falls back to the default. */
 export function readRadarFilters(raw) {
@@ -26,6 +26,8 @@ export function readRadarFilters(raw) {
     sort: RADAR_SORTS.includes(s.sort) ? s.sort : RADAR_DEFAULTS.sort,
     statuses: Array.isArray(s.statuses) ? [...new Set(s.statuses.filter(x => typeof x === 'string'))].slice(0, 8) : [],
     track: typeof s.track === 'string' ? s.track.slice(0, 40) : '',
+    review: ['investigate', 'excluded', 'changed', 'unknown'].includes(s.review) ? s.review : '',
+    cell: typeof s.cell === 'string' && /^[1-5]-[1-5]$/.test(s.cell) ? s.cell : '',
     potential: level(s.potential),
     effort: level(s.effort),
     risk: level(s.risk),
@@ -78,9 +80,22 @@ const ORDERS = {
 };
 export const sortIdeas = (ideas, sort) => [...ideas].sort(ORDERS[sort] ?? byPotential);
 
+// Only explicit classifications at the start of a summary count. Do not
+// infer a decision from a score, a later mention or the owner's status.
+export function reviewTag(idea) {
+  const line = plain(idea.summary).trim().replace(/^(?:sem recomendacao|no recommendation)\s*·\s*\d{2}\/\d{2}\/\d{4}\.\s*/, '');
+  if (/^(?:saiu das promissoras na revisao|removed from the shortlist)\b/.test(line)) return 'changed';
+  if (/^(?:excluida na triagem|excluded at screening)\b/.test(line)) return 'excluded';
+  if (/^(?:promissora para investigar|unica pista da rodada a investigar|promising for investigation)\s*(?:[.!]|$)/.test(line)) return 'investigate';
+  return 'unknown';
+}
+
+export const scoreCell = idea => `${idea.scores?.potential}-${idea.scores?.effort}`;
+
 /** Whether an idea passes every filter but the status (the discarded ones keep their own list). */
 export function passes(idea, f, now = Date.now(), tracks = null) {
   const s = idea.scores ?? {};
+  if (f.review && reviewTag(idea) !== f.review) return false;
   if (f.potential && s.potential < f.potential) return false;
   if (f.effort && s.effort > f.effort) return false;
   if (f.risk && s.risk > f.risk) return false;
@@ -102,7 +117,7 @@ export function passes(idea, f, now = Date.now(), tracks = null) {
 /** How many filters are in use (the order is not a filter). A track gone from the radar doesn't count. */
 export function filtersInUse(f, tracks = []) {
   const track = f.track && tracks.some(x => sameTrack(x.track, f.track));
-  return [f.q.trim(), f.statuses.length, track, f.potential, f.effort, f.risk, f.when].filter(Boolean).length;
+  return [f.q.trim(), f.statuses.length, track, f.review, f.cell, f.potential, f.effort, f.risk, f.when].filter(Boolean).length;
 }
 
 /**
@@ -113,7 +128,8 @@ export function radarView(ideas, f, now = Date.now()) {
   const tracks = trackChoices(ideas);
   const kept = sortIdeas(ideas.filter(i => passes(i, f, now, tracks)), f.sort);
   const picked = s => (f.statuses.length ? f.statuses.includes(s) : s !== 'discarded');
-  const cards = kept.filter(i => i.status !== 'discarded' && picked(i.status));
-  const discarded = !f.statuses.length || f.statuses.includes('discarded') ? kept.filter(i => i.status === 'discarded') : [];
-  return { cards, discarded, tracks, shown: cards.length + discarded.length, total: ideas.length, inUse: filtersInUse(f, tracks) };
+  const grid = kept.filter(i => i.status !== 'discarded' && picked(i.status));
+  const cards = f.cell ? grid.filter(i => scoreCell(i) === f.cell) : grid;
+  const discarded = !f.statuses.length || f.statuses.includes('discarded') ? kept.filter(i => i.status === 'discarded' && (!f.cell || scoreCell(i) === f.cell)) : [];
+  return { cards, discarded, tracks, grid, shown: cards.length + discarded.length, total: ideas.length, inUse: filtersInUse(f, tracks) };
 }

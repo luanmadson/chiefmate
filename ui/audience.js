@@ -444,7 +444,7 @@ export class Audience {
     const ranked = new Map(cmp.projects.map(c => [c.id, c]));
     const order = [...cmp.projects.map(c => configured.find(p => p.id === c.id)).filter(Boolean), ...configured.filter(p => !ranked.has(p.id))];
     const unset = without.length
-      ? `<p class="aud-unset hint">${esc(t('Without the setting: {names}.', { names: without.map(p => p.name).join(', ') }))} ${esc(t('The manager fills it in the local settings.'))}</p>`
+      ? `<details class="aud-unset hint" data-keep-open="aud-unset"><summary>${esc(t('Sites without data settings ({count})', { count: without.length }))}</summary>${esc(t('Without the setting: {names}.', { names: without.map(p => p.name).join(', ') }))} ${esc(t('The manager fills it in the local settings.'))}</details>`
       : '';
     if (order.length < 2) return unset;
     const max = Math.max(...cmp.projects.map(c => c.share ?? 0), 0);
@@ -647,6 +647,36 @@ export class Audience {
     return `<section class="aud-detail" aria-labelledby="aud-detail-title"><h3 class="label" id="aud-detail-title">${esc(t('Detail'))}</h3>${parts.join('')}</section>`;
   }
 
+  // Keep the basis of each comparison explicit, including a zero baseline.
+  highlightsHtml(p) {
+    const { t, esc, locale } = this.fmt;
+    const b = p.breakdowns;
+    const activity = b?.activity;
+    const rows = [];
+    const entry = (title, value, note) => rows.push(`<div><span>${esc(title)}</span><strong>${esc(value)}</strong><small>${esc(note)}</small></div>`);
+    const current = p.summary?.last7?.visits;
+    const prior = p.summary?.previous7?.visits;
+    if (current != null && prior != null) {
+      const diff = current - prior;
+      entry(t('Change in visits'), (diff > 0 ? '+' : '') + number(diff, locale), t('{before} previously · {now} now', { before: number(prior, locale), now: number(current, locale) }));
+    }
+    const top = [...(b?.sections ?? [])].filter(x => x.last7?.pages != null).sort((x, y) => y.last7.pages - x.last7.pages)[0];
+    if (top?.last7.pages > 0) entry(t('Most viewed section'), top.name, t('{n} {count:page|pages}', counted(top.last7.pages, locale)));
+    if (activity?.started != null || activity?.finished != null) {
+      entry(t('Games started'), number(activity.started, locale), t('Finished: {n}', { n: number(activity.finished, locale) }));
+    }
+    if (activity?.downloads != null) entry(t('PDF downloads'), number(activity.downloads, locale),
+      activity.outside == null ? t('Last 7 days') : t('{count} without a referring page on the site', { count: number(activity.outside, locale) }));
+    if (!rows.length && !activity) return '';
+    const fold = (key, title, data, render) => !data?.length ? '' : `<details data-keep-open="aud-${key}-${esc(p.id)}">
+      <summary>${esc(title)}</summary><ul>${data.map(x => `<li>${render(x)}</li>`).join('')}</ul></details>`;
+    return `<section class="aud-highlights"><h3>${esc(t('Last 7 days'))}${p.today ? ' · ' + esc(t('Through {date}', { date: dayText(p.today, locale) })) : ''}</h3>
+      <div class="aud-insights">${rows.join('')}</div>
+      ${fold('games', t('Games by type · 30 days'), activity?.games, x => `<span>${esc(x.name)}</span><b>${esc(t('Started: {a} · Finished: {b}', { a: number(x.started, locale), b: number(x.finished, locale) }))}</b>`)}
+      ${fold('downloads', t('PDF downloads by page · 7 days'), activity?.pages, x => `<span>${esc(x.path)}</span><b>${esc(number(x.downloads, locale))}</b>`)}
+    </section>`;
+  }
+
   /** The project's panel: its name and actions, the state of its reads, its numbers, the chart and the detail. */
   projectHtml(p) {
     const { t, esc, locale } = this.fmt;
@@ -672,6 +702,7 @@ export class Audience {
       ${note}
       ${this.statusHtml(p)}
       ${p.summary ? this.tilesHtml(p) : ''}
+      ${this.highlightsHtml(p)}
       ${p.summary || p.series?.length ? this.chartHtml(p) : ''}
       ${this.detailHtml(p)}
       ${foot ? `<p class="hint aud-foot">${foot}</p>` : ''}

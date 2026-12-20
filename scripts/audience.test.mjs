@@ -366,3 +366,20 @@ test('the server: fetches a made-up endpoint, answers /api/audience, and the key
     }
   }
 });
+
+test('optional game and PDF metrics keep distinct periods, zeroes and missing days', () => {
+  const raw = { formato: 1, hoje: '2026-12-07',
+    dias: Array.from({ length: 7 }, (_, i) => ({ dia: `2026-12-0${i + 1}`, comecos: i, terminos: 0, downloads: 1 })),
+    jogosPorTipo: [{ tipo: 'Sample', comecos: 8, terminos: 3 }, { tipo: 'name@example.org', comecos: 25 }],
+    paginas: [{ caminho: '/page?source=test', downloads: 3 }, { caminho: '/missing', downloads: -1 }],
+    downloadsForaDoSite: 2 };
+  const x = normalizeAudience(raw).activity;
+  assert.deepEqual([x.started, x.finished, x.downloads, x.outside], [21, 0, 7, 2]);
+  assert.deepEqual(x.games, [{ name: 'Sample', started: 8, finished: 3 }]);
+  assert.deepEqual(x.pages, [{ path: '/page', downloads: 3 }]);
+  assert.equal(normalizeAudience({ formato: 1 }).activity, null);
+  raw.dias.pop();
+  raw.totais = { ultimos7: { downloads: 15 } };
+  const missing = normalizeAudience(raw).activity;
+  assert.deepEqual([missing.started, missing.finished, missing.downloads], [null, null, 15]);
+});
