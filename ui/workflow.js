@@ -39,6 +39,43 @@ export function windowReading(w, now) {
   return { past, used: !past && Number.isFinite(w?.used) ? w.used : null };
 }
 
+// Age and renewal are independent. The same twelve-hour interval as
+// USAGE_FRESH in src/attention.mjs flags an older sample. Only a renewal
+// invalidates a measured share, and only for the window that renewed.
+export function accountReading(a, now, { weeklyOnly = false } = {}) {
+  const u = a.usage ?? {};
+  const five = windowReading(u.five_hour, now);
+  const week = windowReading(u.seven_day, now);
+  const windows = weeklyOnly ? [week] : [five, week];
+  const stamp = Date.parse(u.updated);
+  const measured = windows.some(w => w.used != null);
+  const dated = Number.isFinite(stamp);
+  const older = dated && now - stamp > 12 * 3600_000;
+  const activeWeekHold = !!a.week_holds && week.used != null;
+  const activeSessionHold = !weeklyOnly && five.used != null && Number.isFinite(a.session?.pause) && five.used >= a.session.pause;
+  const login = a.login ?? {};
+  const signIn = !!(login.hold || login.signedOut || login.state === 'signed_out' || login.warning?.step === 'expired');
+  const status = a.standby ? 'standby' : signIn ? 'login' : activeWeekHold ? 'week' : activeSessionHold ? 'session'
+    : windows.some(w => w.used >= 0.9) ? 'high' : '';
+  return {
+    five, week, status, measured, updated: dated ? u.updated : null, older,
+    missing: windows.some(w => w.used == null), renewed: windows.some(w => w.past),
+  };
+}
+
+// A usage notice identifies the window and its reset. Discard the old
+// warning when that window expires, including between two server polls.
+export function noticeWindow(notice, account, now) {
+  if (notice.kind !== 'usage' || !account || account.credit) return undefined;
+  const key = ['five_hour', 'seven_day'].find(k => notice.id?.startsWith(`usage:${k}:`));
+  if (!key) return undefined;
+  const w = account.usage?.[key];
+  const { used } = windowReading(w, now);
+  if (used == null || used < 0.7 || !notice.id.startsWith(`usage:${key}:${w.resets ?? ''}:`)) return null;
+  const pause = key === 'five_hour' ? account.session?.pause : account.week_pause;
+  return { key, used, resets: w.resets, pause };
+}
+
 // A proposal can cite a run which has already settled. Only an outstanding delivery
 // or a wait reported by the queue can be presented as a current dependency.
 export function dependencies(waits, cards) {

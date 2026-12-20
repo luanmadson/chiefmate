@@ -1,5 +1,5 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
-import { agenda, dependencies, needsTotal, queueOverview, resultLine, resultOf, searchWords, suspendedMission, windowReading } from './workflow.js';
+import { accountReading, agenda, dependencies, needsTotal, noticeWindow, queueOverview, resultLine, resultOf, searchWords, suspendedMission, windowReading } from './workflow.js';
 import { appPath, offered, onThisComputer } from './afar.js';
 import { face as portrait, faceColor, faceStates, keepFaces } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
@@ -2043,14 +2043,11 @@ document.addEventListener('change', event => {
   $('[data-steer-apply]').disabled = !steerPick.chosen.size;
 });
 
-/** In progress's line of usage: the account's 5-hour window and week, with the way to Usage. */
+// Operations on a short screen takes over for the hidden status bar.
 function drawProgressUsage() {
-  const account = online ? state.usage?.account : null;
-  const html = account
-    ? `${esc([account.five_hour?.used, account.seven_day?.used].some(x => typeof x === 'number')
-      ? t('Usage: 5-hour window {five}, week {week}.', { five: percent(account.five_hour?.used), week: percent(account.seven_day?.used) })
-      : t('Usage: not read yet.'))} <a href="#usage">${esc(t('See Usage'))}</a>`
-    : '';
+  const a = online && state.usage?.account ? primaryAccount() : null;
+  const text = a && !a.credit ? accountTitle(a, accountReading(a, Date.now() + skew)) : '';
+  const html = text ? `${esc(text)} <a href="#usage">${esc(t('See Usage'))}</a>` : '';
   draw('#progress-usage', html, html);
 }
 
@@ -2527,6 +2524,30 @@ function markLongCalls() {
 }
 window.addEventListener('resize', markLongCalls);
 
+function usageNotices(items) {
+  const now = Date.now() + skew;
+  if (!items.length) return items;
+  const primary = primaryAccount();
+  const notices = items.flatMap(i => {
+    const a = i.account ? state.accounts?.find(x => x.id === i.account) : primary;
+    const w = noticeWindow(i, a, now);
+    if (w === undefined) return [i];
+    if (w === null) return [];
+    const label = w.key === 'five_hour' ? t('5 h') : t('Week');
+    const title = `${a.name} · ${label} ${percent(w.used)}`;
+    const read = readingFor(a, now);
+    const held = w.key === 'five_hour' ? read.status === 'session' : read.status === 'week';
+    const limit = held ? t('Tasks paused') : w.pause ? t('Pause at {share}', { share: percent(w.pause) }) : '';
+    const reset = resetLabel(w.resets, now, { t, locale: locale() });
+    const text = [limit, read.older && readingTime(read), reset].filter(Boolean).join(' · ');
+    return [{ ...i, title, text: text ? `· ${text}` : '', at: read.older ? null : read.updated }];
+  });
+  // Within each severity and read state, bring a sign-in or other
+  // owner request ahead of passive usage warnings.
+  const asks = i => !i.manager && ['account', 'reader-login', 'needs'].includes(i.kind);
+  return notices.sort((a, b) => a.level === b.level && !!a.seen === !!b.seen ? Number(asks(b)) - Number(asks(a)) : 0);
+}
+
 function alertsHtml() {
   // A permission asked shows there without its facts, as a way to them. The crew's calls have their bar, on every page,
   // in focus mode and under the folded header too. The band of notices shows on Usage only: what waits for the owner is
@@ -2534,7 +2555,7 @@ function alertsHtml() {
   // list them and mark them in the menu).
   const band = callsBar();
   if (focusMode() || topFolded() || currentView() !== 'usage') return band;
-  const list = bandItems();
+  const list = usageNotices(bandItems());
   const fresh = unseen(list);
   if (!fresh.length && !attnOpen) return band;
   // one notice; the others a quiet link away (ui/notices.js)
@@ -2945,6 +2966,83 @@ function drawToday() {
   drawStats(turns, queue, ended);
 }
 
+// The usage returned separately by the server belongs to the default
+// account. A weekly-only plan has no five-hour reading to wait for.
+function primaryAccount() {
+  const accounts = state?.accounts ?? [];
+  return accounts.find(a => a.default) ?? (accounts.length === 1 ? accounts[0] : { name: t('Claude'), usage: state?.usage?.account });
+}
+
+function readingFor(a, now) {
+  return accountReading(a, now, { weeklyOnly: a === state.codex && !a.usage?.five_hour });
+}
+
+const accountKey = a => `usage-account-${encodeURIComponent(a.id ?? 'default')}`;
+
+function usageStatus(read, compact = false) {
+  switch (read.status) {
+    case 'login': return compact ? t('Sign-in') : t('Check sign-in');
+    case 'standby': return t('On standby');
+    case 'week': return compact ? t('Paused') : t('Weekly pause');
+    case 'session': return compact ? t('5 h paused') : t('5-hour pause');
+    case 'high': return compact && read.week.used < 0.9 ? t('High 5 h usage') : t('High usage');
+    default: return '';
+  }
+}
+
+function readingTime(read, compact = false) {
+  if (!read.updated) return read.measured ? t('Time unknown') : '';
+  const sameDay = new Date(read.updated).toDateString() === new Date(Date.now() + skew).toDateString();
+  const when = sameDay ? clockTime(read.updated) : shortDate(read.updated);
+  if (compact && (read.older || !sameDay)) {
+    const minutes = Math.floor((Date.now() + skew - Date.parse(read.updated)) / 60_000);
+    if (minutes < 60) return minutes <= 0 ? t('now') : t('{minutes} min ago', { minutes });
+    const hours = Math.floor(minutes / 60);
+    return hours < 48 ? t('{hours} h ago', { hours }) : t('{days} d ago', { days: Math.floor(hours / 24) });
+  }
+  if (read.older) return t('Old reading · {when}', { when });
+  return compact ? when : t('Read {when}', { when });
+}
+
+function accountTitle(a, read) {
+  const window = w => w.past ? t('Renewed, no new reading yet') : w.used == null ? t('No reading') : percent(w.used);
+  const weekly = a === state.codex && !a.usage?.five_hour;
+  return [a.name, !weekly && `${t('5 h')} ${window(read.five)}`, `${t('Week')} ${window(read.week)}`,
+    usageStatus(read), readingTime(read)].filter(Boolean).join(' · ');
+}
+
+// Each shortcut opens its own account. Only weekly shares go on a phone.
+function usageShortcut(a, now, phone) {
+  const key = accountKey(a);
+  if (a.credit) {
+    const title = t('{account}: API credit of the month.', { account: a.name });
+    return `<a href="#usage" class="usage-shortcut" data-goto="${key}" title="${esc(title)}"><strong>${esc(a.name)}</strong><span>${esc(t('Credit'))} ${percent(a.credit.share)}</span></a>`;
+  }
+  const read = readingFor(a, now);
+  const weekly = a === state.codex && !a.usage?.five_hour;
+  const title = accountTitle(a, read);
+  const single = !phone && a !== state.codex && (state.accounts?.length ?? 0) <= 1;
+  const share = (label, w, raw) => {
+    const reset = single && !w.past ? resetLabel(raw?.resets, now, { t, locale: locale() }) : '';
+    const value = !phone && w.used == null ? `<b class="uncertain">${esc(w.past ? t('Renewed') : t('No reading'))}</b>`
+      : `<b class="num">${percent(w.used)}</b>`;
+    return `<span class="usage-window">${label ? esc(label) + ' ' : ''}${value}${reset ? ' · ' + esc(reset) : ''}</span>`;
+  };
+  const shares = phone ? share('', read.week) : [!weekly && share(t('5 h'), read.five, a.usage?.five_hour),
+    share(t('Week'), read.week, a.usage?.seven_day)].filter(Boolean).join(' ');
+  const status = usageStatus(read, phone);
+  const missing = phone ? read.week.used == null : read.missing;
+  const gap = phone && missing ? (read.week.past ? t('Renewed') : t('No reading')) : '';
+  const when = !read.measured || (phone && missing) ? '' : readingTime(read, phone);
+  const note = [status, gap].filter(Boolean).join(' · ');
+  const time = phone && read.older && when ? icon('clock') : '';
+  const stamp = (note ? `<strong>${esc(note)}</strong>` : '') + (when ? `<span class="sample-time">${time}${esc(when)}</span>` : '');
+  return `<a href="#usage" class="usage-shortcut" data-goto="${key}" data-status="${read.status}" title="${esc(title)}" aria-label="${esc(title)}">
+    <span class="usage-values"><strong>${esc(a.name)}</strong> ${shares}</span>
+    <span class="usage-stamp${read.older || missing ? ' uncertain' : ''}">${stamp}</span>
+  </a>`;
+}
+
 function drawStatusbar() {
   $('#statusbar').classList.toggle('offline', !online); // a lost connection shows on phones even while typing
   if (!online) {
@@ -2952,71 +3050,41 @@ function drawStatusbar() {
     draw('#statusbar', `off ${text}`, `<div class="group">${stateHtml([text, 'error'])}</div>`);
     return;
   }
-  const runs = going();
-  const { account } = state.usage;
-  if (phoneQuery.matches) {
-    const list = accountList();
-    const summary = list.map(a => `${a.name} ${percent(windowReading(a.usage?.seven_day, Date.now() + skew).used)}`);
-    const show = list.length <= 3 && !list.some(a => a.credit) && summary.join(' ').length <= 34;
-    const text = show ? `<span>${esc(t('Week'))}</span>${summary.map(x => `<span>${esc(x)}</span>`).join('')}` : esc(t('Accounts and usage'));
-    const bar = `<a class="usage-shortcut" href="#usage"><span>${text}</span>${icon('clock')}</a>`;
-    draw('#statusbar', bar, bar);
-    return;
-  }
-  let left;
-  // The work going on, or nothing running, is said once, by the focus line at the top: here only the queue (ui/notices.js)
-  const work = barWork(runs.length > 0, state.queue.filter(r => !archived(r.project)));
-  if (work?.kind === 'waiting') left = stateHtml([t("Waiting for the account's limit to reset"), 'warn']);
-  else if (work) left = stateHtml([t('{count} in the queue', { count: work.count }), 'info']);
-  else left = '';
-  const claude = state.ai.claude;
   const now = Date.now() + skew;
-  // Display only measurements from the current window, including on the desktop.
-  const share = w => percent(windowReading(w, now).used);
-  const usage = (cls, name, short, w) => {
-    const { past } = windowReading(w, now);
-    const renews = past ? esc(t('Renewed, no new reading yet')) : resetLabel(w?.resets, now, { t, locale: locale() });
-    const title = !past && w?.resets ? ` title="${esc(t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }))}"` : '';
-    return `<span class="${cls}"${title}><span class="sb-long">${esc(name)}</span><span class="sb-short">${esc(short)}</span> <span class="num">${share(w)}</span>${renews ? ` · ${esc(renews)}` : ''}</span>`;
-  };
-  const left5h = spare(account.five_hour, now, t);
-  // With more than one account, each one's 5-hour window and week, short (its name in full on a computer)
-  const accounts = state.accounts ?? [];
-  const perAccount = accounts.length > 1 ? accounts.map(a => {
-    if (a.credit) {
-      return `<span class="sb-account" title="${esc(t('{account}: API credit of the month.', { account: a.name }))}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('Credit'))} <span class="num">${percent(a.credit.share)}</span></span>`;
-    }
-    const title = t('{account}: 5-hour window {window}, plan week {week}.', { account: a.name, window: share(a.usage?.five_hour), week: share(a.usage?.seven_day) });
-    return `<span class="sb-account" title="${esc(title)}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('5 h'))} <span class="num">${share(a.usage?.five_hour)}</span> · ${esc(t('Week'))} <span class="num">${share(a.usage?.seven_day)}</span></span>`;
-  }) : null;
-  // The Codex account (state.codex), after the Claude ones: its week, and its 5-hour window when its plan has one
-  // (ChatGPT Pro has only the week: a phone, short of room, shows its share alone); on standby, said beside it.
-  const cx = state.codex;
-  const codex = cx ? (() => {
-    const { five_hour: five, seven_day: week } = cx.usage ?? {};
-    const title = five
-      ? t('{account}: 5-hour window {window}, plan week {week}.', { account: cx.name, window: share(five), week: share(week) })
-      : t('{account}: plan week {week}.', { account: cx.name, week: share(week) });
-    const weekName = five ? esc(t('Week')) : `<span class="sb-long">${esc(t('Week'))}</span>`;
-    const windows = [five ? `${esc(t('5 h'))} <span class="num">${share(five)}</span>` : '', `${weekName} <span class="num">${share(week)}</span>`].filter(Boolean).join(' · ');
-    return `<span class="sb-codex" title="${esc(title)}"><span class="sb-long">${esc(cx.name)}</span><span class="sb-short">${esc(cx.name.slice(0, 3))}</span> ${windows}${cx.standby ? ` · ${esc(t('On standby'))}` : ''}</span>`;
-  })() : '';
-  const right = [
-    `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
-    left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
-    `<a href="#usage" title="${esc(t('See Usage'))}" class="sb-usage">${(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]).join('')}${codex}</a>`,
-    `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
-  ].join('');
-  const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;
-  draw('#statusbar', html, html);
+  const phone = phoneQuery.matches;
+  const list = accountList();
+  const account = primaryAccount();
+  const { claude } = state.ai;
+  const work = barWork(going().length > 0, state.queue.filter(r => !archived(r.project)));
+  const left = work?.kind === 'waiting' ? stateHtml([t("Waiting for the account's limit to reset"), 'warn'])
+    : work ? stateHtml([t('{count} in the queue', { count: work.count }), 'info']) : '';
+  const read = readingFor(account, now);
+  const free = !account.credit && !read.older && read.five.used != null && (!read.status || read.status === 'high')
+    ? spare(account.usage?.five_hour, now, t) : null;
+  const summary = list.map(a => usageShortcut(a, now, phone)).join('');
+  const compact = phone && (list.length > 3 || list.some(a => a.credit));
+  const links = compact ? `<a class="usage-shortcut" href="#usage">${esc(t('Accounts and usage'))} ${icon('clock')}</a>`
+    : `${phone ? `<span class="usage-week">${esc(t('Week'))}</span>` : ''}${summary}`;
+  const html = `<div class="sb-run">${left}</div>
+    <span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>
+    ${free ? `<span class="sb-spare">${esc(account.name)} · ${esc(t('{free} spare, renews in {left}', { free: percent(free.free), left: free.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : ''}
+    <div class="sb-usage">${links}</div>
+    <span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`;
+  const key = $('#statusbar').contains(document.activeElement) && document.activeElement.dataset.goto;
+  if (draw('#statusbar', html, html) && key) {
+    [...document.querySelectorAll('#statusbar [data-goto]')].find(a => a.dataset.goto === key)?.focus({ preventScroll: true });
+  }
 }
-// The status bar's shortcut to the session's spending: to the Usage section, its panel in view. Not the browser's own jump to
-// #usage (the meters, at the top); a hidden section can't be scrolled, so the panel waits for showView's hashchange.
+// Wait for showView to make Usage visible before jumping to an account or the session controls.
 $('#statusbar').addEventListener('click', e => {
   const link = e.target.closest('a[data-goto]');
-  if (!link) return;
+  if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
-  const go = () => $(`#${link.dataset.goto}`)?.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' });
+  const go = () => {
+    const panel = document.getElementById(link.dataset.goto) ?? $('#usage');
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' });
+  };
   if (location.hash === link.hash) return go();
   addEventListener('hashchange', go, { once: true });
   location.hash = link.hash;
@@ -6295,24 +6363,17 @@ function accountsPanel() {
   };
   const list = state.accounts ?? [];
   const names = new Map((state.projects ?? []).map(p => [p.id, p.name || p.id]));
-  const renews = w => (w?.expired ? t('renewed {when}, no new reading yet', { when: shortDate(w.resets) }) : w?.resets ? t('renews {when} ({relative})',{ when: shortDate(w.resets), relative: relative(w.resets) }) : t('not measured yet'));
+  const now = Date.now() + skew;
   const card = a => {
     const u = a.usage ?? {};
-    const f = a.forecast;
+    const read = readingFor(a, now);
+    const f = read.five.used != null && !read.older ? a.forecast : null;
     const s = a.session ?? {};
     const mode = s.boost ? t('Spend all until {time}', { time: clockTime(s.boost.until) }) : s.configured?.mode === 'custom' ? t('Custom') : SESSION_MODES().find(m => m[0] === s.mode)?.[1] ?? s.mode;
     const spare = f ? t('About {left} of the window left unused at the renewal, at this pace.', { left: percent(f.left) }) : '';
     const login = a.login ?? {};
     const st = accountState(a, list);
     const resets = (state.plan?.resets ?? []).filter(g => g.available && g.account === a.id);
-    // the reading of its usage page on claude.ai, on a browser profile of its own (src/usagepage.mjs), when it is on
-    const reader = state.plan?.reader?.enabled ? (state.plan.readers ?? []).find(r => r.account === a.id) : null;
-    const readLine = !reader ? '' : reader.signIn
-      ? `<div class="hint">${esc(t('claude.ai: the reading needs you to sign in with this account.'))} <button type="button" class="button secondary small" data-reader="login" data-account="${esc(a.id)}">${esc(t('Open the sign-in window'))}</button></div>`
-      : [reader.status?.read_at ? t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }) : '',
-        // a failing reading stays a line here once its notice is seen (src/attention.mjs)
-        reader.status?.error ? t('The last attempt failed ({when}): {error}', { when: shortDate(reader.status.attempted), error: reader.status.error }) : '']
-        .filter(Boolean).map(line => `<div class="hint">${esc(line)}</div>`).join('');
     const tabs = SESSION_MODES().map(([key, label, about]) =>
       `<button type="button" class="tab${key === s.configured?.mode ? ' active' : ''}" aria-pressed="${key === s.configured?.mode}" data-session-mode="${key}" data-account="${esc(a.id)}" title="${esc(about)}">${esc(label)}</button>`).join('');
     // its folder, who is signed in (and who should be, when another one is), until when, and whether its crew waits
@@ -6327,19 +6388,19 @@ function accountsPanel() {
       ? `<button type="button" class="button account-action" data-account-assist="${esc(a.id)}"${st.action.move ? ' data-move' : ''}>${esc(st.action.label)}</button>`
       : st.action ? `<div class="hint account-elsewhere">${esc(t('To sign in, open the app on the computer where Chiefmate runs.'))}</div>` : '';
     const switches = (state.accountSwitches ?? []).filter(s => s.from === a.id || s.to === a.id).slice(0, 5);
-    return `<div class="account-card" data-state="${esc(st.kind)}">
-      <div class="account-head"><strong>${esc(a.name)}</strong>${a.credit ? `<span class="tag">${esc(t('API'))}</span>` : ''}${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="account-state">${stateHtml([st.label, st.kind])}</span></div>
+    return `<div class="account-card" id="${accountKey(a)}" tabindex="-1" data-state="${esc(st.kind)}">
+      <div class="account-head"><strong>${esc(a.name)}</strong>${a.credit ? `<span class="tag">${esc(t('API'))}</span>` : ''}${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="account-state">${stateHtml([st.kind === 'ok' ? t('Sign-in OK') : st.label, st.kind])}</span></div>
+      ${a.credit ? '' : accountStamp(a, read)}
       ${st.note ? `<div class="account-note"${st.yours ? ' data-yours' : ''}>${esc(st.note)}</div>` : ''}
       <dl class="account-facts">${facts.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? ` data-tone="${tone}"` : ''}>${esc(v)}</dd>`).join('')}</dl>
       ${action}
-      ${a.credit ? creditCard(a) : `${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
-      ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
+      ${a.credit ? creditCard(a) : `${usageMeter(t('5-hour window'), u.five_hour, now, spare)}
+      ${usageMeter(t("Plan's week"), u.seven_day, now, a.week_pause ? t('Pause at {share}', { share: percent(a.week_pause) }) : '')}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
       <div class="hint">${esc(t('{mode}: {count} {count:run|runs} at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
       ${startLine(s)}`}
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
-      ${readLine}
       ${a.credit ? '' : windowResetHtml(a)}
       ${switches.length ? `<details class="account-switches" data-keep-open="account-switches-${esc(a.id)}"><summary>${esc(t('Latest switches ({count})', { count: switches.length }))}</summary><ul>${switches.map(s => `<li><span class="hint">${esc(shortDate(s.at))}</span> ${esc(accountSwitchText(s, list))}</li>`).join('')}</ul></details>` : ''}
     </div>`;
@@ -6351,7 +6412,42 @@ function accountsPanel() {
     </div>`;
 }
 
-const usageResets = w => (w?.expired ? t('Renewed {when}, no new reading yet.', { when: shortDate(w.resets) }) : w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
+// Keep the site reader distinct from the measurements reported by the tool.
+// A failed web read must not turn a dated site snapshot into a current share.
+function accountStamp(a, read) {
+  const status = usageStatus(read);
+  const reader = a !== state.codex && state.plan?.reader?.enabled && ((state.plan.readers ?? []).find(r => r.account === a.id)
+    ?? (state.accounts?.length === 1 ? state.plan.reader : null));
+  const label = readingTime(read) || t('No reading');
+  const signIn = reader?.signIn;
+  const web = reader?.status;
+  const source = a === state.codex ? 'Codex' : 'Claude Code';
+  const stamp = `<div class="account-stamp" data-status="${read.status}">
+    ${status ? `<strong>${esc(status)}</strong>` : ''}
+    <span class="${read.older ? 'uncertain' : ''}">${esc(source)} · ${esc(label)}</span>
+  </div>`;
+  if (signIn) return stamp + `<div class="reader-issue">${esc(t('claude.ai: the reading needs you to sign in with this account.'))}
+    <button type="button" class="button secondary small" data-reader="login" data-account="${esc(a.id)}">${esc(t('Open the sign-in window'))}</button></div>`;
+  if (!web?.read_at && !web?.error && !web?.warning) return stamp;
+  const history = web.read_at ? t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(web.read_at), session: percent(web.five_hour), week: percent(web.seven_day) }) : '';
+  const problem = web.error ? t('The last attempt failed ({when}): {error}', { when: shortDate(web.attempted), error: web.error }) : web.warning;
+  const title = web.error ? t('Website reading failed') : web.warning ? t('Website reading warning') : t('Website reading');
+  return stamp + `<details class="reader-source" data-keep-open="source-${accountKey(a)}">
+    <summary${problem ? ' class="uncertain"' : ''}>${esc(title)} · ${esc(shortDate(web.attempted ?? web.read_at))}</summary>
+    ${problem ? `<p>${esc(problem)}</p>` : ''}${history ? `<p>${esc(history)}</p>` : ''}
+  </details>`;
+}
+
+function usageMeter(label, w, now, extra = '') {
+  const { used, past } = windowReading(w, now);
+  const dated = Number.isFinite(Date.parse(w?.resets));
+  const timing = past ? dated ? t('Renewed {when}, no new reading yet.', { when: shortDate(w.resets) }) : t('Renewed, no new reading yet')
+    : dated ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '';
+  const hint = [timing, extra].filter(Boolean).join(' ');
+  if (used == null) return `<div class="meter no-reading"><div class="meter-top"><span>${esc(label)}</span><strong>${esc(t('No reading'))}</strong></div>
+    ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
+  return meter(label, used, percent(used), esc(hint));
+}
 
 /** A plan's window by its length: the 5-hour window, the week, or its days or hours. */
 function windowLabel(minutes) {
@@ -6363,36 +6459,36 @@ function windowLabel(minutes) {
 }
 
 /** A panel with the plan of Codex or Grok, as the tool last read it (src/tools.mjs): a window already reset shows no share. */
-function toolPlanPanel(name, reading, hint) {
+function toolPlanPanel(name, reading, hint, account = null) {
+  const now = Date.now() + skew;
   const plan = reading?.plan ? ` · ${reading.plan.charAt(0).toUpperCase()}${reading.plan.slice(1)}` : '';
-  const meters = (reading?.windows ?? []).map(w => (w.resets && Date.parse(w.resets) <= Date.now()
-    ? meter(windowLabel(w.minutes), 0, '—', esc(t('Reset {when}: not measured since.', { when: shortDate(w.resets) })))
-    : meter(windowLabel(w.minutes), w.used, percent(w.used), esc(usageResets(w)))));
-  return `<div class="panel">
+  const meters = (reading?.windows ?? []).map(w => usageMeter(windowLabel(w.minutes), w, now));
+  const target = account ? ` id="${accountKey(account)}" tabindex="-1"` : '';
+  return `<div class="panel"${target}>
       <div class="label">${esc(name + plan)}</div>
+      ${account ? accountStamp(account, readingFor(account, now)) : ''}
       ${meters.join('')}
-      <div class="hint">${esc(hint)}</div>
+      ${account && reading?.updated ? '' : `<div class="hint">${esc(hint)}</div>`}
     </div>`;
 }
 
 function drawUsage() {
   const { limits: l, account: u, tools = {} } = state.usage;
-  const measured = u.updated
-    ? t('Measured {when}, from what Claude Code reports on every run.', { when: shortDate(u.updated) })
-    : t('Measured on the next agent run, from what Claude Code reports.');
+  const now = Date.now() + skew;
+  const primary = primaryAccount();
   const steps = (tools.steps ?? []).map(s => `<tr><td>${esc(s.name)}</td><td class="num" data-th="${esc(t('Today'))}">${s.today}</td><td class="num" data-th="${esc(t('Last 7 days'))}">${s.week}</td></tr>`);
-  const many = (state.accounts ?? []).length > 1;
+  const many = (state.accounts ?? []).length > 1 || !!primary.credit || readingFor(primary, now).status === 'login';
   const html = `${many ? accountsPanel() : ''}<div class="usage-grid">
-    ${many ? '' : `<div class="panel">
-      <div class="label">${esc(t('Your Claude account'))}</div>
-      ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc(usageResets(u.five_hour)))}
-      ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc(usageResets(u.seven_day)))}
-      <div class="hint">${esc(measured)}</div>
+    ${many ? '' : `<div class="panel" id="${accountKey(primary)}" tabindex="-1">
+      <div class="label">${esc(primary.name || t('Your Claude account'))}</div>
+      ${accountStamp(primary, readingFor(primary, now))}
+      ${usageMeter(t('5-hour window'), u.five_hour, now)}
+      ${usageMeter(t("Plan's week"), u.seven_day, now)}
       ${windowResetHtml(state.accounts?.[0])}
     </div>`}
     ${toolPlanPanel(tools.codex?.plan ? 'Codex · ChatGPT' : 'Codex', tools.codex, tools.codex?.updated
       ? t("Read {when}, from what Codex last reported on this computer, in your sessions or the crew's steps.", { when: shortDate(tools.codex.updated) })
-      : t('Not measured yet: Codex reports its plan once it runs on this computer.'))}
+      : t('Not measured yet: Codex reports its plan once it runs on this computer.'), state.codex)}
     ${toolPlanPanel('Grok', tools.grok, tools.grok?.updated
       ? t('Read {when}, from what Grok last wrote in its log: it checks its plan when you open it in a terminal.', { when: shortDate(tools.grok.updated) })
       : t('Not measured yet: Grok writes its plan in its log once you open it in a terminal.'))}
@@ -6473,17 +6569,18 @@ function drawSystem() {
     const { used, past } = windowReading(w, now);
     const width = Math.max(0, Math.min(100, Math.round((used ?? 0) * 100)));
     const renews = past ? t('Renewed, no new reading yet') : w?.resets ? t('renews {when}', { when: whenShort(w.resets) }) : '';
-    return `<div><div class="bar${(used ?? 0) >= 0.9 ? ' hi' : ''}"><i style="width:${width}%"></i></div><small>${esc([what(percent(used)), renews].filter(Boolean).join(' · '))}</small></div>`;
+    const value = what(used == null ? t('No reading') : percent(used));
+    const bar = used == null ? '' : `<div class="bar${used >= 0.9 ? ' hi' : ''}"><i style="width:${width}%"></i></div>`;
+    return `<div>${bar}<small>${esc([value, renews].filter(Boolean).join(' · '))}</small></div>`;
   };
   const accounts = accountList();
   const account = a => {
     const five = a.usage?.five_hour;
     const week = a.usage?.seven_day;
-    const read = windowReading(five, now);
-    const paused = (a.week_holds && !windowReading(week, now).past) || (read.used != null && typeof a.session?.pause === 'number' && read.used >= a.session.pause);
-    const status = a.standby ? t('On standby') : a.login?.hold || paused ? t('Tasks paused') : '';
-    const updated = a.usage?.updated;
-    const title = `<span class="lb">${esc(a.name)}${status ? `<small class="account-note">${esc(status)}</small>` : ''}${updated ? `<small>${esc(t('Read {when}', { when: whenShort(updated) }))}</small>` : ''}</span>`;
+    const read = readingFor(a, now);
+    const status = a.credit ? '' : usageStatus(read);
+    const when = a.credit ? '' : readingTime(read) || t('No reading');
+    const title = `<span class="lb" data-status="${read.status}">${esc(a.name)}${status ? `<small class="account-note">${esc(status)}</small>` : ''}${when ? `<small class="${read.older ? 'uncertain' : ''}">${esc(when)}</small>` : ''}</span>`;
     if (a.credit) return `${title}<div><div class="bar"><i style="width:${Math.min(100, Math.round((a.credit.share ?? 0) * 100))}%"></i></div><small>${esc(t('{share} of the API credit of the month', { share: percent(a.credit.share) }))}</small></div><div></div>`;
     const short = a === state.codex && !five ? '' : meter(five, share => t('{share} of the 5-hour window', { share }));
     return title + (short || '<div class="no-window"></div>') + meter(week, share => t('{share} of the week', { share }));

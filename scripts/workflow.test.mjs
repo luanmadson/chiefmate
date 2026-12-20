@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agenda, dependencies, needsTotal, queueOverview, resultLine, resultOf, searchWords, windowReading } from '../ui/workflow.js';
+import { accountReading, agenda, dependencies, needsTotal, noticeWindow, queueOverview, resultLine, resultOf, searchWords, windowReading } from '../ui/workflow.js';
 
 test('search matches a reference or words across fields, without accents or case', () => {
   const item = ['EX-203', 'Revisão do catálogo', 'Edição', null];
@@ -35,6 +35,63 @@ test('an expired reading and an absent window are different from measured zero',
   assert.deepEqual(windowReading({ used: 1, expired: true }, now), { past: true, used: null });
   assert.deepEqual(windowReading(undefined, now), { past: false, used: null });
   assert.deepEqual(windowReading({ used: 0, resets: new Date(now + 1).toISOString() }, now), { past: false, used: 0 });
+});
+
+test('a previous reading can still describe the week after the short window renews', () => {
+  const now = Date.parse('2026-01-02T12:00:00Z');
+  const usage = {
+    updated: '2026-01-01T22:00:00Z',
+    five_hour: { used: 0.97, resets: '2026-01-02T03:00:00Z' },
+    seven_day: { used: 0.92, resets: '2026-01-05T12:00:00Z' },
+  };
+  const a = { usage, week_holds: false, session: { pause: 0.85 } };
+  const before = accountReading(a, now);
+  assert.equal(before.older, true);
+  assert.equal(before.renewed, true);
+  assert.equal(before.status, 'high');
+  assert.equal(before.five.used, null);
+  assert.equal(before.week.used, 0.92);
+  assert.equal(accountReading({ ...a, week_holds: true }, now).status, 'week');
+  const later = accountReading({ ...a, week_holds: true }, Date.parse(usage.seven_day.resets));
+  assert.equal(later.status, '');
+  assert.equal(later.measured, false);
+  const fresh = accountReading({ usage: { ...usage, updated: new Date(now).toISOString(), five_hour: { used: 0 } } }, now);
+  assert.equal(fresh.older, false);
+  assert.equal(fresh.missing, false);
+  assert.equal(fresh.five.used, 0);
+});
+
+test('a missing timestamp, a measured zero and a plan without a short window stay distinct', () => {
+  const now = Date.parse('2026-01-02T12:00:00Z');
+  const usage = { seven_day: { used: 0 } };
+  assert.equal(accountReading({ usage }, now).missing, true);
+  const week = accountReading({ usage }, now, { weeklyOnly: true });
+  assert.equal(week.missing, false);
+  assert.equal(week.measured, true);
+  assert.equal(week.updated, null);
+  assert.equal(week.older, false);
+  assert.equal(accountReading({ usage: { updated: 'invalid' } }, now).updated, null);
+  assert.equal(accountReading({ usage: { updated: '2026-01-02T00:00:00Z' } }, now).older, false);
+  assert.equal(accountReading({ usage: { updated: '2026-01-02T00:00:00Z' } }, now + 1).older, true);
+  const plan = { usage: { five_hour: { used: 0.88 } }, session: { pause: 0.85 } };
+  assert.equal(accountReading(plan, now).status, 'session');
+  assert.equal(accountReading({ ...plan, login: { hold: {} } }, now).status, 'login');
+  assert.equal(accountReading({ ...plan, standby: true }, now).status, 'standby');
+  assert.equal(accountReading({ ...plan, session: { pause: null } }, now).status, '');
+  assert.equal(accountReading({ ...plan, usage: { five_hour: { expired: true, used: 1 } } }, now).status, '');
+});
+
+test('a warning follows its measured window and never reuses the previous reset or a generic notice', () => {
+  const resets = '2026-01-05T12:00:00Z';
+  const now = Date.parse(resets) - 500;
+  const notice = { kind: 'usage', id: `usage:seven_day:${resets}:0.9` };
+  const a = { usage: { seven_day: { used: 0.92, resets }, five_hour: { used: 0.79 } }, week_pause: 0.98, session: { pause: 0.86 } };
+  assert.deepEqual(noticeWindow(notice, a, now), { key: 'seven_day', resets, used: 0.92, pause: 0.98 });
+  assert.equal(noticeWindow(notice, a, now + 500), null);
+  assert.equal(noticeWindow({ ...notice, id: 'usage:seven_day:other:0.9' }, a, now), null);
+  assert.equal(noticeWindow({ ...notice, id: 'usage:five_hour::0.7' }, a, now).pause, 0.86);
+  assert.equal(noticeWindow({ ...notice, kind: 'reader' }, a, now), undefined);
+  assert.equal(noticeWindow(notice, { ...a, credit: {} }, now), undefined);
 });
 
 test('only a current delivery or a reported wait establishes a dependency', () => {

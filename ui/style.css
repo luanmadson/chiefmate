@@ -90,6 +90,8 @@
   --cat-base: #5f5b55; --cat-settings: #8f5a00; --cat-project: #1d5fc8; --cat-memory: #6544c0;
   color-scheme: light;
 }
+/* Paper's footer is darker than the page behind its account panels. */
+:root[data-base="papel"] .statusbar { --error: #ac3226; }
 /* Board: a dark menu and header around a light working area */
 :root[data-base="lousa"] {
   --bg: #edf0f4; --nav: #1d2731; --panel: #ffffff; --raised: #f6f8fa; --hover: #e9edf2; --line: #dce2e9; --line-strong: #c6ced8;
@@ -101,7 +103,7 @@
   color-scheme: light;
 }
 /* Board's frame is dark: its own tones, and the tints made again from them */
-:root[data-base="lousa"] :is(.app-header, .nav, .tabbar) {
+:root[data-base="lousa"] :is(.app-header, .nav, .tabbar, .statusbar) {
   --bg: #1d2731; --panel: #1d2731; --raised: #2a3644; --hover: #26313d; --line: #2c3846; --line-strong: #3d4a5a;
   --text: #d3dbe3; --strong: #f1f4f7; --muted: #9aa8b5; --faint: #8592a0;
   --accent: #8fbaff; --on-accent: #0e1013; --ok: #6fcf9a; --error: #ff8a7a; --warn: #f2b64a; --info: #b4bfca;
@@ -453,13 +455,51 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .statusbar { grid-area: status; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 0 14px; min-height: 2rem; font-size: 0.86rem; color: var(--muted); background: var(--nav); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .statusbar .group { display: flex; gap: 18px; align-items: center; overflow: hidden; }
 .statusbar .num { color: var(--text); }
-.statusbar .sb-short { display: none; }
 /* Little time left in the 5-hour window and much of it unused: a quiet white mark with the way to the session's settings */
 .statusbar .sb-spare { color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent); padding: 1px 7px; }
 .statusbar .sb-spare a { text-decoration: underline; text-underline-offset: 2px; }
-/* The account's usage, said only in this bar, opens Usage */
-.statusbar .sb-usage { display: flex; gap: inherit; min-width: 0; overflow: hidden; color: inherit; text-decoration: none; }
-.statusbar .sb-usage:hover .num, .statusbar .sb-usage:focus-visible .num { color: var(--link); }
+/* The account name, share and time form a single link to that account. */
+.statusbar { min-width: 0; container: status / inline-size; gap: .9rem; }
+.statusbar .sb-run { margin-right: auto; min-width: 0; white-space: normal; }
+.statusbar .sb-usage { display: flex; align-items: stretch; justify-content: end; min-width: 0; }
+.statusbar .usage-shortcut { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: .09rem; min-width: 0; padding: .27rem .9rem; font-size: max(11px,var(--fs-xs)); line-height: 1.24; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+.usage-shortcut + .usage-shortcut { border-left: 1px solid var(--line-strong); }
+.usage-shortcut:hover { text-decoration: none; background: var(--hover); }
+.usage-shortcut:focus-visible { outline-offset: -2px; }
+.usage-values { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .64rem; }
+.usage-values strong { color: var(--strong); }
+.usage-window { font-variant-numeric: tabular-nums; }
+.usage-stamp { color: var(--muted); font-variant-numeric: tabular-nums; }
+.usage-stamp:empty { display: none; }
+.usage-stamp strong + .sample-time::before { content: " · "; }
+.usage-stamp strong + .sample-time:has(.ic)::before { content: " "; }
+.usage-stamp .sample-time:has(.ic) { white-space: nowrap; }
+.usage-stamp .sample-time .ic { width: .82em; height: .82em; margin-right: .2em; vertical-align: -.04em; }
+@container status (max-width: 21rem) {
+  .usage-stamp:not(.uncertain) strong + .sample-time { display: none; }
+  .usage-stamp strong + .sample-time::before { content: ""; }
+  .usage-stamp .sample-time { display: block; }
+}
+.usage-stamp strong, .account-stamp strong { color: var(--text); font-weight: 600; }
+.usage-shortcut[data-status=""] .usage-stamp.uncertain strong { color: var(--warn); }
+.uncertain, .usage-stamp.uncertain, .acct .lb small.uncertain { color: var(--warn); }
+.usage-shortcut[data-status="high"] .usage-stamp strong,
+.account-stamp[data-status="high"] strong, .acct .lb[data-status="high"] .account-note { color: var(--warn); }
+.usage-shortcut:is([data-status="week"],[data-status="session"],[data-status="login"]) .usage-stamp strong,
+.account-stamp:is([data-status="week"],[data-status="session"],[data-status="login"]) strong,
+.acct .lb:is([data-status="week"],[data-status="session"],[data-status="login"]) .account-note { color: var(--error); }
+@container status (max-width: 68rem) {
+  .sb-desk { display: none; }
+  .statusbar .usage-shortcut { padding-inline: .56rem; }
+  .usage-values { gap: 0 .4rem; }
+}
+@container status (max-width: 53rem) {
+  .statusbar .sb-run, .statusbar .sb-spare { display: none; }
+  .sb-usage { width: 100%; }
+  .statusbar .usage-shortcut { flex: 1 1 0; align-items: center; padding-inline: .24rem; text-align: center; }
+  .usage-values { justify-content: center; gap: 0 .35rem; }
+  .usage-week { display: flex; align-items: center; }
+}
 
 /* Common parts */
 .panel { background: var(--panel); border: 1px solid var(--line); padding: 14px 16px; }
@@ -574,7 +614,20 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .account-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 10px; }
 .account-head strong { color: var(--strong); font-weight: 600; }
 .account-head .button, .account-head .account-state { margin-left: auto; }
-/* Its state at a glance: a line on the left in its color when something is wrong or waits for the owner */
+#usage [tabindex="-1"] { scroll-margin-block-start: .5rem; }
+#usage [tabindex="-1"]:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.account-stamp { display: flex; gap: .12rem .8rem; flex-wrap: wrap; align-items: baseline; color: var(--text); font-size: var(--fs-sm); margin: .34rem 0 .6rem; }
+.reader-source, .reader-issue { font-size: var(--fs-sm); padding: .34rem .6rem; margin-bottom: .68rem; background: var(--panel); overflow-wrap: anywhere; }
+.reader-source summary { color: var(--strong); cursor: pointer; }
+.reader-source summary.uncertain { color: var(--warn); }
+.reader-source p { margin: .4rem 0 .22rem; }
+.reader-issue, .meter.no-reading strong { color: var(--warn); }
+.sb-spare { white-space: normal; min-width: 0; }
+.meter.no-reading .meter-top { flex-wrap: wrap; gap: .1rem .5rem; }
+@media (max-width: 600px) {
+  .reader-source summary { padding-block: .55rem; min-height: 44px; }
+}
+
 /* What the state means; white when it is the owner's to do (a sign-in only they can authorize) */
 .account-note { margin: -2px 0 10px; padding: 6px 10px; background: var(--panel); font-size: 0.962rem; line-height: 1.5; }
 .account-note[data-yours] { background: var(--accent-bg); color: var(--strong); }
@@ -1657,7 +1710,7 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 
 /* Narrow windows */
 @media (max-width: 900px) {
-  .app { grid-template: "title" auto "nav" auto "alerts" auto "content" 1fr "status" 28px / 1fr; }
+  .app { grid-template: "title" auto "nav" auto "alerts" auto "content" 1fr "status" auto / 1fr; }
   .nav { flex-direction: row; gap: 0; overflow-x: auto; padding: 0 0.6rem; border-right: 0; border-bottom: 1px solid var(--line); }
   .nav a { flex: none; border-left: 0; border-bottom: 2px solid transparent; white-space: nowrap; }
   .nav a.active { border-bottom-color: var(--accent); box-shadow: none; background: transparent; }
@@ -2365,14 +2418,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .away, .energy { min-width: var(--touch); justify-content: center; }
   .away-notice { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
   .away-notice select { font-size: 16px; }
-  /* The status bar keeps only the account's usage, short (or the lost connection); the spare mark, while it lasts (under an hour), takes the whole bar */
-  .statusbar { height: 28px; }
-  .statusbar:not(.offline) .sb-run, .statusbar .sb-desk, .statusbar .sb-long, .statusbar:has(.sb-spare) :is(.sb-five, .sb-week) { display: none; }
-  .statusbar .sb-short { display: inline; }
-  /* With several accounts, each one's window and week stay; the spare mark and the Codex account give way (no room:
-     a number cut at the edge would mislead; the Usage section has them) */
-  .statusbar:has(.sb-account) :is(.sb-spare, .sb-codex) { display: none; }
-  .statusbar .group:has(.sb-account) { gap: 10px; }
+  .statusbar .sb-run, .statusbar .sb-desk, .statusbar .sb-spare { display: none; }
+  .statusbar .sb-usage { width: 100%; justify-content: center; }
   /* A lost connection is said whole, on two lines if needed, instead of scrolling sideways */
   .statusbar.offline { height: auto; min-height: 28px; padding-block: 4px; white-space: normal; overflow: hidden; }
   .statusbar.offline .group { flex: 1 1 auto; min-width: 0; }
@@ -3940,10 +3987,6 @@ html.assistant-view #live-head .primary { overflow-wrap: anywhere; }
   .power-alert .titlebar-right { max-width: 100%; }
   .titlebar.power-alert .power { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; order: -2; }
   .power-alert .power-chip .state { white-space: normal; }
-  .usage-shortcut { display: flex; width: 100%; justify-content: center; gap: 6px; align-items: center; color: var(--text); }
-  .usage-shortcut b { display: none; }
-  .statusbar:not(.offline) { height: auto; min-height: 32px; }
-  .statusbar .usage-shortcut { white-space: normal; min-width: 0; overflow-wrap: anywhere; text-align: center; min-height: 32px; }
   .nav a[data-view] .nav-name { overflow-wrap: anywhere; white-space: normal; line-height: 1.15; }
   #project-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible; gap: 4px; }
   #project-tabs .tab { gap: 3px; min-height: 44px; justify-content: center; text-align: center; font-size: 0.93rem; white-space: normal; overflow-wrap: anywhere; }
@@ -4123,11 +4166,10 @@ html.assistant-view #live-head .primary { overflow-wrap: anywhere; }
 #view-decisions article.ask .eff b { color: var(--strong); }
 #view-decisions article.ask .opts:not(:empty) { margin-top: .56rem; padding-top: .56rem; border-top: 1px solid var(--line); }
 @media (max-width: 600px) {
-  .statusbar:not(.offline) { padding: 0 8px; }
-  .statusbar .usage-shortcut { min-height: 44px; }
-  .statusbar .usage-shortcut span { display: inline-flex; gap: 0.4rem; flex-wrap: wrap; justify-content: center; }
-  .usage-shortcut span > span { white-space: nowrap; }
-  .statusbar .usage-shortcut .ic { flex: none; }
+  .statusbar:not(.offline) { padding: 0 .35rem; }
+  .statusbar .usage-shortcut { min-height: 44px; flex: 1 1 0; align-items: center; text-align: center; font-size: max(11px,.8rem); padding: .18rem .2rem; }
+  .usage-values { justify-content: center; gap: 0 .35rem; }
+  .usage-week { padding-right: .2rem; font-size: max(11px,.8rem); }
   #project-tabs .tab { flex-wrap: wrap; }
   #project-tabs .menu-item { white-space: normal; }
   .mission-summary .num { white-space: normal; }
