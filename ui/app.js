@@ -143,7 +143,8 @@ function confirmDialog(title, text, yes, final = '') {
   $('#confirm-text').textContent = text;
   $('#confirm-final').textContent = final;
   $('#confirm-final').hidden = !final;
-  $('#confirm-yes').textContent = yes;
+  $('#confirm-yes').textContent = yes ?? t('Close');
+  $('#confirm button[value="no"]').hidden = yes == null;
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }));
@@ -225,7 +226,7 @@ const UNDO_MS = 10_000;
 const decisionWord = code => ({
   pending: t('pending'), open: t('open'), later: t('left for later'), postponed: t('back to Planning, as Future'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
   answered: t('answered'), done: t('done'), allowed: t('allowed'), refused: t('refused'), merged: t('merged'), future: t('later'),
-  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'), preview_asked: t('preview asked'),
+  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'), preview_asked: t('preview asked'), review_started: t('final review requested'),
 }[code] ?? code);
 
 /**
@@ -3454,7 +3455,7 @@ function decisionSummary(c, facts) {
     row(approval, facts.change, 'effect'),
     row(verdict, facts.recommendation, 'advice'),
   ].join('');
-  const none = c.kind === 'merge' && !facts.recommendation && !c.sessionPr && !c.hold
+  const none = c.kind === 'merge' && !c.localReview && !facts.recommendation && !c.sessionPr && !c.hold
     ? c.reviewedBy ? t('No recommendation: the review wrote none. Read its verdict in the details.') : t('No recommendation: the manager has not reviewed this delivery yet.') : '';
   return (lines ? `<dl class="decision-facts">${lines}</dl>` : '')
     + (none ? `<p class="rec none">${icon('eye')}${esc(none)}</p>` : '');
@@ -3954,12 +3955,44 @@ async function askPreviews(list) {
   await refresh();
 }
 
+// The review stays off the approval path. Check the branch even when an opinion is already on file.
+async function openLocalReview(c, button) {
+  button.disabled = true;
+  const ask = (action, shown) => api('/api/decide', { card: c.id, action, head: shown?.head, rev: shown?.rev });
+  try {
+    let result = await ask('check-review');
+    if (result.done === 'review_preview') {
+      const text = [
+        c.title,
+        result.changed ? t('The version changed. Request a new review.') : '',
+        t('The manager will read the request, reports and local changes for version {version} using {tool} on {account}.', {
+          version: result.head.slice(0, 10), tool: result.tool, account: result.account,
+        }),
+        t('This uses the account plan once. It does not repeat the task, approve, send or merge anything.'),
+      ].filter(Boolean).join('\n\n');
+      if (!await confirmDialog(t('Request final review'), text, t('Request review'))) return;
+      result = await ask('request-review', result);
+    }
+    if (result.done === 'review_saved') {
+      const label = { ready: t('Ready for a decision'), changes: t('Changes needed'), uncertain: t('Insufficient evidence') }[result.verdict];
+      const version = t('Independent opinion on version {version} · {time}', { version: result.head.slice(0, 10), time: shortDate(result.at) });
+      await confirmDialog(version, [c.title, label, result.reason].join('\n\n'), null);
+    } else if (result.done === 'review_started') toast(t('Review requested. The opinion will appear on this card.'));
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    await refresh();
+  }
+}
+
 async function onDecide(event) {
   const button = event.target.closest('[data-decide]');
   if (!button) return;
   const c = decisionsNow().find(x => x.id === button.dataset.card);
   if (!c) return;
   const action = button.dataset.decide;
+  if (action === 'check-review') return openLocalReview(c, button);
   if (action === 'talk') return talkAbout(c);
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');

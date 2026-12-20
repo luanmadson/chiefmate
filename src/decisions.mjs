@@ -39,6 +39,7 @@ import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from '
 import { loadConfig } from './config.mjs';
 import { compareCached, runBrief } from './deliveries.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
+import { localReview, localReviewStatus } from './localreview.mjs';
 import { askPreview, sendByOwner, sendOffer } from './localpr.mjs';
 import { closePr, discardRun, fixFor, fixState, ghLogin, ghRun, mergePr, mergeRun, prNumber, prRef, verdictOf, viewPr } from './merge.mjs';
 import { notOwnerWords, ownerWordsFound, reopenRequest, requestUndoBlock } from './needs.mjs';
@@ -946,9 +947,10 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
   const byLead = found?.by === 'lead' || !!run.review?.delegated;
   const needs = run.outcome?.needs && !/^(no|não|nao|none|nenhum)\b/i.test(run.outcome.needs) ? run.outcome.needs : '';
   if (!byOwner) return thirdPartyCard(notice, run, item, config, { label, failed, review, byLead, needs });
+  const separate = !found && !run.review ? localReviewStatus(run, config) : null;
   const risk = [
     failed ? t('{count} {count:check|checks} failed: look at {count:it|them} before approving.', { count: failed }) : (run.checks ?? []).length ? t('The checks passed.') : '',
-    review ? '' : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.'),
+    review || separate?.message ? '' : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.'),
     byLead ? t('Reviewed by the team lead {lead} (delegated review, level 1), not by the manager.', { lead: t(projectLeadName(config, project)) }) : '',
     needs,
   ].filter(Boolean).join(' ');
@@ -962,7 +964,7 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
     id: notice.id, kind: 'merge', level: notice.level, seen: !!notice.seen, at: notice.at, project, label,
     title: run.title, what: clip(run.summary || run.title, 300),
     change: inClone ? [how, run.outcome?.change].filter(Boolean).join(' ') : t("The branch is in the crew's working copy, not in a clone of yours (local_clone): merge it by hand."),
-    risk: risk || t('No risk noted.'),
+    risk: risk || (separate?.message ? '' : t('No risk noted.')),
     // With no Approve to press (on hold, or a branch merged by hand), an approving verdict points at no button: the card
     // tells it as what the review said (ui/app.js); a "do not approve" still points at Discard.
     recommend: advice?.text ?? '', recommendShort: advice?.short ?? '', advice: approve || advice?.act !== 'approve' ? advice?.act ?? null : null,
@@ -971,8 +973,10 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
       review ? `${byLead ? t("Team lead's verdict") : t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
     ].filter(Boolean).join('\n\n'),
     reviewedBy: byLead ? 'lead' : review ? 'manager' : null,
+    localReview: separate?.state ?? null,
     signs: [
-      { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
+      separate?.message ? { state: separate.state === 'running' ? 'wait' : separate.state === 'recorded' ? 'none' : 'warn', text: separate.message }
+        : { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
       failed ? { state: 'bad', text: t('{count} {count:check|checks} failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
       sendFailedSign(send),
     ].filter(Boolean),
@@ -1259,6 +1263,12 @@ export async function decide({ card, action, option, note, reason, rev, head, pr
   }
   if (c.sessionPr && ['approve', 'retry', 'discard'].includes(action)) return decideSessionPr(c, { action, head, reason, via, about, log }, ask);
   if (c.kind === 'merge') {
+    if (action === 'check-review' || action === 'request-review') {
+      if (!c.localReview || c.sessionPr || c.thirdParty || !c.run) throw new Error(t('This decision does not take that action.'));
+      const result = await localReview(c.run, { start: action === 'request-review', head, rev, via }, ask);
+      if (result.done === 'review_started') log({ kind: 'review', to: result.done, answer: result.head });
+      return { card: c.id, ...result };
+    }
     if (action === 'send') {
       // The owner's OK to send a local delivery as a pull request (src/localpr.mjs): recorded, then sent. Only from here,
       // the owner's own route: the manager's open-pr only uses an OK already recorded.
