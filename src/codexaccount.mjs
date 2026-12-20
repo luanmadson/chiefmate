@@ -27,14 +27,19 @@ export function codexUsage(reading) {
 
 /**
  * The Codex account's usage now: Codex's latest reading in its folder, kept when it is newer than the one kept; else
- * the one kept. read: codexPlan (the tests give their own).
+ * the one kept. Where it can't be kept (a restricted environment, as the manager's on Codex), the reading still answers,
+ * with "unsaved" (why) and the time of the one kept ("kept"). read and keep: codexPlan and keepUsage (the tests give their own).
  */
-export function refreshCodexUsage(account, { read = codexPlan } = {}) {
+export function refreshCodexUsage(account, { read = codexPlan, keep = keepUsage } = {}) {
   if (!account?.codex) return readUsage(account);
   const kept = readUsage(account);
   const now = codexUsage(read(account.configDir ?? codexHome()));
   if (!now || (kept.updated && Date.parse(kept.updated) >= Date.parse(now.updated ?? ''))) return kept;
-  keepUsage(now, account);
+  try {
+    keep(now, account);
+  } catch (error) {
+    return { ...now, unsaved: error.code ?? error.message, kept: kept.updated ?? null };
+  }
   return now;
 }
 

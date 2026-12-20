@@ -607,14 +607,25 @@ export function codexEnvironment(extra = {}) {
 export function signedIn(tool, account = null) {
   if (tool === 'grok') return Promise.resolve(!!process.env.XAI_API_KEY || existsSync(path.join(grokHome(), 'auth.json')) || !!process.env.CHIEFMATE_GROK);
   if (tool !== 'codex') return Promise.resolve(true);
+  return codexSignIn(account).then(state => state === 'yes');
+}
+
+/**
+ * Codex's sign-in as "codex login status" tells it: "yes", "no" (it answered so), or "unknown" when it could not be
+ * asked from here: its program not found, or not started (a restricted environment, as the manager's on Codex, may
+ * start no program), or no answer in time.
+ */
+export function codexSignIn(account = null) {
   return new Promise(resolve => {
     let program;
     try {
       program = spawnable('codex');
     } catch {
-      return resolve(false);
+      return resolve('unknown');
     }
-    execFile(program.command, [...program.prefix, 'login', 'status'], { windowsHide: true, timeout: 30_000, env: codexEnvironment(codexEnv(account)) }, error => resolve(!error));
+    execFile(program.command, [...program.prefix, 'login', 'status'], { windowsHide: true, timeout: 30_000, env: codexEnvironment(codexEnv(account)) }, error =>
+      resolve(!error ? 'yes' : typeof error.code === 'number' && !error.killed ? 'no' : 'unknown'),
+    );
   });
 }
 

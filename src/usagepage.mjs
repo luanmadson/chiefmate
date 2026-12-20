@@ -53,10 +53,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // Why a reading failed ("cause" in the status): the app's notice keeps one id per cause, so a seen notice stays seen.
 // "no_data": the page opened, signed in, but showed no limit to read (it changed, or didn't finish loading).
-const CAUSES = ['no_browser', 'not_signed_in', 'profile_open', 'no_start', 'signed_out', 'no_data', 'other'];
+// "blocked": claude.ai's security check (Cloudflare's "Just a moment…") kept the page from the browser with no window.
+const CAUSES = ['no_browser', 'not_signed_in', 'profile_open', 'no_start', 'signed_out', 'no_data', 'blocked', 'other'];
 const SIGN_IN_CAUSES = ['not_signed_in', 'signed_out'];
 // What only the owner can fix: while they are away, the reading waits for their return to try again.
 const OWNER_CAUSES = ['no_browser', 'not_signed_in', 'signed_out', 'profile_open'];
+// Behind claude.ai's security check, the reading is tried again once a day, not every few hours.
+const BLOCKED_HOURS = 24;
 const failure = (cause, message) => Object.assign(new Error(message), { readerCause: cause });
 
 /** "usage_reader": { "enabled": false, "every_hours": 4, "browser": "<path to msedge.exe or chrome.exe>" } */
@@ -305,15 +308,26 @@ async function waitFor(check, ms) {
 
 const signInPage = url => /\/(login|signin|logout)\b/.test(new URL(url || USAGE_PAGE).pathname);
 
-/** Reads the page's text until it stops changing (it fills in after it loads), for up to 45 seconds: { url, text }. */
+/**
+ * The page is claude.ai's security check (Cloudflare's "Just a moment…"), not the usage page: the marks of its challenge
+ * ("challenge"), or its words (its "Ray ID" and Cloudflare's name). It lets in only a browser a person uses.
+ */
+export const securityCheck = page => !!page?.challenge || (/\bRay ID\b/i.test(page?.text ?? '') && /cloudflare/i.test(page?.text ?? ''));
+// what tells a challenge page in the page itself (Cloudflare's own names for its challenge)
+const CHALLENGE = `!!(window._cf_chl_opt || document.querySelector('#challenge-form, #challenge-running, #challenge-stage, [name="cf-turnstile-response"]'))`;
+
+/**
+ * Reads the page's text until it stops changing (it fills in after it loads), for up to 45 seconds: { url, text,
+ * challenge } ("challenge": claude.ai's security check is what shows, securityCheck).
+ */
 async function settle(page) {
-  let seen = { url: '', text: '' };
+  let seen = { url: '', text: '', challenge: false };
   for (let i = 0, stable = 0; i < 45 && stable < 2; i++) {
     await sleep(1000);
-    const r = await page.send('Runtime.evaluate', { expression: 'JSON.stringify([location.href, document.body ? document.body.innerText : ""])', returnByValue: true });
-    const [url, text] = JSON.parse(r.result.value);
+    const r = await page.send('Runtime.evaluate', { expression: `JSON.stringify([location.href, document.body ? document.body.innerText : "", ${CHALLENGE}])`, returnByValue: true });
+    const [url, text, challenge] = JSON.parse(r.result.value);
     stable = /\d\s*%/.test(text) && text === seen.text ? stable + 1 : 0;
-    seen = { url, text };
+    seen = { url, text, challenge };
     if (signInPage(url)) break;
   }
   return seen;
@@ -397,7 +411,8 @@ async function browse(config, account = null, act = null) {
       if (/HeadlessChrome/.test(agent)) await page.send('Network.setUserAgentOverride', { userAgent: agent.replace('HeadlessChrome', 'Chrome') });
       await page.send('Page.navigate', { url: USAGE_PAGE });
       seen = await settle(page);
-      if (act && !signInPage(seen.url)) {
+      // never on claude.ai's security check: nothing there is the page's
+      if (act && !signInPage(seen.url) && !securityCheck(seen)) {
         // its trouble is its own outcome, never a failed reading
         const outcome = await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
         seen = { ...(outcome?.page ?? seen), outcome };
@@ -617,6 +632,9 @@ export async function readUsagePage(config = loadConfig(), { open = browse, acco
       }
       const found = parseUsagePage(page.text);
       if (found.five_hour === null && found.seven_day === null) {
+        if (securityCheck(page)) {
+          throw failure('blocked', t("claude.ai's security check (Cloudflare) kept the usage page from the browser with no window, so nothing could be read on it. The percentages still come from Claude Code, and the free resets stay as you record them by hand. It is tried again once a day."));
+        }
         const address = new URL(page.url || USAGE_PAGE).pathname;
         throw failure('no_data', t('The usage page ({address}) opened, but no limit could be read on it (no usage percentage found). It may have changed or not finished loading; the usage shown may be out of date.', { address }));
       }
@@ -644,14 +662,16 @@ export const isReading = () => !!reading;
 
 /**
  * Whether a reading is due: every "everyHours"; once, a minute after the sign-in window closed, away or not (it tells
- * whether you signed in); and, while you are away, never after a failure only you can fix (it waits for your return).
+ * whether you signed in); while you are away, never after a failure only you can fix (it waits for your return); and
+ * behind claude.ai's security check ("blocked"), once a day.
  */
 export function readingDue({ status = {}, login = {}, everyHours, away = false, at = Date.now() }) {
   const last = Date.parse(status.attempted ?? '') || 0;
   const closed = Date.parse(login.closed ?? '') || 0;
   if (closed > last) return at - closed >= 60_000;
   if (away && status.ok === false && OWNER_CAUSES.includes(status.cause)) return false;
-  return at - last >= everyHours * 3600_000;
+  const every = status.ok === false && status.cause === 'blocked' ? Math.max(everyHours, BLOCKED_HOURS) : everyHours;
+  return at - last >= every * 3600_000;
 }
 
 /**

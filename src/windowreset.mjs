@@ -345,6 +345,7 @@ export function reasonText(code, lang) {
     no_confirm: () => t("The confirmation's button was not found: it was not confirmed.", {}, lang),
     still_open: () => t('The confirmation stayed open after the click.', {}, lang),
     signed_out: () => t('The reading profile is signed out of claude.ai.', {}, lang),
+    blocked: () => t("claude.ai's security check kept the page from the browser with no window: nothing was clicked.", {}, lang),
     error: () => t('The page could not be used.', {}, lang),
   };
   return (reasons[code] ?? (() => t('The usage page could not be read.', {}, lang)))();
@@ -373,7 +374,7 @@ export async function useWindowReset(id, { config = loadConfig(), by = 'owner', 
     const usage = stand.usage ?? readUsage(account);
     const before = stand.before !== undefined ? stand.before : readerStatus(account).window_resets ?? null;
     const status = await read(config, { account, act: driver => resetFlow(driver) });
-    const out = status.outcome ?? { clicked: false, confirmed: false, reason: status.cause === 'signed_out' ? 'signed_out' : 'error', detail: status.error ?? null };
+    const out = status.outcome ?? { clicked: false, confirmed: false, reason: ['signed_out', 'blocked'].includes(status.cause) ? status.cause : 'error', detail: status.error ?? null };
     const left = status.ok ? status.window_resets?.count ?? null : null;
     const had = out.count ?? before?.count ?? null;
     // confirmed and closed, or (with no confirmation to go by) one fewer on the page

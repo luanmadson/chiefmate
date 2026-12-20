@@ -85,3 +85,21 @@ test('a browser script alone does not prove which pages were opened', () => {
   assert.equal((lines.match(/browser script/gi) ?? []).length, 1);
   assert.doesNotMatch(lines, /No web search|opened: /);
 });
+
+test("Codex's sign-in: yes or no as codex login status answers, unknown when it can't be asked from here", async () => {
+  const { codexSignIn, signedIn } = await import('../src/tools.mjs');
+  const program = process.env.CHIEFMATE_CODEX;
+  try {
+    writeFileSync(program, "process.exit(process.argv.includes('login') && process.argv.includes('status') ? 0 : 3);\n");
+    assert.equal(await codexSignIn(), 'yes');
+    assert.equal(await signedIn('codex'), true);
+    writeFileSync(program, 'console.log("Not logged in"); process.exit(1);\n');
+    assert.equal(await codexSignIn(), 'no');
+    // a program that can't be started (a restricted environment's EPERM, or none there): never "not signed in"
+    process.env.CHIEFMATE_CODEX = path.join(dir, 'missing', 'codex.exe');
+    assert.equal(await codexSignIn(), 'unknown');
+    assert.equal(await signedIn('codex'), false, 'a sign-in that could not be checked counted as one');
+  } finally {
+    process.env.CHIEFMATE_CODEX = program;
+  }
+});

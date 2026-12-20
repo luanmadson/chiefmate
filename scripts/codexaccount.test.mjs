@@ -120,6 +120,23 @@ test("its usage: Codex's reading as an account's, kept only when newer", () => {
   assert.equal(readUsage(findAccount(settings(), 'max')).five_hour, undefined, "the Codex reading went to a Claude account's");
 });
 
+test("Codex's usage read where Chiefmate's data can't be written (the manager's restricted environment) still answers, not kept", () => {
+  const codex = codexAccount(settings({ id: 'cw' }));
+  const week = (used, updated) => ({ plan: 'pro', updated, windows: [{ minutes: 10080, used, resets: '2026-12-25T14:18:00.000Z' }] });
+  refreshCodexUsage(codex, { read: () => week(0.2, '2026-12-17T12:00:00.000Z') });
+  const denied = () => {
+    throw Object.assign(new Error('EPERM: operation not permitted, open usage.json.1.tmp'), { code: 'EPERM' });
+  };
+  const shown = refreshCodexUsage(codex, { read: () => week(0.3, '2026-12-17T13:00:00.000Z'), keep: denied });
+  assert.equal(shown.seven_day.used, 0.3, 'the new reading was not shown');
+  assert.equal(shown.unsaved, 'EPERM', 'not said it was not kept');
+  assert.equal(shown.kept, '2026-12-17T12:00:00.000Z', 'not said which reading is kept');
+  assert.equal(readUsage(codex).seven_day.used, 0.2, 'the kept reading changed');
+  const later = refreshCodexUsage(codex, { read: () => week(0.3, '2026-12-17T13:00:00.000Z') });
+  assert.equal(later.unsaved, undefined, 'a reading kept once it could be written still said it was not');
+  assert.equal(readUsage(codex).seven_day.used, 0.3);
+});
+
 test("the status bar's Codex: its plan's windows as Codex last reported them, a renewed one expired, its standby", () => {
   const codex = codexAccount(settings({ id: 'cx', standby: false }));
   const pro = { plan: 'pro', updated: '2026-12-18T16:00:00.000Z', windows: [{ minutes: 10080, used: 0.01, resets: '2026-12-25T14:18:00.000Z' }] };
