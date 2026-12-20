@@ -2125,7 +2125,7 @@ async function main() {
         return;
       }
       const { startServer } = await import('./server.mjs');
-      const { port: p, close } = startServer();
+      const { port: p, close, movingFiles } = startServer();
       if (!process.env.CHIEFMATE_SMOKE) (await import('./config.mjs')).backupConfig();
       // The smoke test only needs the app and the API: no queue, no schedule, no updates.
       if (!process.env.CHIEFMATE_SMOKE) {
@@ -2151,7 +2151,7 @@ async function main() {
         const pausing = {
           crewBusy: () => live.size > 0,
           crewWaiting: () => [...live.values()].map(l => ({ run: l.run, title: l.title, project: l.project, doing: doingNow(l) })),
-          sessionsBusy: sessionTurnsGoingOn,
+          sessionsBusy: () => sessionTurnsGoingOn() || movingFiles(),
           pauseSessions: why => pauseSessionTurns(why),
           managerAnswering: () => chat.responding,
           interruptManager,
@@ -2212,7 +2212,7 @@ async function main() {
         startSessions();
         startUpdates({
           ...pausing,
-          isBusy: () => live.size > 0 || managerBusy() || sessionTurnsGoingOn(),
+          isBusy: () => live.size > 0 || managerBusy() || sessionTurnsGoingOn() || movingFiles(),
           pauseRuns: () => pauseAll('update'),
           beforeRestart: close,
         });

@@ -1,6 +1,7 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
 import { accountReading, agenda, dependencies, needsTotal, noticeWindow, queueOverview, resultLine, resultOf, searchWords, suspendedMission, windowReading } from './workflow.js';
 import { appPath, offered, onThisComputer } from './afar.js';
+import { fileMoveOffer, reviewMoves } from './filemoves.js';
 import { face as portrait, faceColor, faceStates, keepFaces } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
 import { resetLabel, spare } from './countdown.js';
@@ -5155,7 +5156,7 @@ function liveFeedHtml(x) {
       html += `<div class="msg you"${msgAttrs(m, { esc })}><div class="msg-head"><span class="msg-author">${esc(author)}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span>${replyButtonHtml(m, { t, esc })}${copyButtonHtml()}</div>${quoteHtml(e.replyTo, { t, esc })}<div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
       const m = mark(e, agent, 'recipient');
-      html += `<div class="msg manager"${msgAttrs(m, { esc })}><div class="msg-head">${sessionChip(x, 36)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span>${replyButtonHtml(m, { t, esc })}${copyButtonHtml()}</div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg manager"${msgAttrs(m, { esc })}><div class="msg-head">${sessionChip(x, 36)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span>${replyButtonHtml(m, { t, esc })}${copyButtonHtml()}</div><div class="msg-body">${x.work ? fileMoveOffer(e, { md, t, esc, here: offered('file-moves') }) : md(e.text)}</div></div>`;
     } else if (e.kind === 'consult') {
       html += consultHtml(e, x, agent, e.by === 'owner' && i > lastOwner && x.status !== 'ended');
     } else if (e.kind === 'request') {
@@ -10784,6 +10785,8 @@ document.addEventListener('keydown', event => {
   closeLiveRoom();
 });
 $('#live-body').addEventListener('click', async event => {
+  const batch = event.target.closest('[data-file-batch]');
+  if (batch && liveChat.id) return reviewMoves(liveChat.id, Number(batch.dataset.fileBatch), { api, t, esc, refresh: () => pollLive() });
   const stop = event.target.closest('[data-live-interrupt]');
   if (stop && liveChat.id) return interruptLive(stop);
   if (event.target.closest('[data-live-close]')) return closeLiveRoom();
