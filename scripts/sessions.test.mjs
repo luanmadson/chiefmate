@@ -210,6 +210,43 @@ test('what no permission in the app would release is a note, once, never a card:
   assert.ok(turnsOf(s.id).at(-1).prompt.includes('no permission given in the app releases it'), "the agent is not told that the app can't release it");
 });
 
+test('new Codex conversations keep native review across turns without changing older sessions or owner permissions', async () => {
+  const config = { sessions: { review: { tool: 'codex', cwd: work } } };
+  const s = await sessions.openSession('review', { config });
+  assert.equal(s.codexAutoReview, true);
+  await turn(s.id, 'Check temporary files.');
+  await turn(s.id, 'RUN<git push origin example>');
+  const [first, second] = turnsOf(s.id);
+  assert.equal(first.args[0], 'exec');
+  assert.deepEqual(second.args.slice(0, 2), ['exec', 'resume']);
+  for (const { args } of [first, second]) {
+    assert.deepEqual(args.filter(a => a.startsWith('approval_policy=')), [
+      'approval_policy={granular = {sandbox_approval = false, rules = false, skill_approval = false, request_permissions = false, mcp_elicitations = false}}',
+    ]);
+    assert.ok(args.includes('approvals_reviewer="auto_review"'));
+    assert.ok(args.includes('sandbox_mode="workspace-write"'));
+    assert.ok(args.some(a => a.startsWith('hooks.PreToolUse=')));
+    assert.ok(!args.includes('--approve-for-me'));
+  }
+  assert.equal(asks(s.id)[0]?.rule, 'Bash(git push:*)');
+  assert.equal(asks(s.id)[0]?.status, 'open');
+  assert.deepEqual(sessions.readSession(s.id).allowed, []);
+  await sessions.endSession(s.id);
+
+  const profile = { tool: 'codex' };
+  const options = { guardFile: 'guard.json' };
+  for (const old of [{}, { toolSession: 'old', turns: 2 }, { ...s, readOnlyCopy: true }, { ...s, charge: true }]) {
+    const args = sessions.codexArgs({ ...profile, cwd: work, ...old }, [], null, options);
+    assert.ok(args.includes('approval_policy="never"'));
+    assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')));
+  }
+  assert.deepEqual(sessions.newCodexSession(profile, { copy: true }), {});
+  assert.deepEqual(sessions.newCodexSession({ ...profile, charge: true }, {}), {});
+  assert.deepEqual(sessions.newCodexSession({ tool: 'claude' }, {}), {});
+  assert.ok(sessions.codexArgs(s).includes('approval_policy="never"'));
+  assert.ok(!sessions.sessionArgs(s, config, '', {}).some(a => a.startsWith('approval')));
+});
+
 test("a live session on Codex: its guard holds a push for the owner's card, a yes lets the same command run, and Codex's warning is no failure", async () => {
   const s = session({ tool: 'codex', toolSession: null, model: 'gpt-x' });
   await turn(s.id, 'Publish it. RUN<cd site && git -C . push origin x>');

@@ -10,9 +10,31 @@ process.env.CHIEFMATE_DATA = dir;
 process.env.CHIEFMATE_TEST = '1';
 process.env.CHIEFMATE_CODEX = path.join(dir, 'stand-in.mjs');
 after(() => removeTestFolder(dir));
-const { codexEvents, runTool } = await import('../src/tools.mjs');
+const { codexEnvironment, codexEvents, codexStepArgs, runTool } = await import('../src/tools.mjs');
 const { crewVisits, visitLines } = await import('../src/runs.mjs');
 const { readAttempt } = await import('../src/resume.mjs');
+
+test('review does not change background steps or grant extra permissions', () => {
+  const base = { dir, guardFile: 'guard.json', windows: 'elevated' };
+  for (const options of [{}, { autoReview: true }, { push: true }, { autoReview: true, push: true, readOnly: true }, { push: true, autoReview: true, guardFile: null }]) {
+    const args = codexStepArgs({ ...base, ...options });
+    assert.ok(args.includes('approval_policy="never"'));
+    assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')));
+  }
+  const writable = ['C:/Project/.git', 'C:/Personal docs'];
+  const args = codexStepArgs({ ...base, autoReview: true, push: true, writable });
+  assert.ok(args.includes('sandbox_workspace_write.writable_roots=["C:/Project/.git", "C:/Personal docs"]'));
+  assert.ok(!args.includes('sandbox_mode="danger-full-access"'));
+});
+
+test('new Windows app turns exclude Store modules while keeping native and custom modules', { skip: process.platform !== 'win32' }, () => {
+  const modules = 'C:/User/Modules;C:/Program Files/WindowsApps/PowerShell/Modules;C:/Windows/Modules';
+  const before = process.env.PSModulePath;
+  const extra = { PSModulePath: modules };
+  assert.equal(codexEnvironment(extra, { liveReview: true }).PSModulePath, 'C:/User/Modules;C:/Windows/Modules');
+  assert.equal(codexEnvironment(extra).PSModulePath, modules);
+  assert.equal(process.env.PSModulePath, before);
+});
 
 const web = (id, action, query = '', type = 'item.completed') => ({ type, item: { id, type: 'web_search', query, action } });
 const browser = (tool, extra, type = 'item.completed') => ({

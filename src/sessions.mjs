@@ -486,6 +486,11 @@ export function accountToOpen(config, profile, chosen = null) {
   return { account: pick.account, spare: t('The account {from} {why}: this session opens on {to} and stays on it.', { from: accountLabel(account), why: outReason(pick.out), to: accountLabel(pick.account) }) };
 }
 
+// Store this choice at creation. Existing conversations, including those waiting for
+// their first message, keep their policy across restarts and resumes.
+export const newCodexSession = (profile, folder) =>
+  profile.tool === 'codex' && !profile.charge && !folder.copy ? { codexAutoReview: true } : {};
+
 /**
  * Opens a session from a profile: writes its first message and record, and starts it, in the app (the default) or,
  * with "window", in a window of its own. A profile has one app session per checkout: opening it again gives
@@ -536,7 +541,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
-    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: message ? [said] : [], allowed: [] } : {}),
+    ...(mode === 'app' ? { ...newCodexSession(profile, folder), toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: message ? [said] : [], allowed: [] } : {}),
     // In a window, Claude Code's own id too: after a restart of the computer, the window opens again in that conversation.
     ...(mode === 'window' && profile.tool === 'claude' ? { toolSession: randomUUID() } : {}),
   };
@@ -1662,7 +1667,7 @@ function explainPush(args, dir) {
 /**
  * Codex's arguments for a turn in the app: "codex exec" the first time, "codex exec resume <thread>" after, with the
  * events as JSON lines and the message through standard input, as a step's (codexStepArgs in src/tools.mjs): without the
- * owner's own Codex configuration, never asking (there is no one to ask mid-turn), in its workspace-write sandbox with
+ * owner's own Codex configuration or interactive prompts, in its workspace-write sandbox with
  * the network. Besides the session's folder it writes "writable" (codexWritable); its git keeps its addresses, since
  * Chiefmate's guard ("guardFile", codexGuardRules) holds what Claude Code asks the owner for until they allow it; its MCP
  * servers ("servers", from codexServers) and model and effort (codexTurnLevels) as given. images: the owner's, with -i;
@@ -1670,8 +1675,10 @@ function explainPush(args, dir) {
  */
 export function codexArgs(session, images = [], system = null, { servers = null, guardFile = null, writable = [], model = session.model ?? null, effort = null, windows = codexWindowsSandbox() } = {}) {
   const resume = !!session.toolSession && (session.turns ?? 0) > 0;
-  const instructions = [system, windowsToolAdvice(windows)].filter(Boolean).join('\n\n');
-  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, images, instructions, windows });
+  const autoReview = session.codexAutoReview === true && !!guardFile && !session.charge && !session.readOnlyCopy;
+  const review = autoReview ? "Codex may review commands automatically. For cleanup, verify the exact target and remove only your own disposable test files after saving results. A Codex denial is not a Chiefmate permission card. Stop that cleanup and report any leftovers." : '';
+  const instructions = [system, windowsToolAdvice(windows), review].filter(Boolean).join('\n\n');
+  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, autoReview, images, instructions, windows });
 }
 
 // A Codex session's guard (src/codexguard.mjs): its rules, written afresh before each turn, the commands it refused,
@@ -1809,7 +1816,7 @@ async function codexTurn(config, session, { prompt, images = [], mcp, log, onEve
   writeFileSync(rules, JSON.stringify(codexGuardRules(config, session)));
   const servers = await codexServers(browserServers(config, mcp.servers, { ...sessionBrowser(session), keep: recordFile(session.id) }));
   for (const problem of servers.problems) note(session.id, t('An MCP server could not go to Codex: {problem}', { problem }), { error: true });
-  const own = codexEnvironment({ ...sessionEnv(session.id), ...servers.env });
+  const own = codexEnvironment({ ...sessionEnv(session.id), ...servers.env }, { liveReview: session.codexAutoReview === true });
   if (!(await guardWorks(rules, own))) {
     return { ok: false, error: t("Chiefmate's guard for Codex didn't answer as it should, so this turn didn't start: Codex never works here without it. Send your message again to try once more.") };
   }
