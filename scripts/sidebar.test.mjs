@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { BROWSERS, launch, newPage, sleep } from './phone-keyboard/cdp.mjs';
-import { activeCount, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects, turnGroups } from '../ui/sidebar.js';
+import { activeWork, activityTitle, advance, completions, projectActivity, readUpdates, sessionKind, shortActivity, sidebarProjects, turnGroups } from '../ui/sidebar.js';
 
 const time = i => new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
 const project = { id: 'shop', name: 'Shop', needs: { items: [] } };
@@ -39,6 +39,13 @@ test('a project with an owner turn and a working turn still has an active agent'
   assert.deepEqual(count(), { active: 2, owner: 2 });
 });
 
+test('the activity shortcut counts every working turn but names each active project once', () => {
+  const tasks = [{ project: 'shop', agent: 'writer' }, { project: 'other', needsYou: 1 }];
+  const sessions = [session('a', 'working'), session('b', 'permission'), { ...session('c', 'working'), project: 'market' }];
+  assert.deepEqual(activeWork(tasks, sessions), { count: 3, projects: ['shop', 'market'] });
+  assert.deepEqual(activeWork([], [session('a', 'waiting')]), { count: 0, projects: [] });
+});
+
 test('a pause, a permission, an external window and a waiting tool are not working agents', () => {
   const s = state(1, [
     session('a', 'paused'), session('b', 'permission'), { ...session('c', 'working'), turn: { waiting: {} } },
@@ -62,14 +69,14 @@ test('Now, a project and its sidebar count working turns and running steps toget
   s.running = [{ project: 'shop', agent: 'writer', title: 'Price list' }, { project: 'shop', agent: null }];
   s.queue = [{ project: 'shop', waitsAfter: [{ run: 'orders' }] }];
   const a = projectActivity(s, project);
-  assert.equal(activeCount(s.running, s.sessions.open), 2);
+  assert.equal(activeWork(s.running, s.sessions.open).count, 2);
   assert.equal(a.counts.active, 2);
   assert.equal(activityTitle(a, text => text), 'Price list · Inventory');
   assert.deepEqual(shortActivity(project, a, text => text).map(([kind]) => kind),
     ['active', 'permission', 'owner', 'queued', 'other', 'other', 'other']);
   assert.equal(sessionKind(s.sessions.open[4]), 'waiting');
   s.sessions.open[0].phase = 'waiting';
-  assert.equal(activeCount([], s.sessions.open), 0);
+  assert.equal(activeWork([], s.sessions.open).count, 0);
 });
 
 test('Today keeps a paused or interrupted step out of the working group, even with an agent attached', () => {
@@ -86,7 +93,7 @@ test('Today keeps a paused or interrupted step out of the working group, even wi
   assert.deepEqual(ids(working), ['working', 'active']);
   assert.deepEqual(ids(opening), ['warmup', 'starting']);
   assert.deepEqual(waiting.map(x => x.kind), ['paused', 'owner', 'owner', 'permission']);
-  assert.equal(working.length, activeCount(runs, sessions));
+  assert.equal(working.length, activeWork(runs, sessions).count);
 });
 
 test('the first snapshot is quiet, a new result persists through reloads, a read result stays read', () => {
@@ -230,6 +237,38 @@ test('desktop controls do not overlap and an update links to the right conversat
   assert.equal(await pulse(), 'watch-complete', 'another result in the same project is unread');
   await visit('#log/second');
   assert.equal(await pulse(), 'none');
+  // In a tall sidebar the project list can scroll without taking System or the other shortcuts with it.
+  const many = state(9);
+  many.projects = many.pulse.projects = Array.from({ length: 30 }, (_, i) => ({ ...project, id: 'shop' + i }));
+  await draw(many);
+  assert.equal(await page.eval(`(() => {
+    const list = document.querySelector('#nav-projects');
+    const bottom = document.querySelector('.nav-system');
+    const start = bottom.getBoundingClientRect().top;
+    list.scrollTop = list.scrollHeight;
+    return list.scrollTop > 0 && start === bottom.getBoundingClientRect().top && bottom.getBoundingClientRect().bottom <= innerHeight;
+  })()`), true);
+  // A count competes for space with the longest translation at the largest text size.
+  await page.eval(`(() => {
+    const link = document.querySelector('.nav [data-view="decisions"]');
+    link.querySelector('.nav-name').textContent = 'Pendências';
+    link.insertAdjacentHTML('beforeend', '<span class="nav-attn"><span class="attn-mark">123</span></span>');
+    document.querySelector('.nav [data-view="planning"] .nav-name').textContent = 'Planejamento';
+  })()`);
+  for (const assistant of [true, false]) {
+    await page.eval("document.documentElement.classList.toggle('assistant-view', " + assistant + ")");
+    for (const width of [320, 390, 600, 601, 768, 900]) {
+      await size(width);
+      const visible = await page.eval(`(() => {
+        const links = [...document.querySelectorAll('.nav > a[data-view]')].filter(e => e.offsetWidth);
+        const count = document.querySelector('.nav .attn-mark').getBoundingClientRect();
+        const item = links[0].getBoundingClientRect();
+        return [links.length, links.every(e => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth + 1),
+          count.left >= item.left && count.right <= item.right];
+      })()`);
+      assert.deepEqual(visible, [assistant && width > 600 ? 8 : 4, true, true], 'menu at ' + width);
+    }
+  }
   await size(390);
   assert.equal(await page.eval("document.querySelector('.nav-projects').offsetWidth"), 0);
   await draw(state(11, [session('a', 'working'), session('b', 'waiting', { at: time(10), ok: true })]));

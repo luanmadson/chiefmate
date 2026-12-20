@@ -44,7 +44,7 @@
     <header class="app-header">
       <div class="titlebar">
         <div class="brand"><svg class="ic" aria-hidden="true"><use href="#i-anchor"/></svg><span>Chiefmate</span></div>
-        <button type="button" id="phone-now" data-activity="" aria-haspopup="dialog" hidden></button>
+        <button type="button" id="phone-now" data-activity="" aria-controls="project-activity" aria-haspopup="dialog" hidden></button>
         <div id="focus" class="focus" aria-live="polite"></div>
         <div class="titlebar-right">
           <span id="power" class="power" hidden></span>
@@ -634,39 +634,44 @@
       <!-- System (#system): what keeps Chiefmate going, out of the day's way: the other sections, each with what of it
            needs you (navSections in ui/app.js), and the appearance. -->
       <section class="view" id="view-system">
-        <div class="view-header">
-          <div>
-            <h1 data-t="System">System</h1>
-            <p data-t="Everything that keeps Chiefmate going, in one place and out of the day's way.">Everything that keeps Chiefmate going, in one place and out of the day's way.</p>
-          </div>
+        <div class="view-header system-heading">
+          <h1 data-t="System">System</h1>
+          <details class="fold preferences">
+            <summary data-t="Appearance and text size">Appearance and text size</summary>
+            <div class="set text-size">
+              <span class="lb" id="zoom-label" data-t="Text size">Text size</span>
+              <div class="seg2" role="group" aria-labelledby="zoom-label">
+                <button type="button" data-zoom="-1" aria-label="Smaller text" data-t-label="Smaller text">A−</button>
+                <button type="button" data-zoom="0" id="zoom-now" aria-label="Back to the usual size" data-t-label="Back to the usual size">100%</button>
+                <button type="button" data-zoom="1" aria-label="Larger text" data-t-label="Larger text">A+</button>
+              </div>
+            </div>
+            <!-- Appearance: the color bases (ui/bases.js) and the text size, both kept on this device -->
+            <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
+          </details>
         </div>
-        <div class="sh"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><h2 data-t="Places">Places</h2></div>
         <nav class="system-places" aria-label="System" data-t-label="System">
-          <a href="#operations" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="system-name" data-t="In progress">In progress</span><span class="counter" id="counter-operations"></span><span class="system-about" data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</span></a>
-          <a href="#planning" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="system-name" data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span><span class="system-about" data-t="Each project's board, by priority.">Each project's board, by priority.</span></a>
-          <a href="#deliveries" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="system-name" data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span><span class="system-about" data-t="What the crew delivered, newest first.">What the crew delivered, newest first.</span></a>
-          <a href="#missions" data-view="missions"><svg class="ic" aria-hidden="true"><use href="#i-rep"/></svg><span class="system-name" data-t="Missions">Missions</span><span class="system-about" data-t="Complete jobs for the crew, each with its own schedule.">Complete jobs for the crew, each with its own schedule.</span></a>
-          <a href="#crew" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-team"/></svg><span class="system-name" data-t="Crew">Crew</span><span class="system-about" data-t="Who is on board, by project.">Who is on board, by project.</span></a>
-          <a href="#rules" data-view="rules"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span class="system-name" data-t="Context">Context</span><span class="counter" id="counter-rules"></span><span class="system-about" data-t="The rules each agent gets, in the order they reach it, and what changed in them.">The rules each agent gets, in the order they reach it, and what changed in them.</span></a>
-          <a href="#builder" data-view="builder"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="system-name" data-t="Builder">Builder</span><span class="system-about" data-t="Put a prompt together from your document of blocks.">Put a prompt together from your document of blocks.</span></a>
-          <a href="#usage" data-view="usage"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span class="system-name" data-t="Usage">Usage</span><span class="system-about" data-t="The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.">The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.</span></a>
-          <a href="#audience" data-view="audience"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg><span class="system-name" data-t="Site audience">Site audience</span><span class="system-about" data-t="Visits to the projects' sites, read by Chiefmate on its own.">Visits to the projects' sites, read by Chiefmate on its own.</span></a>
-          <a href="#radar" data-view="radar"><svg class="ic" aria-hidden="true"><use href="#i-idea"/></svg><span class="system-name" data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span><span class="system-about" data-t="Ideas for new systems and sites with high potential.">Ideas for new systems and sites with high potential.</span></a>
+          <section>
+            <h2 data-t="Work and planning">Work and planning</h2>
+            <a href="#operations" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="system-name" data-t="In progress">In progress</span><span class="counter" id="counter-operations"></span><span class="system-about" data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</span></a>
+            <a href="#planning" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="system-name" data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span><span class="system-about" data-t="Each project's board, by priority.">Each project's board, by priority.</span></a>
+            <a href="#deliveries" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="system-name" data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span><span class="system-about" data-t="What the crew delivered, newest first.">What the crew delivered, newest first.</span></a>
+            <a href="#missions" data-view="missions"><svg class="ic" aria-hidden="true"><use href="#i-rep"/></svg><span class="system-name" data-t="Missions">Missions</span><span class="system-about" data-t="Complete jobs for the crew, each with its own schedule.">Complete jobs for the crew, each with its own schedule.</span></a>
+          </section>
+          <section>
+            <h2 data-t="Team and tools">Team and tools</h2>
+            <a href="#crew" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-team"/></svg><span class="system-name" data-t="Crew">Crew</span><span class="system-about" data-t="Who is on board, by project.">Who is on board, by project.</span></a>
+            <a href="#rules" data-view="rules"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span class="system-name" data-t="Context">Context</span><span class="counter" id="counter-rules"></span><span class="system-about" data-t="The rules each agent gets, in the order they reach it, and what changed in them.">The rules each agent gets, in the order they reach it, and what changed in them.</span></a>
+            <a href="#builder" data-view="builder"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="system-name" data-t="Builder">Builder</span><span class="system-about" data-t="Put a prompt together from your document of blocks.">Put a prompt together from your document of blocks.</span></a>
+          </section>
+          <section>
+            <h2 data-t="Monitoring">Monitoring</h2>
+            <a href="#usage" data-view="usage"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span class="system-name" data-t="Usage">Usage</span><span class="system-about" data-t="The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.">The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.</span></a>
+            <a href="#audience" data-view="audience"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg><span class="system-name" data-t="Site audience">Site audience</span><span class="system-about" data-t="Visits to the projects' sites, read by Chiefmate on its own.">Visits to the projects' sites, read by Chiefmate on its own.</span></a>
+            <a href="#radar" data-view="radar"><svg class="ic" aria-hidden="true"><use href="#i-idea"/></svg><span class="system-name" data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span><span class="system-about" data-t="Ideas for new systems and sites with high potential.">Ideas for new systems and sites with high potential.</span></a>
+          </section>
         </nav>
         <div id="system-accounts"></div>
-        <details class="fold preferences">
-          <summary data-t="Appearance and text size">Appearance and text size</summary>
-        <!-- Appearance: the color bases (ui/bases.js) and the text size, both kept on this device -->
-        <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
-        <div class="set text-size">
-          <span class="lb" id="zoom-label" data-t="Text size">Text size</span>
-          <div class="seg2" role="group" aria-labelledby="zoom-label">
-            <button type="button" data-zoom="-1" aria-label="Smaller text" data-t-label="Smaller text">A−</button>
-            <button type="button" data-zoom="0" id="zoom-now" aria-label="Back to the usual size" data-t-label="Back to the usual size">100%</button>
-            <button type="button" data-zoom="1" aria-label="Larger text" data-t-label="Larger text">A+</button>
-          </div>
-        </div>
-        </details>
         <div id="system-missions"></div>
         <div id="system-crew"></div>
       </section>
