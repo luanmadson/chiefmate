@@ -83,12 +83,12 @@ export function adjustmentOptions(text) {
           || !Array.isArray(group.op) || !group.op.length || fields.length >= 80) return [];
         keys.add(group.k);
         const choices = group.op.filter(option => !option?.off).map(option => {
-          if (typeof option?.nome === 'string') return { name: option.nome, note: typeof option.txt === 'string' ? option.txt : '' };
+          if (typeof option?.nome === 'string') return { value: option.v ?? option.valor ?? option.k, name: option.nome, note: typeof option.txt === 'string' ? option.txt : '' };
           if (!Array.isArray(option) || typeof option[1] !== 'string') throw new Error('Unsupported option');
-          return { name: option[1], note: typeof option[2] === 'string' ? option[2] : '' };
+          return { value: option[0], name: option[1], note: typeof option[2] === 'string' ? option[2] : '' };
         });
         if (!choices.length) return [];
-        fields.push({ section, name: group.nome ?? group.curto, hint: typeof group.dica === 'string' ? group.dica : '', choices });
+        fields.push({ section, key: group.k, name: group.nome ?? group.curto, hint: typeof group.dica === 'string' ? group.dica : '', choices });
       }
     }
     return fields;
@@ -113,11 +113,11 @@ export function showAdjustments(box, fields, { t, esc }) {
       ${f.choices.map((o, j) => `<option value="${j}">${esc(o.name)}</option>`).join('')}</select>
     <span class="choice-note"></span></label>`).join('');
   box.innerHTML = `<h2>${esc(t('Adjustment options'))}</h2>
-    <p class="hint">${esc(t('Choose options and copy your notes. The original page, its scripts and live preview stay off.'))}</p>
+    <p class="hint">${esc(t('Choose options and copy your notes. Compatible local copies offer a comparison without running scripts.'))}</p>
     <div class="choice-list">${rows}</div>
     <label>${esc(t('Your selection'))}<textarea rows="4" readonly></textarea></label>
     <div class="actions left"><button type="button" class="button" disabled>${esc(t('Copy selection'))}</button>
-    <button type="button" class="button secondary">${esc(t('Clear selection'))}</button></div><p role="status"></p>`;
+    <button type="button" class="button secondary" data-reset-choices>${esc(t('Clear selection'))}</button></div><p role="status"></p>`;
   const selects = [...box.querySelectorAll('select')];
   const [copy, reset] = box.querySelectorAll('button');
   const result = box.querySelector('textarea');

@@ -24,6 +24,7 @@ import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
 import { consultable, liveText, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
+import { verifiedSummary } from './liveoutcomes.mjs';
 import { liveGitRule } from './livegit.mjs';
 import { createLiveTree, releaseLiveTree, restoreLiveTree, reviewLiveTree, verifyLiveTree } from './livework.mjs';
 import { LEAD, readMemory } from './leads.mjs';
@@ -575,6 +576,7 @@ export function historyDigest(items, size = 12_000) {
   for (const e of items) {
     if (e.kind === 'owner' && !e.first) lines.push(`Owner: ${clip(e.text, 600)}`);
     else if (e.kind === 'say') lines.push(`Agent: ${clip(e.text, 800)}`);
+    else if (e.kind === 'action' && e.outcome) lines.push(`Result (${e.outcome}): ${clip(e.text, 160)}`);
     else if (e.kind === 'action' && !/^(Read|Leu|Looked|Procurou|Searched)/.test(e.text ?? '')) lines.push(`Action: ${clip(e.text, 160)}`);
   }
   const text = lines.join('\n');
@@ -603,11 +605,12 @@ export async function summarize(config, session, items, ask) {
 Done: <what was done, one to three sentences, with files or commits that matter>
 Open: <what was left open or still to decide, one to three sentences, or "none">
 Take every fact (commits, pull requests, branches, files) only from the session below: name none it doesn't name.
+A command starting is not proof it succeeded. Distinguish local commits, confirmed sends and sends waiting for approval. Report a recovered retry separately from an unresolved failure.
 
 ${digest}`;
   const answer = ask ? await ask(prompt, config, { project: session.project, tool: session.tool, trigger: 'session' }).catch(() => null) : null;
   const lastSaid = [...items].reverse().find(e => e.kind === 'say')?.text ?? '';
-  const summary = parseSummary(answer) ?? { done: clip(lastSaid, 600), open: '' };
+  const summary = verifiedSummary(parseSummary(answer) ?? { done: clip(lastSaid, 600), open: '' }, items);
   saveWorkNote(session.project, { session: session.id, tool: session.tool, started: session.started ?? session.created ?? null, ...(session.member ? { member: session.member, memberName: session.memberName ?? session.member } : {}), ...summary });
   return summary;
 }

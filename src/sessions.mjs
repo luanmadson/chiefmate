@@ -46,9 +46,10 @@ import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
 import { memoryChangeWords } from './memory.mjs';
-import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, releaseWorkTree, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
+import { closeWork, docsFolder, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, keepWorkMemory, milestone, withoutMemory, pauseCrew, releaseWorkTree, staleWork, wakeWork, workContext, workStanding } from './worknow.mjs';
 import { accountFor, outOfUsage, outReason } from './switch.mjs';
 import { codexUsage, refreshCodexUsage } from './codexaccount.mjs';
+import { completedCall, gitResult, operation, toolLabel } from './liveoutcomes.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 import { liveGitResult, liveGitRule } from './livegit.mjs';
 import { testInstructions, testNotice, testRemainder } from './livework.mjs';
@@ -1132,6 +1133,7 @@ export function deliverSession(id) {
   const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
   const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
   saveSession({ ...session, queue: [], working: turn.since, interrupted: null, usageInterrupted: null, paused: null, midTurn: null, consultNews: null, leftRunning: null, ...(folder ? { configDir: folder } : {}) });
+  const receipts = new Map();
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
     // Claude Code going on after its answer: a turn of its own (a command it left in the background ended)
@@ -1154,11 +1156,15 @@ export function deliverSession(id) {
     if (event.type === 'action') {
       turn.last = { at: now(), text: event.text };
       if (event.id) turn.calls.set(event.id, { at: turn.last.at, text: event.text, wait: !!event.wait });
-      remember(id, { kind: 'action', text: event.text, ...(event.failed ? { failed: true } : {}) });
+      if (event.id && event.command && ['git commit', 'git push', 'Chiefmate push'].includes(operation(event.command))) {
+        receipts.set(event.id, event.command);
+      }
+      remember(id, { kind: 'action', text: event.text, ...(event.failed ? { failed: true } : {}),
+        ...(event.outcome ? { outcome: event.outcome } : {}) });
       // "Work now": a commit is a milestone the manager hears of.
-      if (session.work && !event.failed && isCommit(event.text)) {
+      if (session.work && event.outcome === 'saved') {
         const latest = readSession(id);
-        if (latest && milestone(config, latest, `committed (${clip(event.text, 160)})`)) saveSession(latest);
+        if (latest && milestone(config, latest, `committed (${event.commit})`)) saveSession(latest);
       }
     }
   };
@@ -1199,6 +1205,14 @@ export function deliverSession(id) {
       addDirs: access.addDirs,
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
+      onToolResult(block) {
+        const command = receipts.get(block.tool_use_id);
+        if (!command) return;
+        receipts.delete(block.tool_use_id);
+        const output = Array.isArray(block.content) ? block.content.map(p => p.text ?? '').join('\n') : block.content;
+        const result = gitResult(command, output, !block.is_error);
+        if (result) onEvent(result);
+      },
       spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
       // once answered, a message or an update ends it at once, with what it left running (freeTurn)
       stopLingering: true,
@@ -1831,7 +1845,7 @@ function gitWriteDenied(item) {
 }
 
 /** One Codex event as what the app shows: { type: 'say' | 'action', text, failed }, or null. */
-export function codexItem(event, dir) {
+export function codexItem(event, dir, retries) {
   const item = event?.item ?? {};
   const done = event?.type === 'item.completed';
   const file = p => (p ? path.relative(dir, p) || p : '');
@@ -1839,8 +1853,11 @@ export function codexItem(event, dir) {
     case 'agent_message':
       return done && String(item.text ?? '').trim() ? { type: 'say', text: item.text } : null;
     case 'command_execution':
-      if (!done) return { type: 'action', text: t('Ran: {command}', { command: clip(bareCommand(item.command), 140) }) };
-      if (powerShellDenied(item)) return { type: 'action', failed: true, text: powerShellNotice() };
+      if (!done) return { type: 'action', text: t('Running {name}', { name: operation(bareCommand(item.command)) }) };
+      if (powerShellDenied(item)) {
+        completedCall({ ...item, status: 'failed' }, bareCommand(item.command), retries);
+        return { type: 'action', failed: true, text: powerShellNotice() };
+      }
       const checked = liveGitResult(bareCommand(item.command), item.aggregated_output, item.status === 'failed' || !!item.exit_code);
       if (checked) return { type: 'action', failed: checked !== 'current', text: {
         current: t('This checkout includes the latest version of the base branch on GitHub.'),
@@ -1849,21 +1866,20 @@ export function codexItem(event, dir) {
         unknown: t('The GitHub version could not be verified. Do not assume this checkout is up to date.'),
       }[checked] };
       if (gitWriteDenied(item)) {
+        completedCall({ ...item, status: 'failed' }, bareCommand(item.command), retries);
         if (/\bgit(?:\.exe)?\s+fetch\b/i.test(item.command)) {
           return { type: 'action', failed: true, text: t('Git could not write the tracking reference. Verify the remote version directly before editing.') };
         }
         return { type: 'action', failed: true, text: t('Git could not write to this repository. Check which changes were saved before continuing. A separate working copy can help.') };
       }
-      return item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0)
-        ? { type: 'action', failed: true, text: t('Failed: {command} ({output})', { command: clip(bareCommand(item.command), 100), output: clip(String(item.aggregated_output ?? '').trim() || `exit ${item.exit_code}`, 160) }) }
-        : null;
+      return completedCall(item, bareCommand(item.command), retries);
     case 'file_change':
       if (!done) return null;
       return { type: 'action', text: (item.changes ?? []).map(c => (c.kind === 'add' ? t('Wrote {file}', { file: file(c.path) }) : c.kind === 'delete' ? t('Deleted {file}', { file: file(c.path) }) : t('Edited {file}', { file: file(c.path) }))).join('; ') || t('Edited files') };
     case 'web_search':
       return done ? null : { type: 'action', text: t('Searched the web: {query}', { query: clip(item.query, 120) }) };
     case 'mcp_tool_call':
-      return done ? null : { type: 'action', text: t('Used {tool}', { tool: [item.server, item.tool].filter(Boolean).join('.') }) };
+      return done ? completedCall(item, '', retries) : { type: 'action', text: t('Used {tool}', { tool: toolLabel(item) }) };
     case 'todo_list':
       return done ? null : { type: 'action', text: t('Updated the to-do list') };
     case 'error':
@@ -1880,6 +1896,7 @@ export function codexItem(event, dir) {
  */
 function runCodex({ session, args, env, prompt, log, onEvent, guardFile }) {
   const tool = spawnable('codex');
+  const retries = new Set();
   const shell = process.platform === 'win32' ? watchPowerShell(guardFile, env) : null;
   const child = spawnBackground(tool.command, [...tool.prefix, ...args], { cwd: session.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
@@ -1922,7 +1939,7 @@ function runCodex({ session, args, env, prompt, log, onEvent, guardFile }) {
     else if (event.type === 'error') failure = event.message ?? 'error';
     else {
       shell?.observe(event);
-      const item = codexItem(event, session.cwd);
+      const item = codexItem(event, session.cwd, retries);
       if (item) onEvent(item);
     }
   });

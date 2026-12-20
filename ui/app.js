@@ -1,5 +1,6 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
 import { accountReading, agenda, boardSignal, dependencies, needsTotal, noticeWindow, pullRequestLabel, queueOverview, resultLine, resultOf, runFacts, searchWords, suspendedMission, windowReading } from './workflow.js';
+import { compareAdjustments } from './adjustview.js';
 import { adjustmentOptions, showAdjustments } from './filepreview.js';
 import { appPath, offered, onThisComputer } from './afar.js';
 import { fileMoveOffer, reviewMoves } from './filemoves.js';
@@ -36,6 +37,7 @@ import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters, revie
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickArrowHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
+import { readingBar } from './reading.js';
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
@@ -1208,6 +1210,7 @@ let previousView = null;
 let boardTop = 0;
 function showView() {
   if (previousView === 'planning') boardTop = $('#view-planning').scrollTop;
+  if (previousView === 'manager' || previousView === 'manager-page') chatReading.leave();
   previousView = currentView();
   followMoved();
   const view = currentView();
@@ -1300,6 +1303,7 @@ function showView() {
   const charge = view === 'project' && pageTab() === 'live' && state ? `${pageProject()}/${pageTab()}/${pageLiveSession() ?? ''}` : null;
   if (charge && charge !== chargeShown) showChargeChat();
   chargeShown = charge;
+  if (state && (view === 'manager' || managerTab() === 'talk')) drawChatFilters();
 }
 
 let chargeShown = null; // the project's conversation on screen (project/tab/session), brought into view once
@@ -4362,23 +4366,37 @@ function drawChatFilters() {
   if (chatFilter !== 'all' && chatFilter !== 'general' && !said.has(chatFilter)) chatFilter = 'all';
   const button = (key, label, project = null) => `<button type="button" class="button small secondary${chatFilter === key ? ' on' : ''}" data-chat-filter="${esc(key)}" aria-pressed="${chatFilter === key}"${project ? projectStyle(project) : ''}>${project ? projectTile(project, 'sm') : ''}${esc(label)}</button>`;
   const html = [button('all', t('All')), button('general', t('General')), ...projects.map(p => button(p.id, p.name ?? p.id, p.id))].join('');
-  draw('#chat-filters', html, html);
+  const opts = [['all', t('All')], ['general', t('General')], ...projects.map(p => [p.id, p.name ?? p.id])];
+  const compact = `<select aria-label="${esc(t('Show'))}" data-filter-chat>${planOptions(opts, chatFilter)}</select>`;
+  draw('#chat-filters', html + compact, html + compact);
   $('#chat-filters').hidden = !projects.length;
   for (const m of document.querySelectorAll('#chat > .msg')) {
     const about = m.dataset.about ?? '';
     m.hidden = chatFilter !== 'all' && (chatFilter === 'general' ? !!about : about !== chatFilter);
   }
+  const subject = chatFilter === 'all' ? t('Conversation') : chatFilter === 'general' ? t('General') : projectName(chatFilter);
+  const phase = !online ? t('No connection to Chiefmate') : state.manager.responding ? t('Replying')
+    : state.manager.pending?.length ? t('In the queue') : t('Your turn');
+  if (currentView() === 'manager' || (currentView() === 'manager-page' && managerTab() === 'talk')) {
+    chatReading.update(chatFilter, subject, phase);
+  }
 }
 $('#chat-filters').addEventListener('click', event => {
   const b = event.target.closest('[data-chat-filter]');
   if (!b) return;
-  chatFilter = b.dataset.chatFilter;
+  chooseChatFilter(b.dataset.chatFilter);
+});
+$('#chat-filters').addEventListener('change', event => {
+  if (event.target.matches('[data-filter-chat]')) chooseChatFilter(event.target.value);
+});
+function chooseChatFilter(key) {
+  chatReading.leave();
+  chatFilter = key;
   // A project's part of the conversation: what you write goes about it; All or General, about nothing in particular.
   chatAbout = chatFilter === 'all' || chatFilter === 'general' ? null : chatFilter;
   drawChatAbout();
   drawChatFilters();
-  $('#chat').scrollTop = $('#chat').scrollHeight;
-});
+}
 
 function managerLastAction(g) {
   const p = g.lastAction;
@@ -5159,6 +5177,7 @@ function restoreLiveDraft(id) {
 }
 
 function stopLive() {
+  liveReading.leave();
   closeLiveOptions();
   saveLiveDraft();
   clearInterval(liveChat.timer);
@@ -5170,6 +5189,7 @@ function stopLive() {
 /** Shows a session's conversation and follows it every 1.5 seconds. */
 function openLive(id) {
   if (liveChat.id !== id) {
+    liveReading.leave();
     closeLiveOptions();
     saveLiveDraft();
     clearInterval(liveChat.timer);
@@ -5252,7 +5272,7 @@ function liveFeedHtml(x) {
   for (const [i, e] of liveChat.items.entries()) {
     if (e.kind === 'consult' && e.status === 'running' && ended.has(e.consult)) continue;
     if (e.kind === 'action') {
-      actions.push(`<div class="live-action${e.failed ? ' failed' : ''}"><time>${esc(clockTime(e.at))}</time><span>${esc(e.text)}</span></div>`);
+      actions.push(`<div class="live-action${e.failed ? ' failed' : ''}"${e.outcome ? ` data-outcome="${esc(e.outcome)}"` : ''}><time>${esc(clockTime(e.at))}</time><span>${esc(e.text)}</span></div>`);
       continue;
     }
     flush();
@@ -5589,6 +5609,7 @@ function drawLive() {
   if (phone) draw('#live-option-body', key, facts + paused);
   draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x));
 
+  if (d?.history) liveReading.update(x.id, x.subject || x.name, sessionState(x)[0]);
   drawQuote('live');
 
   // What the agent asks of you: a compact band (ui/asks.js), each permission with Allow and Refuse.
@@ -11665,7 +11686,27 @@ function drawViewer(token = viewer.token) {
       const choices = /\.html?$/i.test(info.name) ? adjustmentOptions(data.text) : [];
       if (choices.length) {
         body.innerHTML = note + '<section class="adjustments"></section>';
-        showAdjustments(body.querySelector('.adjustments'), choices, { t, esc });
+        const panel = body.querySelector('.adjustments');
+        showAdjustments(panel, choices, { t, esc });
+        const folder = info.ref.path?.replace(/[\\/][^\\/]+$/, '');
+        if (folder && folder !== info.ref.path) {
+          compareAdjustments(panel, choices, {
+            t, folder: () => api(fileUrl('list', { path: folder })),
+            read: async name => {
+              const path = folder + '/' + name;
+              const file = await api(fileUrl('text', { path }));
+              if (!file.truncated || !/^snap-[a-z0-9_-]+\.html?$/i.test(name)) return file;
+              // Some snapshots put embedded styles before the body. The
+              // viewer's download has the same path checks and the entire page.
+              const response = await fetch(fileUrl('raw', { path }), { redirect: 'error' });
+              const limit = 3 * 1024 * 1024;
+              if (!response.ok || Number(response.headers.get('content-length')) > limit) throw new Error('Preview unavailable');
+              const bytes = await response.blob();
+              if (bytes.size > limit) throw new Error('Preview too large');
+              return { text: await bytes.text(), truncated: false };
+            },
+          }).catch(() => {}); // The native form still works without access to sibling files.
+        }
         const source = document.createElement('details');
         source.className = 'viewer-source';
         source.innerHTML = `<summary>${esc(t('Source text'))}</summary><pre class="viewer-text">${esc(data.text)}</pre>`;
@@ -12068,6 +12109,9 @@ document.addEventListener('focusin', ({ target }) => {
 // phone, ui/style.css) keeps the place in the panel that scrolls it.
 follow.watch($('#chat'));
 follow.watch($('#live-feed'));
+const readerOptions = { t, time: clockTime, follow, scrollerOf };
+const chatReading = readingBar($('#chat'), $('#chat-reading'), readerOptions);
+const liveReading = readingBar($('#live-feed'), $('#live-feed-reading'), readerOptions);
 follow.watch($('#agent-talk'), { end: placeTalk });
 follow.watch($('#agent-feed'), { news: 'activity' });
 follow.watch($('#speech-list'), { edge: 'start', button: false });
