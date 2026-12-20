@@ -28,6 +28,7 @@ import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
 import { awaitsSend, repoOf } from './pushes.mjs';
 import { conflictLevels } from './effort.mjs';
+import { canRepairAgain, sourceHead } from './repair.mjs';
 import { createRun, setRunFields } from './runs.mjs';
 import { listRuns, readRun, runDir, saveRun, settleRunOutside } from './store.mjs';
 import { projectClone } from './sessions.mjs';
@@ -199,6 +200,7 @@ const baseOf = (run, config, where = null) => where?.base ?? run.base
 
 /** What the news says of a conflict's fix: queued now, already there, or not queued (the manager then queues it). */
 function fixNews(fixed, conflict) {
+  if (fixed?.held) return ' No further repair was queued. The previous repair lacks verified history or a favorable review. Keep the work for inspection and do not queue a replacement.';
   if (fixed?.obsolete) {
     const { run, url } = fixed.obsolete;
     return ` It needs no fix: it was the fix of run ${run}'s conflict, and that run's work was merged since${url ? ` (${url})` : ''}, so it has nothing left to bring. Chiefmate queued nothing: ask the owner to close it (close-pr, on their word).`;
@@ -246,7 +248,10 @@ async function recordFailure(run, where, error, by, config) {
   saveRun(fresh);
   if (!failed.conflict) return { fix: null };
   try {
-    return queueFix(fresh, { base: failed.base, approved: failed.by === 'owner' ? { at: failed.at } : null, config });
+    // Never carry an approval to a replacement whose sources moved after review.
+    const repository = fresh.pullRequest ? config.projects[fresh.project].repository : localDeliveryClone(fresh, config);
+    const heads = fresh.fixOf && repository ? await remoteHeads(repository, ROOT).catch(() => new Map()) : undefined;
+    return queueFix(fresh, { base: failed.base, approved: failed.by === 'owner' ? { at: failed.at } : null, config, heads });
   } catch (e) {
     console.error(`Merge: the fix of ${run.id}:`, e.message);
     return { fix: null, error: e.message };
@@ -334,7 +339,8 @@ export async function mergeRun(id, { by = 'owner', savePending = false, ownerSai
     if (error.pending) error.conflict = false;
     const fixed = await recordFailure(run, where, error, by, config);
     if (fixed.queued) nudgeQueue();
-    const fix = fixed.fix ? ` ${t('Chiefmate queued the fix of the conflict: "{title}". Its card shows how it goes.', { title: fixed.fix.title })}`
+    const fix = fixed.held ? ` ${t('No further repair was queued. Check the previous review and the history of all source branches.')}`
+      : fixed.fix ? ` ${t('Chiefmate queued the fix of the conflict: "{title}". Its card shows how it goes.', { title: fixed.fix.title })}`
       : fixed.obsolete ? ` ${t('It needs no fix: the work it replaced was merged already, so it can be closed.')}` : '';
     // The manager knows when its own merge fails: only the owner's is news to it.
     if (by !== 'manager' && reportFailure(run, where, error, config, fixed)) {
@@ -740,8 +746,6 @@ function candidate(old, r) {
   return !!old.delivered && !r.pullRequest && r.delivered === old.delivered;
 }
 
-const recordedTip = r => r.pullRequest ? r.mergeCheck?.head : r.deliveredCommit;
-
 /** Shared by the queue and the decision card. Git is checked in the
  * background, never while drawing the app. Explicit links take precedence. */
 export function fixFor(old, runs = listRuns()) {
@@ -749,9 +753,9 @@ export function fixFor(old, runs = listRuns()) {
   if (direct) return direct;
   const proof = old.verifiedFix;
   if (!proof?.from || !proof.head || proof.head === proof.from || old.branch !== proof.source ||
-      (recordedTip(old) && recordedTip(old) !== proof.from)) return null;
+      (sourceHead(old) && sourceHead(old) !== proof.from)) return null;
   return runs.find(r => r.id === proof.run && candidate(old, r) && r.branch === proof.branch &&
-    (!recordedTip(r) || recordedTip(r) === proof.head)) ?? null;
+    (!sourceHead(r) || sourceHead(r) === proof.head)) ?? null;
 }
 
 /** Check the actual tips in the merge-check copy or the owner's local
@@ -779,7 +783,7 @@ async function verifiedFix(old, config, { dir, heads } = {}) {
   if (!from || (old.deliveredCommit && !old.pullRequest && from !== old.deliveredCommit)) return null;
   for (const r of candidates) {
     const head = heads.get(r.branch);
-    if (!head || from === head || (recordedTip(r) && recordedTip(r) !== head)) continue;
+    if (!head || from === head || (sourceHead(r) && sourceHead(r) !== head)) continue;
     const contains = () => git(dir, '--no-replace-objects', 'merge-base', '--is-ancestor', from, head);
     let result = await contains();
     if (old.pullRequest && result.code !== 0 && result.code !== 1) {
@@ -832,17 +836,24 @@ export function conflictNote(conflicts, at = now()) {
  * The standard instruction of a conflict's fix: bring the old branch in, solve it reading both sides, run the checks. It
  * names no files: the step gets them as they are when it starts (conflictNote).
  */
-function fixInstruction(old, { base, clone }) {
+function fixInstruction(old, { base, clone, managed = false }) {
   const where = old.pullRequest ? `its pull request ${old.pullRequest} (branch ${old.branch})` : `its branch ${old.branch}, delivered to ${clone}`;
   return [
     `Fix the conflict of run ${old.id} "${old.title}": ${where} no longer merges cleanly into ${base}.`,
-    `Bring that branch into this run's own: ${old.pullRequest ? `git fetch origin ${old.branch}` : `git fetch "${clone}" ${old.branch}`}, then git merge FETCH_HEAD (never a rebase or a squash: its commits stay as they are).`,
+    managed ? "Chiefmate handles the merge and the commit. Edit only the files, leave Git metadata alone and report any unresolved conflict."
+      : `Bring that branch into this run's own: ${old.pullRequest ? `git fetch origin ${old.branch}` : `git fetch "${clone}" ${old.branch}`}, then git merge FETCH_HEAD (never a rebase or a squash: its commits stay as they are).`,
     `Solve each conflict reading both sides: keep what the branch meant to do and what ${base} brought since, and drop neither without saying why in your report.`,
     `Look also for conflicts of meaning, which Git doesn't show: files that merge by themselves but no longer fit what ${base} brought, such as a new route without the owner's key that every route now needs, or a call to something renamed or moved.`,
     "Then run the project's checks and tests, and fix what fails.",
     old.pullRequest ? `This run's work replaces the old one: once it is merged, the old pull request shows as merged by itself, since its commits are in ${base}.`
       : "This run's work replaces the old one: once its branch is merged, the old branch settles by itself.",
   ].join(' ');
+}
+
+// Routing can change between queueing and execution, including on resume.
+export function codexFixPart(run, config) {
+  const old = readRun(run.fixOf);
+  return old && fixInstruction(old, { base: run.base, clone: fixClone(old, config), managed: true });
 }
 
 /**
@@ -853,14 +864,16 @@ function fixInstruction(old, { base, clone }) {
  * Returns { fix, queued }, with "dropped" when a value of "conflict_fix" was left out, or { fix: null, queued: false,
  * obsolete: { run, url } } for a fix whose own old run was merged since.
  */
-export function queueFix(old, { base, approved = null, config = loadConfig(), runs = listRuns() } = {}) {
+export function queueFix(old, { base, approved = null, config = loadConfig(), runs = listRuns(), heads } = {}) {
   // The fix of a fix whose own old run was merged since (its conflict solved another way, the owner's merge outside
   // Chiefmate): what it replaced is in, so it has nothing left to bring and gets no fix of its own, only the word that it
   // can be closed ("obsolete", in fixNews and in the app's error).
   const replaced = old.fixOf ? runs.find(r => r.id === old.fixOf) ?? readRun(old.fixOf) : null;
   if (replaced?.merged && replaced.project === old.project) return { fix: null, queued: false, obsolete: { run: replaced.id, url: replaced.pullRequest ?? null } };
-  const mark = approved ? { run: old.id, at: approved.at } : null;
   const existing = fixFor(old, runs);
+  // Keep an already queued run visible, but never give it a new approval on an unverified repair.
+  if (!canRepairAgain(old, heads)) return { fix: existing, queued: false, held: true };
+  const mark = approved ? { run: old.id, at: approved.at } : null;
   if (existing) {
     const open = existing.fixOf === old.id && !existing.merged && !existing.discarded && !['failed', 'canceled'].includes(existing.status);
     return { fix: mark && open && !existing.ownerApproved ? setRunFields(existing.id, { ownerApproved: mark }) : existing, queued: false };
@@ -876,7 +889,7 @@ export function queueFix(old, { base, approved = null, config = loadConfig(), ru
     instruction: fixInstruction(old, { base: base ?? baseOf(old, config), clone: fixClone(old, config) }),
     title: t('{project}: {what} ({title}) without conflict', { project: config.projects?.[old.project]?.name ?? old.project, what, title: clip(old.title, 28) }),
     summary: t('Brings {what} up to date with {base} and solves its conflict, so it can be merged; this work replaces it.', { what, base: base ?? baseOf(old, config) }),
-    fixOf: old.id, ownerApproved: mark, model, effort,
+    fixOf: old.id, fixHead: sourceHead(old), ownerApproved: mark, model, effort,
   }, config);
   return { fix, queued: true, ...(dropped.length ? { dropped } : {}) };
 }
@@ -938,7 +951,7 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
           if (!r.conflict && !failedSince) continue;
           // Recover a conflict skipped by the old text match, or a manual
           // repair whose branch moved. Respect a deliberate cancellation.
-          if (all.some(x => linked(r, x))) continue;
+          if (all.some(x => linked(r, x)) || !canRepairAgain(r, heads)) continue;
           if (r.verifiedFix && heads.get(r.verifiedFix.branch) === r.verifiedFix.head && fixFor(r, all)) continue;
           if (r.fixOf && all.some(x => x.id === r.fixOf && x.project === r.project && x.merged)) continue;
         }
@@ -961,7 +974,7 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
         let fixed = {};
         if (!result.clean) {
           try {
-            fixed = queueFix(fresh, { base, config });
+            fixed = queueFix(fresh, { base, config, heads });
           } catch (error) {
             console.error(`Merge check: the fix of ${fresh.id}:`, error.message);
             fixed = { fix: null, error: error.message };
