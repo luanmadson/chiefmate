@@ -426,6 +426,72 @@ test('a final review gets only its own full task and additions on both crew tool
   }
 });
 
+test('review receives the delivered guidance in order while the report keeps its short previews', async t => {
+  const { load, config, env } = await localCrew(t);
+  const { createRun, execute } = await load('runs');
+  const { projectContext, readRecorded } = await load('context');
+  const { denyRules } = await load('access');
+  const run = createRun({ kind: 'task', projectId: 'basic', agent: 'generalist', instruction: 'Update the page.', review: true, title: 'Page', summary: 'Page' });
+  const first = 'Check the draft. ' + 'a'.repeat(620) + ' Keep both histories.';
+  const second = 'b'.repeat(645) + '\n```\n## Private heading\n```\nPreserve the last revision.';
+  run.talk = [
+    { step: 1, who: 'manager', status: 'delivered', text: first },
+    { step: 1, who: 'owner', status: 'delivered', text: second },
+  ];
+  await execute(run);
+  assert.equal(run.status, 'done', run.result);
+  const recorded = name => readRecorded(readFileSync(path.join(env.CHIEFMATE_DATA, 'runs', run.id, name + '.context.md'), 'utf8'));
+  const review = recorded('02-manager');
+  for (const text of [first, second]) {
+    assert.ok(run.steps[0].report.includes(text.slice(0, 599) + '…'));
+    assert.ok(!run.steps[0].report.includes(text));
+    assert.ok(!recorded('01-generalist').prompt.includes(text));
+    assert.equal(review.prompt.split(text).length, 2, 'the complete guidance must appear once');
+  }
+  assert.ok(review.prompt.indexOf(first) < review.prompt.indexOf(second));
+  assert.ok(review.prompt.includes('````text\n' + second + '\n````'));
+  assert.deepEqual(review.addDirs, []);
+  for (const denied of denyRules(env.CHIEFMATE_DATA)) assert.ok(review.denied.includes(denied));
+  const member = projectContext(config, 'basic', { member: 'manager' }).members[0];
+  assert.equal(member.diff.run, run.id);
+  assert.doesNotMatch(JSON.stringify(member.diff), /Private heading|Preserve the last revision|Keep both histories/);
+});
+
+test('lead and manager reviews use only delivered owner and manager guidance from earlier steps', async () => {
+  const { promptParts } = await import('../src/runs.mjs');
+  const plan = { agent: 'lead', role: 'plan', status: 'done' };
+  const work = { agent: 'generalist', status: 'done', report: 'An old report with a preview.' };
+  const answer = { agent: 'writer', status: 'skipped' };
+  const manager = { agent: 'manager', part: 'Review the result.' };
+  const lead = { agent: 'lead', role: 'review', part: 'Review the work.' };
+  const guidance = 'c'.repeat(3950) + ' Retain the original history.';
+  const message = { step: 2, who: 'manager', status: 'delivered', text: guidance };
+  const run = {
+    id: 'check', kind: 'task', project: 'demo', title: 'Demo', branch: 'topic', steps: [plan, work, answer, lead],
+    talk: [
+      { ...message, step: 1, who: 'owner', text: 'Check the plan.' }, message,
+      { ...message, who: 'agent', text: 'Agent reply' }, { ...message, who: 'system', text: 'System event' },
+      { ...message, status: 'pending', text: 'Pending message' }, { ...message, status: 'undelivered', text: 'Never delivered' },
+      { ...message, step: 3, text: 'Skipped step' }, { ...message, step: 4, text: 'Current review' },
+      { ...message, step: 5, text: 'Later step' },
+    ],
+  };
+  const build = (step, tool) => promptParts({
+    run, step, tool, finalReview: step === manager, project: { name: 'Demo' }, previous: [plan, work], changes: '',
+    config: { projects: { demo: {} } }, libraries: [], base: 'main', access: {}, agents: { lead: { name: 'Lead' } },
+  }).flatMap(p => p.lines).join('\n');
+  for (const step of [lead, manager]) {
+    for (const tool of ['codex', 'claude']) {
+      const prompt = build(step, tool);
+      assert.ok(prompt.includes(guidance));
+      assert.ok(prompt.includes('Check the plan.'));
+      assert.doesNotMatch(prompt, /Agent reply|System event|Pending message|Never delivered|Skipped step|Current review|Later step/);
+    }
+  }
+  assert.ok(!build({ agent: 'writer', part: 'Write.' }, 'codex').includes(guidance));
+  assert.equal(work.report, 'An old report with a preview.');
+});
+
 test('review references distinguish the original request from plans, reports and missing information', async () => {
   const { promptParts } = await import('../src/runs.mjs');
   const lead = { agent: 'lead', role: 'review', part: 'Evaluate the task.', final: true };
