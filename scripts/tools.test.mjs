@@ -27,15 +27,16 @@ test('review does not change background steps or grant extra permissions', () =>
   assert.ok(!args.includes('sandbox_mode="danger-full-access"'));
 });
 
-test('without the sandbox: no sandbox setting nor review, the guard and the step\'s missing push address stay, read-only still wins', () => {
+test('without the sandbox: no sandbox setting, Codex\'s reviewer for what it flags, the guard and the step\'s missing push address stay, read-only still wins', () => {
   const setting = (args, key) => args.find((a, i) => args[i - 1] === '-c' && a.startsWith(`${key}=`))?.slice(key.length + 1);
   const base = { dir, guardFile: 'guard.json', windows: 'elevated', fullAccess: true };
   const step = codexStepArgs(base);
   const live = codexStepArgs({ ...base, push: true, autoReview: true, writable: ['C:/Project/.git'] });
   for (const args of [step, live]) {
     assert.equal(setting(args, 'sandbox_mode'), '"danger-full-access"');
-    assert.equal(setting(args, 'approval_policy'), '"never"');
-    assert.ok(!args.some(a => /^(approvals_reviewer|windows\.sandbox|sandbox_workspace_write\.)/.test(a)), 'a sandbox setting with no sandbox');
+    assert.match(setting(args, 'approval_policy'), /granular/, 'a deletion Codex flags rejected outright');
+    assert.equal(setting(args, 'approvals_reviewer'), '"auto_review"');
+    assert.ok(!args.some(a => /^(windows\.sandbox|sandbox_workspace_write\.)/.test(a)), 'a sandbox setting with no sandbox');
     assert.ok(args.includes('--dangerously-bypass-hook-trust') && setting(args, 'hooks.PreToolUse'), "no guard: nothing holds what publishes");
   }
   assert.match(setting(step, 'shell_environment_policy.set'), /pushInsteadOf/, "a step's git got an address to push to");

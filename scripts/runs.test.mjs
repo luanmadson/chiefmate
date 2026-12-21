@@ -353,12 +353,11 @@ test('scheduled Claude steps on a Codex project check the Claude limit and run w
   }
 });
 
-test("a Codex step that edits runs without the sandbox, its guard on, the final review and a mission's reader too; a team lead stays in it", async t => {
+test("every Codex crew step runs without the sandbox, its guard on: one that edits, a team lead, a mission's reader and the final review", async t => {
   const { load, env } = await localCrew(t);
-  const { codexFullAccess, createRun, execute, toolLines } = await load('runs');
-  assert.equal(codexFullAccess({ id: 'writer' }), true);
-  assert.equal(codexFullAccess({ id: 'lead', disallowed: ['Edit', 'Write'] }), false, 'a team lead out of its read-only sandbox');
-  assert.equal(codexFullAccess({ id: 'manager', disallowed: ['Bash(git commit:*)'] }), true, 'the final review left in the sandbox');
+  const { codexTools, createRun, execute, toolLines } = await load('runs');
+  // A team lead runs without the sandbox too, as on Claude Code: only its instructions keep it from editing.
+  assert.ok(codexTools({ tools: [] }, { denied: [] }, { id: 'lead', disallowed: ['Edit', 'Write'] }).disallowed.includes('Edit, Write (by its instructions only)'));
   const full = toolLines('codex', 'elevated', null, true).join('\n');
   assert.match(full, /without its sandbox/);
   assert.doesNotMatch(full, /read-only|dedicated account|EPERM/);
@@ -371,10 +370,10 @@ test("a Codex step that edits runs without the sandbox, its guard on, the final 
   const context = readFileSync(path.join(env.CHIEFMATE_DATA, 'runs', collect.id, '02-writer.context.md'), 'utf8');
   const line = (context.split('## Command line')[1] ?? '').split('\n## ')[0].replaceAll('\\"', '"');
   assert.match(line, /sandbox_mode="danger-full-access"/);
-  assert.match(line, /approval_policy="never"/);
+  assert.match(line, /approvals_reviewer="auto_review"/);
   assert.match(line, /hooks\.PreToolUse=/);
   assert.match(line, /pushInsteadOf/, 'the step got an address to push to');
-  assert.doesNotMatch(line, /workspace-write|windows\.sandbox|approvals_reviewer/);
+  assert.doesNotMatch(line, /workspace-write|windows\.sandbox/);
   assert.match(context, /without Codex’s sandbox|without its sandbox/);
 });
 

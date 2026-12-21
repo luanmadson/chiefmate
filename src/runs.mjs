@@ -1284,8 +1284,8 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   const reviewing = finalReview || (step.agent === LEAD && step.role === 'review');
   const using = tool ?? stepTool(config, agents?.[step.agent] ?? { id: step.agent }, finalReview, { asked: askedTool(run, step), project }).tool;
   const codexReview = finalReview && using === 'codex';
-  // Without the sandbox (codexFullAccess): the step's own word when it runs, else the agent's as the Context tab shows it.
-  const full = using === 'codex' && (fullAccess ?? codexFullAccess(agents?.[step.agent] ?? {}));
+  // Every crew step on Codex runs without its sandbox (the owner's decisions of 20 and 21/12/2026); false: as in it.
+  const full = using === 'codex' && (fullAccess ?? true);
   const prLanguage = project.language || config.language || 'en';
   const local = project.deliver === 'local';
   const parts = [];
@@ -1457,8 +1457,8 @@ export function stepLevels(tool, agent, { levels = {}, codex = null, config = {}
 export const askedTool = (run, step) => step?.toolAsked ?? run?.tool ?? null;
 
 /**
- * What a step on Codex or Grok must know of its tool, at the end of its prompt. full: a Codex step without the sandbox
- * (codexFullAccess).
+ * What a step on Codex or Grok must know of its tool, at the end of its prompt. full: a Codex step without the sandbox,
+ * as every crew step on Codex runs.
  */
 export function toolLines(tool, windows, reads = null, full = false) {
   if (tool === 'codex') {
@@ -1507,26 +1507,24 @@ function codexGuardFile(runId, name, access, agent, project) {
   return file;
 }
 
-/** Whether an agent's step on Codex runs in its read-only sandbox: one that doesn't edit files (a team lead). */
+/**
+ * Whether an agent doesn't edit files (a team lead). On Codex it runs without the sandbox anyway, as every crew step
+ * there (the owner's decisions of 20 and 21/12/2026), with a shell as on Claude Code: only its instructions keep it from
+ * editing. The final review's git stays its guard's (REVIEW_DENIED).
+ */
 export const codexReadOnly = agent => ['Edit', 'Write'].some(tool => (agent?.disallowed ?? []).includes(tool));
 
 /**
- * Whether a step on Codex runs without its sandbox, on the owner's own account as a step on Claude Code (the owner's
- * decision of 20/12/2026, for the final review and a mission's reader too on 21/12/2026): any but a member that doesn't
- * edit (a team lead), who stays in its read-only sandbox. The final review's git stays its guard's (REVIEW_DENIED).
- */
-export const codexFullAccess = agent => !codexReadOnly(agent);
-
-/**
  * The same for a step on Codex: its MCP servers' tools, and what it may not do: the commands its guard refuses
- * (src/codexguard.mjs: those that publish and its agent's own), the folders it may not read and, read-only, any edit.
+ * (src/codexguard.mjs: those that publish and its agent's own), the folders it may not read and, for one that doesn't
+ * edit, editing (by its instructions only).
  */
 export const codexTools = (mcp, access, agent = {}, reads = null) => ({
   tools: mcp.tools,
   disallowed: [
     ...PUBLISHING.map(words => `Shell: ${words.join(' … ')}${reads && words[1] === 'pr' ? ' (except standalone view and list for this project)' : ''}`),
     ...deniedCommands(agent.disallowed).map(words => `Shell: ${words.join(' … ')}`),
-    ...(codexReadOnly(agent) ? ['Edit, Write (read-only sandbox)'] : []), ...deniedPaths(access.denied).map(p => `Read: ${p}`),
+    ...(codexReadOnly(agent) ? ['Edit, Write (by its instructions only)'] : []), ...deniedPaths(access.denied).map(p => `Read: ${p}`),
   ],
 });
 
@@ -1577,7 +1575,7 @@ const bullets = items => (items.length ? items.map(i => `- \`${i}\``).join('\n')
 // How each tool runs a step, for its context report.
 const TOOL_CONTEXT = {
   claude: "- The user's own Claude Code configuration: none. Setting sources `project,local` (no user settings, hooks, plugins or skills), `claudeMdExcludes` for `~/.claude` (no global CLAUDE.md or rules), `--strict-mcp-config`.",
-  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), never asking; without its sandbox (`danger-full-access`, on the owner's own account as on Claude Code), or in its `read-only` sandbox for an agent that doesn't edit; with the network. Chiefmate commits what it leaves. Before each shell command Chiefmate's guard (src/codexguard.mjs, a PreToolUse hook, tried before the step) refuses what is denied below, and its git has no address to push to (`pushInsteadOf`). Its MCP servers are below, their tools used without asking, their secrets kept out of its command line and of its shell commands.",
+  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), without its sandbox (`danger-full-access`, on the owner's own account as on Claude Code), a command Codex flags (a recursive deletion) decided by Codex's own reviewer, never by a person; with the network. Chiefmate commits what it leaves. Before each shell command Chiefmate's guard (src/codexguard.mjs, a PreToolUse hook, tried before the step) refuses what is denied below, and its git has no address to push to (`pushInsteadOf`). Its MCP servers are below, their tools used without asking, their secrets kept out of its command line and of its shell commands.",
   grok: "- Grok CLI (`grok --prompt-file`): approving its own actions except the deny rules below (Grok takes no hook from the command line), without the owner's Claude Code and Cursor hooks, MCP servers, skills, rules and instructions (`GROK_CLAUDE_*` and `GROK_CURSOR_*` off); Grok's own settings (`~/.grok`) still apply. No MCP server and no extra folder are given to it.",
 };
 
@@ -1876,7 +1874,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     reads.revisions = documentedRevisions(run.project, config.projects, taskTexts(run, step));
     access.reads = reads;
   }
-  const fullAccess = tool === 'codex' && codexFullAccess(agent);
+  const fullAccess = tool === 'codex';
   const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, visits, config, libraries, base, access, built, agents, tool, windows, fullAccess }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : tool === 'codex' ? codexTools(mcp, access, agent, reads) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
@@ -2017,12 +2015,11 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
     mcpServers,
     // On Codex: its MCP servers as Codex takes them (their secrets out of its command line), its guard and its sandbox,
-    // or none for a step that edits (codexFullAccess).
+    // none: every crew step on Codex runs without it (fullAccess).
     codexServers: servers,
     guardFile,
     windows,
     reads,
-    readOnly: tool === 'codex' && codexReadOnly(agent),
     fullAccess,
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
     // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
