@@ -27,6 +27,37 @@ test('review does not change background steps or grant extra permissions', () =>
   assert.ok(!args.includes('sandbox_mode="danger-full-access"'));
 });
 
+test('without the sandbox: no sandbox setting nor review, the guard and the step\'s missing push address stay, read-only still wins', () => {
+  const setting = (args, key) => args.find((a, i) => args[i - 1] === '-c' && a.startsWith(`${key}=`))?.slice(key.length + 1);
+  const base = { dir, guardFile: 'guard.json', windows: 'elevated', fullAccess: true };
+  const step = codexStepArgs(base);
+  const live = codexStepArgs({ ...base, push: true, autoReview: true, writable: ['C:/Project/.git'] });
+  for (const args of [step, live]) {
+    assert.equal(setting(args, 'sandbox_mode'), '"danger-full-access"');
+    assert.equal(setting(args, 'approval_policy'), '"never"');
+    assert.ok(!args.some(a => /^(approvals_reviewer|windows\.sandbox|sandbox_workspace_write\.)/.test(a)), 'a sandbox setting with no sandbox');
+    assert.ok(args.includes('--dangerously-bypass-hook-trust') && setting(args, 'hooks.PreToolUse'), "no guard: nothing holds what publishes");
+  }
+  assert.match(setting(step, 'shell_environment_policy.set'), /pushInsteadOf/, "a step's git got an address to push to");
+  assert.match(setting(step, 'shell_environment_policy.exclude'), /GH_TOKEN/);
+  assert.equal(setting(live, 'shell_environment_policy.set'), undefined);
+  assert.equal(setting(codexStepArgs({ ...base, readOnly: true }), 'sandbox_mode'), '"read-only"', 'a member that does not edit left its read-only sandbox');
+  assert.equal(setting(codexStepArgs({ ...base, fullAccess: false }), 'sandbox_mode'), '"workspace-write"');
+  assert.equal(setting(codexStepArgs({ ...base, guardFile: null }), 'sandbox_mode'), '"workspace-write"', 'out of the sandbox with no guard holding what publishes');
+});
+
+test('what an agent without the sandbox is told of Windows: the owner’s account and Docker, never the sandbox’s limits', async () => {
+  const { windowsToolAdvice } = await import('../src/tools.mjs');
+  const full = windowsToolAdvice('elevated', { full: true });
+  assert.match(full, /owner’s own Windows account, without Codex’s sandbox/);
+  assert.match(full, /docker desktop start/);
+  assert.match(full, /Never launch a browser executable directly/);
+  assert.doesNotMatch(full, /dedicated account|restricted Windows token|CreateProcessAsUserW|EPERM|inside the sandbox/);
+  assert.equal(windowsToolAdvice('unelevated', { full: true }), full);
+  assert.equal(windowsToolAdvice(null, { full: true }), '');
+  assert.match(windowsToolAdvice('elevated'), /dedicated account/);
+});
+
 test('new Windows app turns exclude Store modules while keeping native and custom modules', { skip: process.platform !== 'win32' }, () => {
   const modules = 'C:/User/Modules;C:/Program Files/WindowsApps/PowerShell/Modules;C:/Windows/Modules';
   const before = process.env.PSModulePath;

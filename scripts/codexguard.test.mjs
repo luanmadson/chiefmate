@@ -72,16 +72,25 @@ test('a dedicated Windows sandbox only with a setup marker in the chosen home, o
     const options = { windows, guardFile: 'C:/g.json' };
     const resumed = { resume: true, id: 'thread' };
     const args = codexStepArgs({ ...options, dir: COPY, session: resumed });
-    const live = codexArgs({ cwd: COPY, turns: 1, toolSession: 'thread' }, [], 'Rules', { ...options, writable: [COPY + '/.git'] });
+    // A live session with its guard runs without the sandbox (the owner's decision of 20/12/2026); the agent in charge's stays in it.
+    const live = codexArgs({ cwd: COPY, turns: 1, toolSession: 'thread', charge: true }, [], 'Rules', { ...options, writable: [COPY + '/.git'] });
+    const full = codexArgs({ cwd: COPY, turns: 1, toolSession: 'thread' }, [], 'Rules', { ...options, writable: [COPY + '/.git'] });
     for (const a of [args, live]) {
       assert.ok(a.includes('windows.sandbox="' + windows + '"'));
       assert.ok(a.includes('sandbox_mode="workspace-write"') && a.includes('--ignore-user-config') && a.some(x => x.startsWith('hooks.PreToolUse=')));
     }
+    assert.ok(full.includes('sandbox_mode="danger-full-access"') && full.includes('--ignore-user-config') && full.some(x => x.startsWith('hooks.PreToolUse=')));
+    assert.ok(!full.some(x => /windows\.sandbox|writable_roots|pushInsteadOf/.test(x)));
     assert.ok(args.some(x => x.includes('pushInsteadOf')) && !args.some(x => x.includes('writable_roots')));
     assert.ok(live.some(x => x.includes('writable_roots')) && !live.some(x => x.includes('pushInsteadOf')));
     for (const advice of [live.join(' '), toolLines('codex', windows).join(' ')]) {
       assert.match(advice, /Never launch a browser executable directly/);
       assert.match(advice, windows === 'elevated' ? /dedicated account/ : /restricted Windows token/);
+    }
+    for (const advice of [full.join(' '), toolLines('codex', windows, null, true).join(' ')]) {
+      assert.match(advice, /Never launch a browser executable directly/);
+      assert.match(advice, /owner’s own Windows account, without Codex’s sandbox/);
+      assert.doesNotMatch(advice, /dedicated account|restricted Windows token|CreateProcessAsUserW|inside the sandbox/);
     }
   }
 });

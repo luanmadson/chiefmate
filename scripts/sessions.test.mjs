@@ -210,7 +210,7 @@ test('what no permission in the app would release is a note, once, never a card:
   assert.ok(turnsOf(s.id).at(-1).prompt.includes('no permission given in the app releases it'), "the agent is not told that the app can't release it");
 });
 
-test('new Codex conversations keep native review across turns without changing older sessions or owner permissions', async () => {
+test('Codex conversations run without the sandbox on every turn, older ones too, with the guard still holding a push; the agent in charge stays in it', async () => {
   const config = { sessions: { review: { tool: 'codex', cwd: work } } };
   const s = await sessions.openSession('review', { config });
   assert.equal(s.codexAutoReview, true);
@@ -220,12 +220,11 @@ test('new Codex conversations keep native review across turns without changing o
   assert.equal(first.args[0], 'exec');
   assert.deepEqual(second.args.slice(0, 2), ['exec', 'resume']);
   for (const { args } of [first, second]) {
-    assert.deepEqual(args.filter(a => a.startsWith('approval_policy=')), [
-      'approval_policy={granular = {sandbox_approval = false, rules = false, skill_approval = false, request_permissions = false, mcp_elicitations = false}}',
-    ]);
-    assert.ok(args.includes('approvals_reviewer="auto_review"'));
-    assert.ok(args.includes('sandbox_mode="workspace-write"'));
-    assert.ok(args.some(a => a.startsWith('hooks.PreToolUse=')));
+    assert.deepEqual(args.filter(a => a.startsWith('approval_policy=')), ['approval_policy="never"']);
+    assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')), 'Codex reviews commands it has no sandbox for');
+    assert.ok(args.includes('sandbox_mode="danger-full-access"'), 'the conversation is still in the sandbox');
+    assert.ok(!args.some(a => /^(windows\.sandbox|sandbox_workspace_write\.)/.test(a)), 'a sandbox setting with no sandbox');
+    assert.ok(args.some(a => a.startsWith('hooks.PreToolUse=')), 'no guard without the sandbox');
     assert.ok(!args.includes('--approve-for-me'));
   }
   assert.equal(asks(s.id)[0]?.rule, 'Bash(git push:*)');
@@ -234,10 +233,19 @@ test('new Codex conversations keep native review across turns without changing o
   await sessions.endSession(s.id);
 
   const profile = { tool: 'codex' };
-  const options = { guardFile: 'guard.json' };
-  for (const old of [{}, { toolSession: 'old', turns: 2 }, { ...s, readOnlyCopy: true }, { ...s, charge: true }]) {
+  const options = { guardFile: 'guard.json', windows: 'elevated' };
+  for (const old of [{}, { toolSession: 'old', turns: 2 }, { ...s, readOnlyCopy: true }]) {
     const args = sessions.codexArgs({ ...profile, cwd: work, ...old }, [], null, options);
-    assert.ok(args.includes('approval_policy="never"'));
+    assert.ok(args.includes('approval_policy="never"') && args.includes('sandbox_mode="danger-full-access"'));
+    assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')));
+    const told = args.find(a => a.startsWith('developer_instructions=')) ?? '';
+    assert.match(told, /without Codex’s sandbox/, 'the agent is not told it runs on the owner’s account');
+    assert.doesNotMatch(told, /Codex may review commands|dedicated account/);
+  }
+  // The agent in charge, and a turn with no guard, stay in the sandbox: nothing then holds what publishes.
+  for (const [kept, given] of [[{ ...s, charge: true }, options], [s, { windows: 'elevated' }]]) {
+    const args = sessions.codexArgs({ ...profile, cwd: work, ...kept }, [], null, given);
+    assert.ok(args.includes('approval_policy="never"') && args.includes('sandbox_mode="workspace-write"') && args.includes('windows.sandbox="elevated"'));
     assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')));
   }
   assert.deepEqual(sessions.newCodexSession(profile, { copy: true }), {});
@@ -253,8 +261,8 @@ test("a live session on Codex: its guard holds a push for the owner's card, a ye
   const { args, git } = turnsOf(s.id).at(-1);
   const setting = key => args.find((a, i) => args[i - 1] === '-c' && a.startsWith(`${key}=`))?.slice(key.length + 1);
   assert.ok(args.includes('--ignore-user-config'), "Codex ran with the owner's own configuration");
-  assert.equal(setting('sandbox_mode'), '"workspace-write"');
-  assert.equal(setting('sandbox_workspace_write.network_access'), 'true', 'no network: gh fails');
+  assert.equal(setting('sandbox_mode'), '"danger-full-access"', 'the conversation is still in the sandbox: no network limit, no Docker');
+  assert.equal(setting('sandbox_workspace_write.network_access'), undefined);
   assert.equal(setting('shell_environment_policy.set'), undefined, "its git can't push even when the owner allows it");
   assert.match(setting('developer_instructions') ?? '', /are refused until \S+ allows them in the app, on a card/, 'the agent is not told of the card');
   assert.equal(args[args.indexOf('-m') + 1], 'gpt-x');
