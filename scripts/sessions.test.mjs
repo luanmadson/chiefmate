@@ -220,8 +220,8 @@ test('Codex conversations run without the sandbox on every turn, older ones too,
   assert.equal(first.args[0], 'exec');
   assert.deepEqual(second.args.slice(0, 2), ['exec', 'resume']);
   for (const { args } of [first, second]) {
-    assert.deepEqual(args.filter(a => a.startsWith('approval_policy=')), ['approval_policy="never"']);
-    assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')), 'Codex reviews commands it has no sandbox for');
+    assert.ok(args.some(a => a.startsWith('approval_policy={granular')), 'a deletion Codex flags rejected outright');
+    assert.ok(args.includes('approvals_reviewer="auto_review"'));
     assert.ok(args.includes('sandbox_mode="danger-full-access"'), 'the conversation is still in the sandbox');
     assert.ok(!args.some(a => /^(windows\.sandbox|sandbox_workspace_write\.)/.test(a)), 'a sandbox setting with no sandbox');
     assert.ok(args.some(a => a.startsWith('hooks.PreToolUse=')), 'no guard without the sandbox');
@@ -236,8 +236,7 @@ test('Codex conversations run without the sandbox on every turn, older ones too,
   const options = { guardFile: 'guard.json', windows: 'elevated' };
   for (const old of [{}, { toolSession: 'old', turns: 2 }, { ...s, readOnlyCopy: true }]) {
     const args = sessions.codexArgs({ ...profile, cwd: work, ...old }, [], null, options);
-    assert.ok(args.includes('approval_policy="never"') && args.includes('sandbox_mode="danger-full-access"'));
-    assert.ok(!args.some(a => a.startsWith('approvals_reviewer=')));
+    assert.ok(args.includes('approvals_reviewer="auto_review"') && args.includes('sandbox_mode="danger-full-access"'));
     const told = args.find(a => a.startsWith('developer_instructions=')) ?? '';
     assert.match(told, /without Codex’s sandbox/, 'the agent is not told it runs on the owner’s account');
     assert.doesNotMatch(told, /Codex may review commands|dedicated account/);

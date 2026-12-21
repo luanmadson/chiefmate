@@ -467,5 +467,5 @@ test("Codex's environment: Chiefmate's Node.js first and no Store app folder on 
 test('the context report of a step on Codex: its MCP tools, and the commands, edits and folders it may not use', () => {
   const { tools, disallowed } = codexTools({ tools: ['mcp__playwright'] }, { denied: denyRules(`${CHIEFMATE}/data`) }, { disallowed: ['Edit', 'Write', 'Bash(git commit:*)'] });
   assert.deepEqual(tools, ['mcp__playwright']);
-  for (const x of ['Shell: git … push', 'Shell: git … commit', 'Edit, Write (read-only sandbox)', `Read: ${CHIEFMATE}/data`]) assert.ok(disallowed.includes(x), x);
+  for (const x of ['Shell: git … push', 'Shell: git … commit', 'Edit, Write (by its instructions only)', `Read: ${CHIEFMATE}/data`]) assert.ok(disallowed.includes(x), x);
 });

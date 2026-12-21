@@ -387,7 +387,7 @@ export function windowsToolAdvice(mode, { full = false } = {}) {
   if (!mode) return '';
   const browser = 'For browser work prefer the project’s Playwright tools when available. Never launch a browser executable directly or retry with weaker protection. If blocked, report exactly which visual checks remain. A reconstruction is not a screenshot.';
   if (full) {
-    return 'Your commands run on the owner’s own Windows account, without Codex’s sandbox, as Claude Code’s do: Docker Desktop (start it with docker desktop start when it is off), local servers and the installed programs work for you as for them. Change and delete only what your work needs: everything else on this computer is the owner’s. Never generate scripts that execute fragments of other files as code. ' +
+    return 'Your commands run on the owner’s own Windows account, without Codex’s sandbox, as Claude Code’s do: Docker Desktop (start it with docker desktop start when it is off), local servers and the installed programs work for you as for them. Change and delete only what your work needs: everything else on this computer is the owner’s. Codex sends a command it flags, such as a recursive deletion, to its own reviewer: save results in an earlier command, and if a deletion is still refused, report what remains. Never generate scripts that execute fragments of other files as code. ' +
       `${browser} For public HTTPS downloads run curl.exe -fsSL -o .tmp/file https://example.org/file by itself, with a new relative filename: Chiefmate downloads it with Node HTTPS (64 MiB maximum). For other requests use Node or Python with certificate verification on.`;
   }
   const local = mode === 'elevated'
@@ -899,7 +899,8 @@ export async function checkGuard(rulesFile, env = process.env, { summary = false
  * and keeps .git read-only; it reads the step's other folders without writing there), or read-only for an agent that
  * doesn't edit (readOnly: a team lead); with the network (its unelevated sandbox on Windows never closes it). fullAccess
  * (a crew member that edits, a live session: the owner's decision of 20/12/2026): no sandbox at all
- * (danger-full-access), on the owner's own account as Claude Code, so no review nor writable folders; read-only
+ * (danger-full-access), on the owner's own account as Claude Code, so no writable folders, with Codex's reviewer for
+ * the commands it flags; read-only
  * still wins, and with no guard it stays in the sandbox. With its
  * guard (guardFile, src/codexguard.mjs, tried first: guardWorks; a step whose guard doesn't answer doesn't start, in
  * src/runs.mjs) Codex runs Chiefmate's checks before each shell command; its git never has an address to push to.
@@ -913,10 +914,11 @@ export function codexStepArgs({ dir, model, effort, session, servers = null, gua
   const full = fullAccess && !readOnly && !!guardFile;
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
-  // Only guarded live sessions in the sandbox opt in. Codex can review a flagged command within its
-  // sandbox. It cannot approve an escalation, a rule prompt or a new permission.
+  // A guarded live session in the sandbox that opts in, and every run without it: Codex's own reviewer decides a
+  // command Codex flags as dangerous (a recursive deletion), which approval_policy="never" would reject outright (the
+  // owner's decision of 21/12/2026). It cannot approve an escalation, a rule prompt or a new permission.
   const granular = { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false };
-  const approvals = autoReview && push && guardFile && !readOnly && !full
+  const approvals = full || (autoReview && push && guardFile && !readOnly)
     ? ['-c', 'approval_policy=' + toml({ granular }), '-c', 'approvals_reviewer="auto_review"']
     : ['-c', 'approval_policy="never"'];
   const sandboxed = !readOnly && !full;
