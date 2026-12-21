@@ -353,13 +353,12 @@ test('scheduled Claude steps on a Codex project check the Claude limit and run w
   }
 });
 
-test("a Codex crew member that edits runs without the sandbox, its guard on; a team lead, a mission's reader and the final review stay in it", async t => {
+test("a Codex step that edits runs without the sandbox, its guard on, the final review and a mission's reader too; a team lead stays in it", async t => {
   const { load, env } = await localCrew(t);
   const { codexFullAccess, createRun, execute, toolLines } = await load('runs');
   assert.equal(codexFullAccess({ id: 'writer' }), true);
   assert.equal(codexFullAccess({ id: 'lead', disallowed: ['Edit', 'Write'] }), false, 'a team lead out of its read-only sandbox');
-  assert.equal(codexFullAccess({ id: 'manager' }, { finalReview: true }), false, 'the final review out of its sandbox');
-  assert.equal(codexFullAccess({ id: 'writer' }, { reader: { max_calls: 1 } }), false, "a mission's reader out of its sandbox");
+  assert.equal(codexFullAccess({ id: 'manager', disallowed: ['Bash(git commit:*)'] }), true, 'the final review left in the sandbox');
   const full = toolLines('codex', 'elevated', null, true).join('\n');
   assert.match(full, /without its sandbox/);
   assert.doesNotMatch(full, /read-only|dedicated account|EPERM/);
