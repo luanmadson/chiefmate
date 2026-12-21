@@ -379,9 +379,17 @@ export function codexWindowsSandbox(home = codexHome(), platform = process.platf
   return 'unelevated';
 }
 
-export function windowsToolAdvice(mode) {
+/**
+ * What an agent on Codex is told of Windows (mode: codexWindowsSandbox's, null elsewhere). full: it runs without Codex's
+ * sandbox (codexStepArgs' fullAccess), on the owner's own account, so only what Chiefmate's guard still holds is said.
+ */
+export function windowsToolAdvice(mode, { full = false } = {}) {
   if (!mode) return '';
   const browser = 'For browser work prefer the project’s Playwright tools when available. Never launch a browser executable directly or retry with weaker protection. If blocked, report exactly which visual checks remain. A reconstruction is not a screenshot.';
+  if (full) {
+    return 'Your commands run on the owner’s own Windows account, without Codex’s sandbox, as Claude Code’s do: Docker Desktop (start it with docker desktop start when it is off), local servers and the installed programs work for you as for them. Change and delete only what your work needs: everything else on this computer is the owner’s. Never generate scripts that execute fragments of other files as code. ' +
+      `${browser} For public HTTPS downloads run curl.exe -fsSL -o .tmp/file https://example.org/file by itself, with a new relative filename: Chiefmate downloads it with Node HTTPS (64 MiB maximum). For other requests use Node or Python with certificate verification on.`;
+  }
   const local = mode === 'elevated'
     ? 'The Windows sandbox uses a dedicated account. Run the normal tests. For a local test page you can use installed Playwright headless with a fresh offline context and a short timeout.'
     : 'The restricted Windows token blocks child process pipes. Skip shell launches of Playwright and Chromium, which can open error dialogs on the owner’s desktop.';
@@ -889,7 +897,10 @@ export async function checkGuard(rulesFile, env = process.env, { summary = false
  * lines and the prompt through standard input. Without the owner's own configuration (--ignore-user-config; the sign-in
  * stays), never asking (no one is there to answer), in its sandbox: workspace-write (it writes only the working copy
  * and keeps .git read-only; it reads the step's other folders without writing there), or read-only for an agent that
- * doesn't edit (readOnly: a team lead); with the network (its unelevated sandbox on Windows never closes it). With its
+ * doesn't edit (readOnly: a team lead); with the network (its unelevated sandbox on Windows never closes it). fullAccess
+ * (a crew member that edits, a live session: the owner's decision of 20/12/2026): no sandbox at all
+ * (danger-full-access), on the owner's own account as Claude Code, so no review nor writable folders; read-only
+ * still wins, and with no guard it stays in the sandbox. With its
  * guard (guardFile, src/codexguard.mjs, tried first: guardWorks; a step whose guard doesn't answer doesn't start, in
  * src/runs.mjs) Codex runs Chiefmate's checks before each shell command; its git never has an address to push to.
  * servers: the step's MCP servers, from codexServers. A live session in the app (src/sessions.mjs) takes the same, with
@@ -897,29 +908,32 @@ export async function checkGuard(rulesFile, env = process.env, { summary = false
  * documentation), push (its git keeps its addresses: the guard holds a push until the owner allows it), images (the
  * owner's, -i) and instructions (added to Codex's own on every turn, its developer instructions).
  */
-export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, autoReview = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, consult = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
+export function codexStepArgs({ dir, model, effort, session, servers = null, guardFile = null, readOnly = false, fullAccess = false, autoReview = false, writable = [], push = false, images = [], instructions = null, manager = false, review = false, consult = false, reader = false, ephemeral = false, windows = codexWindowsSandbox() }) {
+  // Never without the guard: then nothing would hold what publishes.
+  const full = fullAccess && !readOnly && !!guardFile;
   const hidden = [...(servers?.hidden ?? [])];
   if (windows && !push) hidden.push('GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'GIT_ASKPASS', 'GIT_SSL_NO_VERIFY', 'CHIEFMATE_GIT_SIGNIN', 'CHIEFMATE_READS');
-  // Only guarded live sessions opt in. Codex can review a flagged command within its
+  // Only guarded live sessions in the sandbox opt in. Codex can review a flagged command within its
   // sandbox. It cannot approve an escalation, a rule prompt or a new permission.
   const granular = { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false };
-  const approvals = autoReview && push && guardFile && !readOnly
+  const approvals = autoReview && push && guardFile && !readOnly && !full
     ? ['-c', 'approval_policy=' + toml({ granular }), '-c', 'approvals_reviewer="auto_review"']
     : ['-c', 'approval_policy="never"'];
+  const sandboxed = !readOnly && !full;
   const common = [
     // the owner's images, each with its own -i: a list option, ended by the flag after it (--json)
     ...images.flatMap(file => ['-i', file]),
-    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, ...approvals,
+    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : full ? 'danger-full-access' : 'workspace-write'}"`, ...approvals,
     ...(reader || consult ? [
       ...(ephemeral ? ['--ephemeral'] : []),
       ...(consult ? ['-c', 'web_search="live"'] : []),
       ...['shell_tool', 'apps', 'plugins', 'browser_use', 'multi_agent_v2', 'view_image', 'image_generation', 'goals'].flatMap(f => ['-c', 'features.' + f + '=false']),
     ] : []),
-    ...(windows ? ['-c', windows === 'elevated' ? 'windows.sandbox="elevated"' : 'windows.sandbox="unelevated"'] : []),
+    ...(windows && !full ? ['-c', windows === 'elevated' ? 'windows.sandbox="elevated"' : 'windows.sandbox="unelevated"'] : []),
     ...(guardFile ? ['--dangerously-bypass-hook-trust', '-c', `hooks.PreToolUse=${toml([{ matcher: 'Bash', hooks: [{ type: 'command', command: guardCommand(guardFile), timeout: windows && !push && !readOnly ? 150 : 30 }] }])}`] : []),
-    // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway
-    ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']),
-    ...(writable.length && !readOnly ? ['-c', `sandbox_workspace_write.writable_roots=${toml(writable)}`] : []),
+    // read-only has no setting for it: its unelevated sandbox on Windows leaves the network open anyway; no sandbox, no limit
+    ...(sandboxed ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
+    ...(writable.length && sandboxed ? ['-c', `sandbox_workspace_write.writable_roots=${toml(writable)}`] : []),
     ...(push ? [] : ['-c', `shell_environment_policy.set=${toml(noPushEnvironment(windows))}`]),
     ...(hidden.length ? ['-c', `shell_environment_policy.exclude=${toml(hidden)}`] : []),
     ...Object.entries(servers?.config ?? {}).flatMap(([name, server]) => ['-c', `mcp_servers.${tomlKey(name)}=${toml(server)}`]),
@@ -1158,11 +1172,11 @@ export function runTool(tool, options) {
     promptFile = `${log}.prompt.md`;
     writeFileSync(promptFile, first);
   }
-  // On Codex, the step's MCP servers (codexServers, their secrets in Codex's environment), its guard and its sandbox (on
-  // Grok, none of them).
+  // On Codex, the step's MCP servers (codexServers, their secrets in Codex's environment), its guard and its sandbox, or
+  // none for a crew member that edits (fullAccess, src/runs.mjs) (on Grok, none of them).
   const servers = tool === 'codex' ? options.codexServers ?? null : null;
   const args = tool === 'codex'
-    ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, windows: options.windows,
+    ? codexStepArgs({ dir, model, effort, session, servers, guardFile: options.guardFile ?? null, readOnly: !!options.readOnly, fullAccess: !!options.fullAccess, windows: options.windows,
         manager: !!options.manager, review: !!options.review, consult: !!options.consult, reader: !!options.reader, ephemeral: !!options.ephemeral, images: options.images, instructions: options.instructions })
     : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment({ ...env, ...(servers?.env ?? {}) }) : environment({ ...GROK_NO_COMPAT, ...env });

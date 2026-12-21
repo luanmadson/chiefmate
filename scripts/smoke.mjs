@@ -3909,7 +3909,9 @@ try {
   const parts = args => runs.promptParts({ run, previous: [], changes: '', traces: [], config, libraries: [], base: 'main', access, built: null, agents: {}, ...args });
   const text = args => parts(args).flatMap(x => x.lines).join('\n');
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('## Working on Codex'), "a task chosen for Codex does not tell its step how it runs");
-  expect(process.platform !== 'win32' || text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('fails with EPERM'), "a step on Codex is not told that the sandbox refuses Node.js's pipes on Windows");
+  // A crew member that edits runs without the sandbox (the owner's decision of 20/12/2026); one in it is told of its limits.
+  expect(process.platform !== 'win32' || (text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('without Codex’s sandbox')
+    && text({ step: run.steps[0], project: config.projects.p, finalReview: false, fullAccess: false }).includes('fails with EPERM')), "a step on Codex is not told how Windows runs its commands, without the sandbox or in it");
   expect(text({ step: run.steps[0], project: { name: 'P', sensitive: true }, finalReview: false }).includes('## Working on Codex'), 'a sensitive project kept a task chosen for Codex on Claude Code');
   expect(!text({ step: run.review, project: config.projects.p, finalReview: true }).includes('Corrections:'), 'the final review asked for corrections before any crew step ran');
   // Every crew step goes to its agent's record (src/agents.mjs): the review says what it fixed, member by member.

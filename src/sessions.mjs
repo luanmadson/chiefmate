@@ -1677,18 +1677,20 @@ function explainPush(args, dir) {
 /**
  * Codex's arguments for a turn in the app: "codex exec" the first time, "codex exec resume <thread>" after, with the
  * events as JSON lines and the message through standard input, as a step's (codexStepArgs in src/tools.mjs): without the
- * owner's own Codex configuration or interactive prompts, in its workspace-write sandbox with
- * the network. Besides the session's folder it writes "writable" (codexWritable); its git keeps its addresses, since
- * Chiefmate's guard ("guardFile", codexGuardRules) holds what Claude Code asks the owner for until they allow it; its MCP
- * servers ("servers", from codexServers) and model and effort (codexTurnLevels) as given. images: the owner's, with -i;
- * system: the instructions added to Codex's own on every turn (its developer instructions, appInstructions).
+ * owner's own Codex configuration or interactive prompts, with the network, and with Chiefmate's guard ("guardFile",
+ * codexGuardRules), which holds what Claude Code asks the owner for until they allow it (so its git keeps its
+ * addresses): without Codex's sandbox, on the owner's own account as a Claude Code session (the owner's decision of
+ * 20/12/2026); only one with no guard, or the agent in charge's, stays in its workspace-write sandbox, writing besides
+ * the session's folder "writable" (codexWritable). Its MCP servers ("servers", from codexServers) and model and effort
+ * (codexTurnLevels) as given. images: the owner's, with -i; system: the instructions added to Codex's own on every
+ * turn (its developer instructions, appInstructions).
  */
 export function codexArgs(session, images = [], system = null, { servers = null, guardFile = null, writable = [], model = session.model ?? null, effort = null, windows = codexWindowsSandbox() } = {}) {
   const resume = !!session.toolSession && (session.turns ?? 0) > 0;
-  const autoReview = session.codexAutoReview === true && !!guardFile && !session.charge && !session.readOnlyCopy;
-  const review = autoReview ? "Codex may review commands automatically. For cleanup, verify the exact target and remove only your own disposable test files after saving results. A Codex denial is not a Chiefmate permission card. Stop that cleanup and report any leftovers." : '';
-  const instructions = [system, windowsToolAdvice(windows), review].filter(Boolean).join('\n\n');
-  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, autoReview, images, instructions, windows });
+  // Codex's Auto-review (codexAutoReview, kept on the sessions opened from #384 on) has nothing left to review: no sandbox.
+  const fullAccess = !!guardFile && !session.charge;
+  const instructions = [system, windowsToolAdvice(windows, { full: fullAccess })].filter(Boolean).join('\n\n');
+  return codexStepArgs({ dir: session.cwd, model, effort, session: resume ? { resume: true, id: session.toolSession } : {}, servers, guardFile, writable, push: true, fullAccess, images, instructions, windows });
 }
 
 // A Codex session's guard (src/codexguard.mjs): its rules, written afresh before each turn, the commands it refused,
